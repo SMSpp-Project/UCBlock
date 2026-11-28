@@ -171,10 +171,24 @@
  *
  * <b>Domination.</b> A label is at least as good as another one [see
  * label_dominates()] if it has the same mode and the same band, and a lockout
- * (or number of steps) and counters not larger. By (1), such a label allows
- * any sequence of moves, start-ups and shut-downs of the other one, landing
- * again in labels at least as good, as the pruning of ThermalUnitExtDPSolver
- * requires. This pruning is applied with the trimming of the domains [see
+ * (or number of steps) and counters not larger. A stable label with no
+ * lockout and a counter \f$ n^M \f$ smaller than that of a label in the
+ * middle of a modulation, in the same band, is also at least as good as the
+ * latter, since it continues the modulation by the same move and ends it by
+ * the move of a modulation of one step, with the same window, cost and
+ * range. By (1), such a label allows any sequence of moves, start-ups and
+ * shut-downs of the other one, landing again in labels at least as good, as
+ * the pruning of ThermalUnitExtDPSolver requires. Furthermore, the labels are
+ * kept in a canonical form [see canon()]: the counter \f$ n^M \f$ is set to
+ * 0 when it can no longer bind in the day, two starts being at least
+ * \f$ \tau^M \f$ instants apart, and the lockout is set to 0 when no
+ * modulation can start any more in the day and it expires within it; and
+ * the steps of a modulation are not counted when \f$ L^M \f$ cannot bind,
+ * i.e., when it is at least \f$ \lfloor W / \Delta \rfloor + 1 \f$, with
+ * \f$ W \f$ the widest band (the range of the output without bands) and
+ * \f$ \Delta \f$ the smallest ramp. The labels so merged have the same
+ * continuations, and the states that differ only in them compare both ways.
+ * The pruning by domination is applied with the trimming of the domains [see
  * trim_domination()]. As for the bounding of ThermalUnitExtDPSolver, the
  * moves cost at least \f$ \min\{ 0 , c^-_t , c^{dd}_t , c^-_t + c^{dd}_t \}
  * \f$ [see min_move_cost()], and a state can keep its output to the end if
@@ -390,6 +404,8 @@ class NuclearUnitExtDPSolver : public ThermalUnitExtDPSolver
 
  bool can_hold( Index t , Index lab ) const override;
 
+ double tag_cost( Index t , int tag ) const override;
+
  void prepare_completion_bound( const std::vector< PQFun > & disc ,
                                 const std::vector< double > & qd ) override;
 
@@ -457,6 +473,12 @@ class NuclearUnitExtDPSolver : public ThermalUnitExtDPSolver
  /// decode an on-label
  Label on_label( Index lab ) const;
 
+ /// the canonical form of a label entering t1: the counter of the
+ /// modulations is set to 0 when its limit can no longer bind in the day of
+ /// t1, and the lockout to 0 when it expires within the day and no further
+ /// modulation can start in it; the two forms have the same continuations
+ void canon( Label & l , Index t1 ) const;
+
  /// decode an off-label
  Label off_label( Index e ) const;
 
@@ -474,7 +496,8 @@ class NuclearUnitExtDPSolver : public ThermalUnitExtDPSolver
  std::vector< double > mod_ramp_up;    ///< \f$ \Delta^{M+}_t \f$
  std::vector< double > mod_ramp_down;  ///< \f$ \Delta^{M-}_t \f$
 
- Index f_max_mod_length{ 1 };          ///< \f$ L^M \f$
+ Index f_max_mod_length{ 1 };          ///< \f$ L^M \f$ (2 if it cannot bind)
+ bool f_len_binds{ true };             ///< whether \f$ L^M \f$ may bind
  int f_mod_per_day{ -1 };              ///< \f$ N^M \f$, -1 if unlimited
  int f_deep_per_day{ -1 };             ///< \f$ N^{dd} \f$, -1 if unlimited
  int f_starts_per_day{ -1 };           ///< \f$ N^{su} \f$, -1 if unlimited

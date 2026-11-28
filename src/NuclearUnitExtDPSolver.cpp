@@ -81,6 +81,31 @@ void NuclearUnitExtDPSolver::load_parameters( void )
                             []( double r ) { return( r < 0 ); } );
 
  f_max_mod_length = std::max( b->get_max_modulation_length() , Index( 1 ) );
+ // the steps of a modulation before the last one move the output by the
+ // full ramp within a band (within the range of the output without bands),
+ // hence a modulation has at most floor( W / r ) + 1 steps, W being the
+ // widest band and r the smallest ramp: a longer L^M cannot bind, and the
+ // labels need not count the steps (which then stay at 1)
+ f_len_binds = true;
+ if( f_max_mod_length > 1 ) {
+  double W = 0 , r = TUEDPINF;
+  const auto bands = b->get_power_bands();
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   const double lo = min_power[ t ] , hi = max_power[ t ];
+   if( bands.size() < 2 )
+    W = std::max( W , hi - lo );
+   else
+    W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
+                    hi - bands[ 1 ] } );
+   r = std::min( { r , delta_ramp_up[ t ] , delta_ramp_down[ t ] } );
+   }
+  if( ( r > 0 ) && ( r < TUEDPINF ) &&
+      ( double( f_max_mod_length ) >=
+        std::floor( W / r * ( 1 + 1e-9 ) ) + 1 ) ) {
+   f_len_binds = false;
+   f_max_mod_length = 2;
+   }
+  }
  f_stab_start = b->get_stability_after_start_up();
  f_bands = b->get_power_bands();
  f_mod_per_day = b->get_modulations_per_day();
@@ -263,6 +288,7 @@ NuclearUnitExtDPSolver::Index NuclearUnitExtDPSolver::init_label( void ) const
  l.lk = ( im < L ) ? L - im : Index( 0 );
  l.c = l.a = l.s = 0;
  l.b = band_of( initial_power );
+ canon( l , 0 );
  return( on_code( l ) );
  }
 
@@ -321,6 +347,7 @@ NuclearUnitExtDPSolver::Index NuclearUnitExtDPSolver::shut_label(
  if( l.mode != 0 )                    // no shut-down during a modulation
   return( NO_LABEL );
  l.b = 0;              // an off unit has no output, hence no band
+ canon( l , t + 1 );
  return( off_code( l ) );
  }
 
@@ -333,6 +360,7 @@ NuclearUnitExtDPSolver::Index NuclearUnitExtDPSolver::idle_label(
  l.lk = ( l.lk > k ) ? l.lk - k : 0;
  if( day( t + k ) != day( t ) )
   l.c = l.a = l.s = 0;
+ canon( l , t + k );
  return( off_code( l ) );
  }
 
@@ -380,7 +408,32 @@ NuclearUnitExtDPSolver::Index NuclearUnitExtDPSolver::start_label(
                   f_stab_start ? f_stab_start - 1 : Index( 0 ) );
  if( day( t + 1 ) != day( t ) )
   l.c = l.a = l.s = 0;
+ canon( l , t + 1 );
  return( on_code( l ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void NuclearUnitExtDPSolver::canon( Label & l , Index t1 ) const
+{
+ if( ( f_nc <= 1 ) || ( t1 >= time_horizon ) )
+  return;
+ const Index C = Index( f_mod_per_day );
+ const Index end = f_day_length ?
+  std::min( time_horizon , ( day( t1 ) + 1 ) * f_day_length ) : time_horizon;
+ const Index r = end - t1;           // the instants left in the day of t1
+ // no modulation can start any more in the day: a lockout that expires
+ // within it changes nothing
+ if( ( l.mode == 0 ) && ( l.c >= C ) && ( l.lk <= r ) )
+  l.lk = 0;
+ // two starts are at least tau^M instants apart, hence at most
+ // ceil( ( r - lockout ) / tau^M ) can still happen in the day; if the
+ // counter leaves room for them all, it cannot bind
+ const Index wait = ( l.mode == 0 ) ? l.lk : 0;
+ const Index tm = mod_lockout() + 1;
+ const Index ms = ( r > wait ) ? ( r - wait + tm - 1 ) / tm : 0;
+ if( C - std::min( l.c , C ) >= ms )
+  l.c = 0;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -391,8 +444,17 @@ bool NuclearUnitExtDPSolver::label_dominates( Index a , Index b ) const
  const Label lb = on_label( b );
  // two labels of different bands are not comparable: the band says where
  // the output is, not how much history the unit carries
- return( ( la.mode == lb.mode ) && ( la.b == lb.b ) && ( la.lk <= lb.lk ) &&
-         ( la.c <= lb.c ) && ( la.a <= lb.a ) && ( la.s <= lb.s ) );
+ if( ( la.b != lb.b ) || ( la.a > lb.a ) || ( la.s > lb.s ) )
+  return( false );
+ if( la.mode == lb.mode )
+  return( ( la.lk <= lb.lk ) && ( la.c <= lb.c ) );
+ // a stable label that may start a modulation (which it counts) does what a
+ // label in the middle of a modulation does: the step of a continuation by
+ // the same move, which lands in a label with fewer steps and no larger
+ // counter, and the last step by the move of a modulation of one step, with
+ // the same window, cost and range; and it may also stay or shut down
+ return( ( la.mode == 0 ) && ( la.lk == 0 ) &&
+         ( ( f_nc <= 1 ) || ( la.c + 1 <= lb.c ) ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -405,6 +467,23 @@ double NuclearUnitExtDPSolver::min_move_cost( Index t ) const
  const double cdn = f_down_cost.empty() ? 0.0 : f_down_cost[ t ];
  const double cdd = f_deep_cost.empty() ? 0.0 : f_deep_cost[ t ];
  return( std::min( { 0.0 , cdn , cdd , cdn + cdd } ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+// The cost of a move is that of a downward step (bit 1 of the tag) plus that
+// of a deep decrease (bit 2).
+
+double NuclearUnitExtDPSolver::tag_cost( Index t , int tag ) const
+{
+ if( tag < 0 )
+  return( 0 );
+ double c = 0;
+ if( ( tag & 2 ) && ( ! f_down_cost.empty() ) )
+  c += f_down_cost[ t ];
+ if( ( tag & 4 ) && ( ! f_deep_cost.empty() ) )
+  c += f_deep_cost[ t ];
+ return( c );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -698,6 +777,7 @@ void NuclearUnitExtDPSolver::on_moves( Index t , Index lab ,
                     double hi = TUEDPINF ) {
   if( newday )
    to.c = to.a = to.s = 0;
+  canon( to , t + 1 );
   if( ( ! agree( f_fix_mod , tag & 1 ) ) ||
       ( ! agree( f_fix_down , tag & 2 ) ) )
    return;
@@ -715,6 +795,7 @@ void NuclearUnitExtDPSolver::on_moves( Index t , Index lab ,
    Label td = to;
    if( ( f_na > 1 ) && ( ! newday ) )
     ++td.a;
+   canon( td , t + 1 );
    mv.push_back( { on_code( td ) , wu_deep , w_dn ,
                    cost + ( f_deep_cost.empty() ? 0.0 : f_deep_cost[ t ] ) ,
                    lo , std::min( hi , th ) , tag | 4 } );
@@ -794,7 +875,8 @@ void NuclearUnitExtDPSolver::on_moves( Index t , Index lab ,
  if( banded )
   end.b = ( from.mode == 1 ) ? from.b + 1 : ( from.b ? from.b - 1 : 0 );
  Label go = from;
- ++go.lk;
+ if( f_len_binds )
+  ++go.lk;
  if( from.mode == 1 ) {                          // upward
   if( go.lk < f_max_mod_length )
    emit( go , fu , - fu , 0.0 , 1 , band_lo( from.b ) , band_hi( from.b ) );

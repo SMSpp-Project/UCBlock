@@ -32,6 +32,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `NuclearUnitExtDPSolver` keeps fewer states, with the same optimal value:
+  a stable label free to start a modulation dominates the labels in the
+  middle of one, the counter of the modulations and the lockout are reset
+  when they can no longer bind in the day, and the steps of a modulation are
+  not counted when the longest modulation cannot bind; `ThermalUnitExtDPSolver`
+  computes once the minimum shared by the moves with the same window, and
+  bounds the states from the start of a run by the schedule of the previous
+  run when only the costs have changed (`tag_cost()`)
+
 - `DCNetworkBlock` generates the voltage angle of the Kirchhoff formulation
   only for the nodes that are an end of a line with nonzero susceptance, and
   the reference angle only for the components with an angle: the others were
