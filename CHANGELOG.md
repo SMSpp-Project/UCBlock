@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   class, and `map_back_solution()` and `map_forward_solution()` move the
   `Solution` between the two; any other `r3bc` is that of `Block`
 
+- the type of each energy carrier c > 0 as the string "CarrierType" in its
+  group "Carrier_c", which must agree with "CarrierName" if both are there,
+  the names of the constants of `UnitBlock` ("kHeat", ...) standing for their
+  values; "CarrierName" is optional, the carrier 0 being the electricity
+  without it, and `serialize()` writes "CarrierType" in each group and
+  "CarrierName" only for another name of the carrier 0
+
 - the unit test checks that the nodes with no line of nonzero susceptance
   have no voltage angle, by the size of the group `voltage_angle` and of
   the reference angles

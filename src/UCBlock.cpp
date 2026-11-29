@@ -119,6 +119,25 @@ static inline LinearFunction * LF( Function * f ) {
  }
 
 /*--------------------------------------------------------------------------*/
+/* The name of a carrier as written in the file: the names of the constants
+ * of UnitBlock ("kElectricity", "kHeat", "kGas", "kHydrogen") stand for
+ * their values, any other name is taken as it is. */
+
+static std::string carrier_name( const std::string & name )
+{
+ static const std::array< std::pair< const char * , const char * > , 4 >
+  standard = { { { "kElectricity" , UnitBlock::kElectricity } ,
+		 { "kHeat" , UnitBlock::kHeat } ,
+		 { "kGas" , UnitBlock::kGas } ,
+		 { "kHydrogen" , UnitBlock::kHydrogen } } };
+
+ for( const auto & [ constant , value ] : standard )
+  if( name == constant )
+   return( value );
+ return( name );
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The method that the class of a sub-Block registers in the methods factory
  * as "<classname>" + suffix, for the methods of UCBlock that hand a size to
  * the units or to the NetworkBlock [see resize_unit()]. It is looked up again
@@ -848,10 +867,43 @@ void UCBlock::deserialize_carriers( const netCDF::NcGroup & group )
   throw( std::invalid_argument( "UCBlock::deserialize: NumberCarriers is 0"
 				) );
 
- if( ( ! ::deserialize( group , "CarrierName" , nc , v_carrier_name ) ) &&
-     ( nc > 1 ) )
-  throw( std::invalid_argument( "UCBlock::deserialize: CarrierName "
-				"mandatory if NumberCarriers > 1" ) );
+ const bool has_names = ::deserialize( group , "CarrierName" , nc ,
+					 v_carrier_name );
+ for( auto & name : v_carrier_name )
+  name = carrier_name( name );
+
+ // the sub-groups are listed once: NcGroup::getGroup() lists them all at
+ // each call
+ const auto sub_groups = nc > 1 ? group.getGroups()
+                                : std::multimap< std::string ,
+                                                 netCDF::NcGroup >();
+
+ // the type of carrier c > 0 is "CarrierType" in its group, which must
+ // agree with CarrierName[ c ] if both are there; without CarrierName, the
+ // carrier 0 is UnitBlock::kElectricity
+ if( ( nc > 1 ) && ( ! has_names ) )
+  v_carrier_name.assign( nc , std::string() );
+ for( Index c = 1 ; c < nc ; ++c ) {
+  std::string type;
+  auto it = sub_groups.find( "Carrier_" + std::to_string( c ) );
+  if( ( it != sub_groups.end() ) &&
+      ::deserialize( it->second , type , "CarrierType" ) ) {
+   type = carrier_name( type );
+   if( has_names && ( type != v_carrier_name[ c ] ) )
+    throw( std::invalid_argument( "UCBlock::deserialize: CarrierType " +
+				  type + " of Carrier_" + std::to_string( c )
+				  + " differs from CarrierName " +
+				  v_carrier_name[ c ] ) );
+   v_carrier_name[ c ] = type;
+   }
+  else
+   if( ! has_names )
+    throw( std::invalid_argument( "UCBlock::deserialize: CarrierType of "
+				  "Carrier_" + std::to_string( c ) +
+				  " mandatory without CarrierName" ) );
+  }
+ if( ( nc > 1 ) && ( ! has_names ) )
+  v_carrier_name[ 0 ] = UnitBlock::kElectricity;
 
  // the names are distinct, and the electricity can only be the carrier 0
  for( Index c = 0 ; c < v_carrier_name.size() ; ++c ) {
@@ -870,9 +922,6 @@ void UCBlock::deserialize_carriers( const netCDF::NcGroup & group )
 
  v_carrier.resize( nc );
 
- // the sub-groups are listed once: NcGroup::getGroup() lists them all at
- // each call
- const auto sub_groups = group.getGroups();
  for( Index c = 1 ; c < nc ; ++c ) {
   auto & cd = v_carrier[ c ];
   cd.network_block_classname = "DCNetworkBlock";
@@ -2101,7 +2150,10 @@ void UCBlock::serialize( netCDF::NcGroup & group ) const
  if( ! v_carrier_name.empty() ) {
   auto NumberCarriers = group.addDim( "NumberCarriers" ,
 				      get_number_carriers() );
-  ::serialize( group , "CarrierName" , NumberCarriers , v_carrier_name );
+  // the type of each carrier c > 0 is the "CarrierType" of its group, and
+  // CarrierName is only needed for another name of the carrier 0
+  if( v_carrier_name[ 0 ] != UnitBlock::kElectricity )
+   ::serialize( group , "CarrierName" , NumberCarriers , v_carrier_name );
   }
 
  ::serialize( group , "ActivePowerDemand" , netCDF::NcDouble() ,
@@ -2219,6 +2271,8 @@ void UCBlock::serialize( netCDF::NcGroup & group ) const
  for( Index c = 1 ; c < get_number_carriers() ; ++c ) {
   const auto & cd = v_carrier[ c ];
   auto cg = group.addGroup( "Carrier_" + std::to_string( c ) );
+
+  ::serialize( cg , "CarrierType" , netCDF::NcString() , v_carrier_name[ c ] );
 
   netCDF::NcDim CNumberNodes;
   if( cd.f_NetworkData ) {
