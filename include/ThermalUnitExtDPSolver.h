@@ -6,6 +6,15 @@
  * single-unit commitment problem of a ThermalUnitBlock by a dynamic program
  * whose on-states are indexed by the length of the current on-run, while the
  * off-states are collapsed into one value per instant (and per label).
+ * It is the run-length reorganization, with its domination, of
+ *
+ *   R. H. Wuijts, M. van den Akker and M. van den Broek, "An improved
+ *   algorithm for single-unit commitment with ramping limits", Electric
+ *   Power Systems Research 190, 106720, 2021,
+ *
+ * of the dynamic program of ThermalUnitDPSolver, extended to the spinning
+ * reserves, the reactive power, the design variable and the labels of the
+ * units derived from ThermalUnitBlock.
  *
  * We solve the problem of ThermalUnitDPSolverBase, i.e., that of the rows of
  * ThermalUnitBlock::generate_abstract_constraints(). In the file comment of
@@ -188,7 +197,11 @@
  * to the end, whose cost is at most
  * \f$ F( p ) + \sum_{ s > t' } f_s( p ) \f$ (if can_hold(), no instant after
  * \f$ t' \f$ is fixed off and \f$ P^{mn}_s \leq p \leq P^{mx}_s \f$ for all
- * \f$ s > t' \f$). Then a state at \f$ t \f$ with
+ * \f$ s > t' \f$). When only the costs have changed since the previous run,
+ * \f$ U \f$ starts from the cost of the schedule of that run at the current
+ * costs [see tag_cost()], the reward of the reserves left out: the schedule
+ * is still feasible, and the reward is not positive. Then a state at
+ * \f$ t \f$ with
  * \f$ \min_p F( p ) + L_t > U \f$ (up to the relative tolerance
  * \f$ 10^{-9} \f$) is removed. Since a schedule through it costs more than
  * \f$ U \f$, which is not smaller than the optimal value, the optimal value
@@ -658,6 +671,13 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   * true, the window of the single move of a thermal unit containing 0. */
  virtual bool can_hold( Index t , Index lab ) const { return( true ); }
 
+ /// the constant cost of the move with tag \p tag into instant \p t
+ /** The cost that on_moves() gives, at the current data, to the move with
+  * tag \p tag into \p t: the bounding uses it to price the schedule of the
+  * previous run with the current costs [see the file comment]. The default
+  * 0 is that of the single move of a thermal unit. */
+ virtual double tag_cost( Index t , int tag ) const { return( 0 ); }
+
  /// prepares the bound of completion_bound(), at the start of a run
  /** Called by run_DP() before the first instant with, for each instant,
   * the reward of the reserves on the whole band (empty if none is
@@ -726,6 +746,14 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< OnSlot > m_new_on;
  std::vector< OnLink > m_new_link;
  std::vector< OnMove > m_moves;
+
+ /// the schedule of the last run, its commitment and the tags of its moves,
+ /// and whether it is still feasible: only the costs have changed since
+ std::vector< double > f_prev_P;
+ std::vector< bool >   f_prev_U;
+ std::vector< int >    f_prev_move;
+ bool                  f_prev_ok{ false };
+ PQFun                 m_Fwin;   ///< the minimum shared by moves of a window
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >

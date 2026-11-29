@@ -1744,10 +1744,10 @@ static void test_net_DCDF_shared( void )
 /* The reference nodes. A line 0 -> 1 with susceptance, an HVDC line 0 -> 2
  * and ReferenceNode = 1, which is not the lowest node of its component:
  * the flow 100 on the line from 0 to the demand at 1 is feasible in every
- * formulation, with the angles of KIRCHHOFF that fix to 0 that of node 1
- * and that of node 2, the only node of the other component; an angle of
- * node 2 other than 0 is not feasible, one reference angle being fixed in
- * each component. Then a ReferenceNode that is not a node, and the PTDF
+ * formulation, with the angle of KIRCHHOFF of node 1 fixed to 0, the only
+ * reference angle, since node 2, the only node of the other component, is
+ * the end of no line with susceptance and has no angle. Then a
+ * ReferenceNode that is not a node, and the PTDF
  * matrix with its default Tikhonov coefficient, which is 0: the factor of
  * a single line is exactly -1. */
 
@@ -1768,12 +1768,12 @@ static void test_net_reference( void )
    if( wf == 2 ) {
     auto ra = nb->get_static_constraint_v< BoxConstraint >(
 							 "reference_angle" );
-    check( ra && ( ra->size() == 2 ) , what + ": not one reference angle "
-	   "per component" );
-    set_net_point( nb.get() , { 100 , 0 , 0 } , { 100 , 0 } ,
-		   { 10 , 0 , 5 } );
-    check( ! nb->is_feasible() , what + ": the angle of the other "
-	   "component is free" );
+    check( ra && ( ra->size() == 1 ) , what + ": not one reference angle "
+					     "for the component with angles" );
+    auto ang = nb->get_static_variable_v< ColVariable >( "voltage_angle" );
+    check( ang && ( ang->size() == 2 ) , what +
+					  ": the node with no line "
+					  "with susceptance has an angle" );
     }
    }
   catch( std::exception & e ) {
@@ -2287,6 +2287,121 @@ static void test_net_unpriced_cost( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* A line whose flow can be negative has an auxiliary Variable if and only if
+ * it has a cost, so that once the abstract Variable have been generated the
+ * cost of such a line cannot become zero or nonzero, and both
+ * set_network_cost() refuse it, while the cost of the line that has one can
+ * change to another nonzero value, also when the Objective is generated. */
+
+static void test_net_cost_flip( void )
+{
+ const double B = 1000;
+ auto g = write_net( "DCNetworkBlock" , 3 ,
+		     { { 0 , 1 , 0 , -B , B } , { 1 , 2 , 0 , -B , B } } ,
+		     { 0 , 0 , 1 } );
+ put( g , "NetworkCost" , g.getDim( "NumberLines" ) , { 2 , 0 } );
+ const std::string what = "network cost flip";
+ auto refused = [ & ]( auto f ) {
+  try {
+   f();
+   }
+  catch( std::logic_error & ) {
+   return( true );
+   }
+  return( false );
+  };
+ try {
+  std::unique_ptr< DCNetworkBlock > nb(
+    dynamic_cast< DCNetworkBlock * >( Block::new_Block( g ) ) );
+  nb->generate_abstract_variables();
+  nb->generate_abstract_constraints();
+  nb->generate_objective();
+  check(
+    ( nb->get_auxiliary_variable().size() == 1 ) &&
+      nb->has_auxiliary_variable( 0 ) && ( ! nb->has_auxiliary_variable( 1 ) ) ,
+    what + ": the auxiliary Variable is not that of the priced line only" );
+
+  const std::vector< double > three = { 3 } , zero = { 0 } , four = { 4 };
+  check( ! refused( [ & ]() {
+   nb->set_network_cost( Block::MF_dbl_sp( three ) , Range( 0 , 1 ) );
+   } ) ,
+	 what + ": a priced line cannot change its cost, range" );
+  check( ! refused( [ & ]() {
+   nb->set_network_cost( Block::MF_dbl_sp( four ) , Subset( { 0 } ) );
+   } ) ,
+	 what + ": a priced line cannot change its cost, subset" );
+  auto lf = static_cast< LinearFunction * >(
+    static_cast< FRealObjective * >( nb->get_objective() )->get_function() );
+  const auto idx = lf->is_active( &nb->get_auxiliary_variable()[ 0 ] );
+  check( ( idx != Inf< Index >() ) && ( lf->get_coefficient( idx ) == 4 ) ,
+	 what + ": the new cost is not on the auxiliary Variable" );
+
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( zero ) , Range( 0 , 1 ) );
+	  } ) ,
+	 what + ": set_network_cost( range ) takes a cost to zero" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( zero ) , Subset( { 0 } ) );
+	  } ) ,
+	 what + ": set_network_cost( subset ) takes a cost to zero" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( three ) , Range( 1 , 2 ) );
+	  } ) ,
+	 what + ": set_network_cost( range ) prices a line with no cost" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( three ) , Subset( { 1 } ) );
+	  } ) ,
+	 what + ": set_network_cost( subset ) prices a line with no cost" );
+  }
+ catch( std::exception & e ) {
+  check( false , what + ": throws " + e.what() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The voltage angle of the KIRCHHOFF formulation exists only for a node that
+ * is an end of a line with nonzero susceptance: node 3 here is the end of an
+ * HVDC line only and node 4 of none, so the group "voltage_angle" has the
+ * three angles of nodes 0, 1 and 2 and not five, while the rows that use
+ * them and the reference angle are generated all the same. A network of HVDC
+ * lines only has no angle at all. */
+
+static void test_net_angles( void )
+{
+ const double B = 1000;
+ const std::string what = "voltage angles";
+ auto make = [ & ]( Index N , const std::vector< NetLine > & lines ,
+		    const std::vector< double > & demand ) {
+  std::unique_ptr< DCNetworkBlock > nb( dynamic_cast< DCNetworkBlock * >(
+    Block::new_Block( write_net( "DCNetworkBlock" , N , lines , demand ) ) ) );
+  nb->generate_abstract_variables();
+  nb->generate_abstract_constraints();
+  return( nb );
+  };
+ try {
+  auto nb =
+    make( 5 ,
+	  { { 0 , 1 , 10 , -B , B } , { 1 , 2 , 5 , -B , B } ,
+	    { 2 , 3 , 0 , -B , B } } ,
+	  { 0 , 0 , 0 , 1 , 0 } );
+  auto ang = nb->get_static_variable_v< ColVariable >( "voltage_angle" );
+  check( ang && ( ang->size() == 3 ) , what +
+					": not the angles of the three "
+					"nodes of a line with susceptance" );
+  auto ra = nb->get_static_constraint_v< BoxConstraint >( "reference_angle" );
+  check( ra && ( ra->size() == 1 ) , what + ": not one reference angle" );
+
+  nb = make( 3 , { { 0 , 1 , 0 , -B , B } , { 1 , 2 , 0 , -B , B } } ,
+	     { 0 , 0 , 1 } );
+  check( ! nb->get_static_variable_v< ColVariable >( "voltage_angle" ) ,
+	 what + ": a network of HVDC lines has an angle" );
+  }
+ catch( std::exception & e ) {
+  check( false , what + ": throws " + e.what() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* A negative NetworkCost leaves V_l >= | F_l | unbounded above in the
  * Objective: it is refused when read and by both set_network_cost(), while
  * a zero cost is accepted. */
@@ -2336,8 +2451,9 @@ static void test_net_negative_cost( void )
 						Subset( { 1 } ) ); } ) ,
 	"network cost: set_network_cost( subset ) accepts -1" );
  val = { 4 };
- check( ! throws( [ & ]() { nb->set_network_cost( Block::MF_dbl_sp( val ) ,
-						  Range( 1 , 2 ) ); } ) ,
+ check( ! throws( [ & ]() {
+  nb->set_network_cost( Block::MF_dbl_sp( val ) , Range( 0 , 1 ) );
+  } ) ,
 	"network cost: set_network_cost( range ) refuses 4" );
  delete nb;
  }
@@ -5115,7 +5231,7 @@ static void test_UC_solution_formats( void )
      for( Index t = 0 ; t < uc->get_number_networks() ; ++t ) {
       auto nbt = uc->get_network_block( t );
       auto dc = dynamic_cast< DCNetworkBlock * >( nbt );
-      const Index na = cost ? 3 : 0;
+      const Index na = cost ? 2 : 0;  // the line of cost 0 has none
       check( dc && ( dc->get_auxiliary_variable().size() == na ) ,
 	     who + ": NetworkBlock " + std::to_string( t ) + " has not the "
 	     "auxiliary Variable of its cost" );
@@ -10524,8 +10640,13 @@ static void test_battery_converter_modules( void )
    const auto & rows = bu->get_intake_outtake_design_rows();
    const auto & x = bu->get_const_batt_design();
    const Index nconv = split ? 1 : 2;
-   bool ok = ( rows.shape()[ 0 ] == 2 + nconv );
-   for( Index r = 2 ; ok && ( r < 2 + nconv ) ; ++r )
+   // the converter of the module, of the power of the module and with the
+   // C-rates 1, implies the rows of the C-rates and the bounds of the power
+   const Index c0 = bu->get_converter_design_row();
+   check( ( bu->get_implied_design_rows() == 15 ) && ( c0 == 0 ) ,
+          who + ": the rows implied by the converter are generated" );
+   bool ok = ( rows.shape()[ 0 ] == c0 + nconv );
+   for( Index r = c0 ; ok && ( r < c0 + nconv ) ; ++r )
     ok = close( row_coef( rows[ r ][ 0 ] , & x ) , -10 );
    check( ok , who + ": no converter row with the coefficient -10 of the "
           "battery design" );
@@ -10536,12 +10657,57 @@ static void test_battery_converter_modules( void )
            str( e ) + " (the converter of one module)" );
     }
    bu->set_kappa( 2 );
-   ok = ( rows.shape()[ 0 ] == 2 + nconv );
-   for( Index r = 2 ; ok && ( r < 2 + nconv ) ; ++r )
+   ok = ( rows.shape()[ 0 ] == c0 + nconv );
+   for( Index r = c0 ; ok && ( r < c0 + nconv ) ; ++r )
     ok = close( row_coef( rows[ r ][ 1 ] , & x ) , -20 );
    check( ok , who + ", set_kappa( 2 ): converter rows not updated" );
+   // a kappa of the converter of its own may not imply the missing rows
+   bool threw = false;
+   try {
+    bu->set_converter_kappa( 0.5 );
+    }
+   catch( std::logic_error & ) {
+    threw = true;
+    }
+   check( threw , who + ": set_converter_kappa() does not throw with the "
+          "implied rows missing" );
    delete bu;
    }
+
+ // with the C-rate in charge 0.5 the converter of the module no longer
+ // implies the row of the intake, which is generated, and the
+ // value is the same
+ for( int split = 0 ; split < 2 ; ++split ) {
+  const auto who = std::string( "battery converter per module, C-rate in "
+                                "charge 0.5, " ) +
+                   ( split ? "split" : "folded" );
+  std::vector< std::pair< std::string , std::vector< double > > > data = {
+   { "MinStorage" , { 0 , 0 } } , { "MaxStorage" , { 100 , 100 } } ,
+   { "MaxPower" , { 10 , 10 } } , { "MinPower" , { -10 , -10 } } ,
+   { "Cost" , { -5 , 5 } } , { "MaxCRateCharge" , { 0.5 } } ,
+   { "BatteryInvestmentCost" , { 1 } } ,
+   { "BatteryMinCapacityDesign" , { 3 } } ,
+   { "BatteryMaxCapacityDesign" , { 3 } } };
+  if( split )
+   data.push_back( { "StoringBatteryRho" , { 0.9 , 0.9 } } );
+  auto bu = new_BU( 2 , data );
+  if( ! bu ) {
+   check( false , who + ": not read" );
+   continue;
+   }
+  SimpleConfiguration< int > negative_prices( split ? 1 : 0 );
+  bu->generate_abstract_variables( & negative_prices );
+  bu->generate_abstract_constraints();
+  bu->generate_objective();
+  const auto & rows = bu->get_intake_outtake_design_rows();
+  const auto & x = bu->get_const_batt_design();
+  const Index c0 = bu->get_converter_design_row();
+  check( ( bu->get_implied_design_rows() == 14 ) && ( c0 == 1 ) &&
+         close( row_coef( rows[ 0 ][ 0 ] , & x ) , -5 ) ,
+         who + ": the row of the intake is not generated with the "
+         "coefficient -5 of the battery design" );
+  delete bu;
+  }
 
  // ConverterMaxPower given: the converter is of fixed size, one module's
  if( ! sname.empty() ) {
@@ -18887,6 +19053,8 @@ int main( int argc , char ** argv )
   test_net_OTS_cost();
   test_net_negative_cost();
   test_net_unpriced_cost();
+  test_net_cost_flip();
+  test_net_angles();
   test_net_cost_solution( -1 , -1 );
   test_net_cost_solution( -1 , 0 );
   test_net_cost_solution( 0 , 0 );

@@ -390,6 +390,7 @@ void ThermalUnitExtDPSolver::load_parameters( void )
  stage = start;
  f_solved = false;
  f_best_cost = TUEDPINF;
+ f_prev_ok = false;    // the data have changed: the last schedule is stale
 
  }  // end( ThermalUnitExtDPSolver::load_parameters )
 
@@ -578,6 +579,7 @@ bool ThermalUnitExtDPSolver::guts_of_process_modifications( const p_Mod mod )
      return( true );  // the default ramps depend on InitialPower
     initial_power = b->get_initial_power();
     stage = start;
+    f_prev_ok = false;
     return( false );
 
    case( ThermalUnitBlockMod::eSetInitUD ):
@@ -597,6 +599,7 @@ bool ThermalUnitExtDPSolver::guts_of_process_modifications( const p_Mod mod )
      else
       t_init = 0;
     stage = start;
+    f_prev_ok = false;
     return( false );
 
    case( ThermalUnitBlockMod::eSetAv ):
@@ -665,6 +668,7 @@ bool ThermalUnitExtDPSolver::guts_of_process_modifications( const p_Mod mod )
     // from scratch, as run_DP() re-reads the fixings (via load_fixings())
     // and kills the incompatible states
     stage = start;
+    f_prev_ok = false;
     return( false );
    }
   return( true );
@@ -1031,6 +1035,29 @@ void ThermalUnitExtDPSolver::run_DP( void )
   }
  bool cb_ready = false;
  double f_ub = TUEDPINF;
+ // the schedule of the last run is still feasible if only the costs have
+ // changed since [see guts_of_process_modifications()]: its cost at the
+ // current costs, the reward of the reserves left out (it is not
+ // positive), bounds the optimal value from above; a shut-down at 0 is
+ // charged no less than 0, which only weakens the bound
+ if( f_prev_ok && ( f_prev_U.size() == n ) ) {
+  double v = 0;
+  bool on = init_up_down_time > 0;
+  for( Index t = 0 ; t < n ; ++t ) {
+   if( f_prev_U[ t ] ) {
+    const double p = f_prev_P[ t ];
+    v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
+         reactive_delta[ t ] + tag_cost( t , f_prev_move[ t ] );
+    if( ( ! on ) && ( ! startup_costs.empty() ) )
+     v += startup_costs[ t ];
+    }
+   else
+    if( on && ( ! shutdown_costs.empty() ) )
+     v += t ? shutdown_costs[ t ] : std::max( 0.0 , shutdown_costs[ t ] );
+   on = f_prev_U[ t ];
+   }
+  f_ub = v;
+  }
  // the off-trail of t can be completed by staying off
  const auto off_ub = [ & ]( Index t ) {
   if( ( t + 1 < n ) && f_has_fixings && ( nxt_on[ t + 1 ] < n ) )
@@ -1861,6 +1888,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
        ( ! fixed_off( t ) ) && ( i < f_F[ t - 1 ].size() ) ; ++i ) {
    m_moves.clear();
    on_moves( t , f_link[ t - 1 ][ i ].lab , m_moves );
+   const auto same_win = [ & ]( std::size_t x , std::size_t y ) {
+    return( ( m_moves[ x ].win_up == m_moves[ y ].win_up ) &&
+            ( m_moves[ x ].win_down == m_moves[ y ].win_down ) );
+    };
    for( std::size_t k = 0 ; k < m_moves.size() ; ++k ) {
     const OnMove & mv = m_moves[ k ];
     PQFun F = pool_take();
@@ -1868,10 +1899,39 @@ void ThermalUnitExtDPSolver::run_DP( void )
     // folded into the minimisation over the window of the move, the tent of
     // the reserve being the ramp of the step (falls back to the plain
     // sliding_min when no reserve is rewarded at t, keeping energy-only
-    // bit-identical)
-    sliding_min_corr( f_F[ t - 1 ][ i ] , ru_prev , rd_prev ,
-                      std::max( Plo , mv.lo ) , std::min( Phi , mv.hi ) ,
-                      t , F , -1.0 , mv.win_up , mv.win_down );
+    // bit-identical). Consecutive moves with the same window, which differ
+    // only in their ranges (the parts of a split by the landing output),
+    // share one minimisation over the hull of their ranges, restricted to
+    // the range of each: the minimum at an output does not depend on the
+    // range
+    const bool grp_prev = ( k > 0 ) && same_win( k - 1 , k );
+    const bool grp_next = ( k + 1 < m_moves.size() ) && same_win( k , k + 1 );
+    if( grp_next && ( ! grp_prev ) ) {
+     double hlo = mv.lo , hhi = mv.hi;
+     for( std::size_t k2 = k + 1 ;
+          ( k2 < m_moves.size() ) && same_win( k , k2 ) ; ++k2 ) {
+      hlo = std::min( hlo , m_moves[ k2 ].lo );
+      hhi = std::max( hhi , m_moves[ k2 ].hi );
+      }
+     m_Fwin.clear();
+     sliding_min_corr( f_F[ t - 1 ][ i ] , ru_prev , rd_prev ,
+                       std::max( Plo , hlo ) , std::min( Phi , hhi ) ,
+                       t , m_Fwin , -1.0 , mv.win_up , mv.win_down );
+     }
+    if( grp_prev || grp_next ) {
+     const double l = std::max( Plo , mv.lo ) , r = std::min( Phi , mv.hi );
+     for( const auto & pc : m_Fwin ) {
+      const double pl = std::max( pc.left , l );
+      const double pr = std::min( pc.right , r );
+      if( ( pl < pr - 1e-15 ) || ( F.empty() && ( pl <= pr + 1e-12 ) ) )
+       F.push_back( { pc.alfa , pc.beta , pc.gamma , pl ,
+                      std::max( pl , pr ) } );
+      }
+     }
+    else
+     sliding_min_corr( f_F[ t - 1 ][ i ] , ru_prev , rd_prev ,
+                       std::max( Plo , mv.lo ) , std::min( Phi , mv.hi ) ,
+                       t , F , -1.0 , mv.win_up , mv.win_down );
     if( F.empty() ) {           // intersection with [Plo, Phi] empty
      pool_give( F );            // hand the unused buffer back to the pool
      continue;
@@ -2262,6 +2322,13 @@ void ThermalUnitExtDPSolver::build_solution( void )
   // a shut-down at h (off at h+1), so its closing period is capped.
   at_shutdown( Index( h ) , f_ready_lab[ k ] );
   }
+
+ // the schedule, as the DP has it (the unit built), for the bound of the
+ // next run [see run_DP()]
+ f_prev_P = P;
+ f_prev_U = U;
+ f_prev_move = U_move;
+ f_prev_ok = true;
 
  stage = sol_OK;
 

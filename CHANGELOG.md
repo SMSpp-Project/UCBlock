@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the unit test checks that the nodes with no line of nonzero susceptance
+  have no voltage angle, by the size of the group `voltage_angle` and of
+  the reference angles
+
+- the unit test checks that the cost of a line whose flow can be negative
+  cannot become zero or nonzero once the variables of a `DCNetworkBlock` are
+  generated, by both `set_network_cost()`, and that the auxiliary variable
+  is that of the priced lines only
+
 - the instances of the EDF case Man0euVRE in `data/nc4/pypsa-data/man0euvre`
   (data 2026-11-16), as the workflow of SPSUnipi/RESILIENT-instances hands
   them to SMS++: 16 regions, 2 days and 3 scenarios, written for the Benders
@@ -26,6 +35,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ThermalUnitBlock::set_path_solution()` tells whether an arc is in the
   path of the schedule from its ends in O(1), rather than searching the list
   of the runs: Theta(T^3) instead of Theta(T^3 R) with R runs
+
+- `NuclearUnitExtDPSolver` keeps fewer states, with the same optimal value:
+  a stable label free to start a modulation dominates the labels in the
+  middle of one, the counter of the modulations and the lockout are reset
+  when they can no longer bind in the day, and the steps of a modulation are
+  not counted when the longest modulation cannot bind; `ThermalUnitExtDPSolver`
+  computes once the minimum shared by the moves with the same window, and
+  bounds the states from the start of a run by the schedule of the previous
+  run when only the costs have changed (`tag_cost()`)
+
+- `DCNetworkBlock` generates the voltage angle of the Kirchhoff formulation
+  only for the nodes that are an end of a line with nonzero susceptance, and
+  the reference angle only for the components with an angle: the others were
+  columns fixed at 0 in no row; `OTSNetworkBlock` takes the angle of a node
+  from the protected `get_voltage_angle()`, and `DCNetworkBlock` has a data
+  member more
+
+- `BatteryUnitBlock` with a battery design, a converter with no design and
+  no `ConverterMaxPower` (a converter of the power of each module) and no
+  `ConverterKappa` does not generate the rows of the C-rates
+  (`IntakeOuttake_Design_Battery`) and the bounds of the power
+  (`ActivePower_Design_Battery`, with no reserve) that the rows of the
+  converter imply at every instant; `get_implied_design_rows()` says which,
+  `get_converter_design_row()` where the rows of the converter start in
+  `get_intake_outtake_design_rows()`, and `set_converter_kappa()` throws
+  `std::logic_error` if any row is missing, since a kappa of the converter
+  of its own may no longer imply it; `set_kappa()`, which resizes battery
+  and converter together, keeps them implied
+
+- `DCNetworkBlock` generates the auxiliary variable `V_l >= | F_l |` of the
+  network cost, and its two rows `power_flow_relax_abs`, only for the lines
+  whose flow can be negative and that have a nonzero `NetworkCost`, as the
+  others have no term to put it in. `has_auxiliary_variable()` says which
+  lines have one, and `set_network_cost()` throws `std::logic_error` if the
+  cost of such a line would become zero or nonzero once the variables are
+  generated
+
+- `BatteryUnitBlock` writes no rows `ActivePower_Battery` (the active power
+  bounds (1) and (2)) for a unit whose power has no finite bound at any
+  instant, as the Store of PyPSA: they would be free rows, which a Solver
+  keeps with a slack of its own. `get_min_power_constraints()` and
+  `get_max_power_constraints()` then give `nullptr`, as with a design
+  variable, and `get_kappa_linearization()` takes no term from the
+  multipliers of the rows that are not there; the optimal value and the
+  derivatives are those of before
 
 - the makefiles give the shared library of the module by default, a DLL on
   Windows, as CMake does, and its objects with `SMSppSTATIC` [see
@@ -49,6 +103,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one; a crash of a case stops the test, which ctest reports
 
 ### Fixed
+
+- `UCBlock::static_initialization()` registers the methods only at its first
+  call, as `Block::static_initialization()` recommends, the method being
+  called again for each derived class that does not redefine it
 
 - `ACNetworkBlock::generate_dynamic_constraints()` does not add again a
   McCormick cut that is already among the dynamic ones, which it did when

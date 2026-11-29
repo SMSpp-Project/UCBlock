@@ -2882,6 +2882,14 @@ class UCBlock : public Block
 
  static void static_initialization( void )
  {
+  // the methods are registered only at the first call, the method being
+  // called again for each derived class that does not redefine it [see
+  // Block::static_initialization()]
+  static bool registered = false;
+  if( registered )
+   return;
+  registered = true;
+
   register_method< UCBlock , MF_dbl_sp , Subset && , bool >(
    "UCBlock::set_active_power_demand" , & UCBlock::set_active_power_demand );
 
