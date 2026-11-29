@@ -7572,6 +7572,8 @@ static void test_carriers_UCBlock( void )
   auto uc2 = dynamic_cast< UCBlock * >( Block::new_Block( wg ) );
   check( uc2 && ( uc2->get_number_carriers() == 3 ) &&
 	 ( uc2->get_carrier_name( 2 ) == "gas" ) &&
+	 wg.getVar( "CarrierName" ).isNull() &&
+	 ( ! wg.getGroup( "Carrier_2" ).getVar( "CarrierType" ).isNull() ) &&
 	 ( uc2->get_number_nodes( 1 ) == ( net ? 2 : 1 ) ) &&
 	 ( uc2->get_generator_node( 2 , 2 ) == 0 ) &&
 	 ( uc2->get_generator_node( 3 , 1 ) == Inf< Index >() ) &&
@@ -7602,6 +7604,48 @@ static void test_carriers_UCBlock( void )
 	 ( uc->get_generator_pollutant_zone( 0 , 3 ) == 0 ) ,
 	 "carriers: the pollutant zones are not those of the first carrier "
 	 "of each unit" );
+  delete uc;
+  }
+
+ // the type of each carrier c > 0 in its group as "CarrierType", the names
+ // of the constants of UnitBlock standing for their values, without
+ // CarrierName, the carrier 0 being then the electricity
+ auto put_types = []( netCDF::NcGroup & g , const std::string & heat ,
+		      const std::string & gas ) {
+  auto gg = g.getGroup( "Carrier_2" );
+  if( gg.isNull() )
+   gg = g.addGroup( "Carrier_2" );
+  auto hg = g.getGroup( "Carrier_1" );
+  ::serialize( hg , "CarrierType" , netCDF::NcString() , heat );
+  ::serialize( gg , "CarrierType" , netCDF::NcString() , gas );
+  };
+ {
+  auto g = write_UC_carriers( true );
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  put_types( g , "kHeat" , "gas" );
+  auto uc = dynamic_cast< UCBlock * >( Block::new_Block( g ) );
+  check( uc && ( uc->get_number_carriers() == 3 ) &&
+	 ( uc->get_carrier_name( 0 ) == UnitBlock::kElectricity ) &&
+	 ( uc->get_carrier_name( 1 ) == UnitBlock::kHeat ) &&
+	 ( uc->get_carrier_index( "gas" ) == 2 ) &&
+	 ( uc->get_number_nodes( 1 ) == 2 ) ,
+	 "carriers: the CarrierType of the groups are not read" );
+  if( uc && ( ! sname.empty() ) ) {
+   SimpleConfiguration< int > wf( 0 );
+   uc->generate_abstract_variables( & wf );
+   uc->generate_abstract_constraints();
+   uc->generate_objective();
+   check( close( solve( uc ) , 3143.75 ) , "carriers: with CarrierType "
+	  "the optimum is not 3143.75" );
+   }
+  delete uc;
+
+  // with both, the same names are accepted
+  auto g2 = write_UC_carriers( false );
+  put_types( g2 , "heat" , "kGas" );
+  uc = dynamic_cast< UCBlock * >( Block::new_Block( g2 ) );
+  check( uc && ( uc->get_carrier_name( 2 ) == UnitBlock::kGas ) ,
+	 "carriers: CarrierType equal to CarrierName is not read" );
   delete uc;
   }
 
@@ -7648,6 +7692,22 @@ static void test_carriers_UCBlock( void )
  refused( []( netCDF::NcGroup & g ) {
   g.getVar( "CarrierName" ).rename( "CarrierNames" );
   } , false , "NumberCarriers without CarrierName" );
+
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  put_types( g , "gas" , "heat" );
+  } , false , "a CarrierType other than CarrierName" );
+
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  put_types( g , "kElectricity" , "gas" );
+  } , false , "the electricity as CarrierType of Carrier_1" );
+
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  auto hg = g.getGroup( "Carrier_1" );
+  ::serialize( hg , "CarrierType" , netCDF::NcString() ,
+	       std::string( "heat" ) );
+  } , false , "a carrier with neither CarrierType nor CarrierName" );
 
  refused( []( netCDF::NcGroup & g ) {
   g.getVar( "GeneratorNode" ).rename( "GeneratorNodes" );

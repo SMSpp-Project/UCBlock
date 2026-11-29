@@ -600,13 +600,21 @@ class UCBlock : public Block
   *   UnitBlock::kElectricity is the carrier 0 whatever its name here, and it
   *   cannot name another carrier. An output on a carrier that the UCBlock
   *   does not have is ignored (the unit is then, e.g., a gas turbine whose
-  *   fuel is only in its cost). The variable is optional with one carrier,
-  *   and mandatory with more.
+  *   fuel is only in its cost). The names "kElectricity", "kHeat", "kGas"
+  *   and "kHydrogen" of the constants stand for their values. The variable
+  *   is optional, and without it the carrier 0 is UnitBlock::kElectricity
+  *   and each carrier c > 0 is named by "CarrierType" in its group (see
+  *   below), which must agree with CarrierName[ c ] if both are there.
   *
   * - For each carrier c = 1 , ... , NumberCarriers - 1, the group
   *   "Carrier_c", whose dimensions are those of the group itself, never those
   *   of the UCBlock group above it (see deserialize_local_dim()); without it
   *   the carrier has one node and no demand. It contains:
+  *
+  *   - the variable "CarrierType", of type netCDF::NcString and scalar, the
+  *     type of energy of the carrier, i.e., its name, with the same
+  *     meaning and rules as CarrierName[ c ] above; it is mandatory if
+  *     "CarrierName" is not there;
   *
   *   - the dimension "NumberNodes", the number of nodes of the carrier,
   *     numbered 0 , ... , NumberNodes - 1 within it, 1 if it is not there;
