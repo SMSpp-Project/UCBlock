@@ -954,25 +954,31 @@ class UCBlock : public Block
 /*--------------------------------------------------------------------------*/
 /*------------------------- Methods for R3 Blocks --------------------------*/
 /*--------------------------------------------------------------------------*/
-/*
- Block * get_R3_Block( Configuration *r3bc , Block * base , Block * father )
-  override;
+ /* The R3 Block that a UCBlock produces is its copy, asked for by r3bc ==
+  * nullptr, as for the UnitBlock: its physical representation, with its
+  * UnitBlock and NetworkBlock, through the netCDF group that serialize()
+  * writes, in memory [see UnitBlock::copy_R3_Block()]. Any other r3bc goes
+  * to Block. */
 
- void map_back_solution( Block *R3B , Configuration *r3bc ,
-				      Configuration *solc ) override;
+ /// returns the copy of the UCBlock if r3bc == nullptr
 
- void map_forward_solution( Block *R3B , Configuration *r3bc ,
-				         Configuration *solc ) override;
+ Block * get_R3_Block( Configuration * r3bc = nullptr ,
+                       Block * base = nullptr ,
+                       Block * father = nullptr ) override;
 
- bool map_forward_Modification( Block * R3B , c_p_Mod mod ,
-                                Configuration * r3bc ,
-				ModParam issuePMod , ModParam issueAMod )
-  override;
+/*--------------------------------------------------------------------------*/
+ /// writes in the UCBlock the solution of its copy
+ /** As UnitBlock::map_back_solution(). */
 
- bool map_back_Modification( Block *R3B , c_p_Mod mod , Configuration *r3bc ,
-			     ModParam issuePMod , ModParam issueAMod )
-  override;
-*/
+ void map_back_solution( Block * R3B , Configuration * r3bc = nullptr ,
+                         Configuration * solc = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// writes in the copy of the UCBlock its solution
+ /** As UnitBlock::map_forward_solution(). */
+
+ void map_forward_solution( Block * R3B , Configuration * r3bc = nullptr ,
+                            Configuration * solc = nullptr ) override;
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- Methods for handling Solution --------------------*/

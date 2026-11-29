@@ -937,6 +937,38 @@ class NetworkBlock : public Block
  virtual NetworkBlockSolution * new_Solution( void ) const;
 
 /** @} ---------------------------------------------------------------------*/
+/*------------------------- Methods for R3 Blocks --------------------------*/
+/*--------------------------------------------------------------------------*/
+/** @name Methods for R3 Blocks
+ *
+ * The R3 Block that a NetworkBlock produces is its copy, asked for by
+ * r3bc == nullptr, as for the UnitBlock: its physical representation, its
+ * NetworkData included, even when it is that of the UCBlock, through the
+ * netCDF group that serialize() writes, in memory [see
+ * UnitBlock::copy_R3_Block()]. Any other r3bc goes to Block.
+ * @{ */
+
+ /// returns the copy of the NetworkBlock if r3bc == nullptr
+
+ Block * get_R3_Block( Configuration * r3bc = nullptr ,
+                       Block * base = nullptr ,
+                       Block * father = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// writes in the NetworkBlock the solution of its copy
+ /** As UnitBlock::map_back_solution(). */
+
+ void map_back_solution( Block * R3B , Configuration * r3bc = nullptr ,
+                         Configuration * solc = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// writes in the copy of the NetworkBlock its solution
+ /** As UnitBlock::map_forward_solution(). */
+
+ void map_forward_solution( Block * R3B , Configuration * r3bc = nullptr ,
+                            Configuration * solc = nullptr ) override;
+
+/** @} ---------------------------------------------------------------------*/
 /*--------------------- METHODS FOR SAVING THE NetworkBlock ----------------*/
 /*--------------------------------------------------------------------------*/
 /** @name Methods for loading, printing & saving the NetworkBlock

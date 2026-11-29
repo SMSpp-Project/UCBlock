@@ -36,6 +36,8 @@
 
 #include <map>
 
+#include <typeinfo>
+
 #include "NetworkBlock.h"
 
 #include "FRowConstraint.h"
@@ -170,6 +172,40 @@ void NetworkBlock::NetworkData::deserialize( const netCDF::NcGroup & group )
 
  if( f_number_nodes > 1 )
   ::deserialize( group , "NodeName" , f_number_nodes , v_node_names );
+ }
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- METHODS FOR R3 BLOCKS --------------------------*/
+/*--------------------------------------------------------------------------*/
+
+Block * NetworkBlock::get_R3_Block( Configuration * r3bc , Block * base ,
+                                    Block * father )
+{
+ if( r3bc )
+  return( Block::get_R3_Block( r3bc , base , father ) );
+ return( UnitBlock::copy_R3_Block( this , base , father ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void NetworkBlock::map_back_solution( Block * R3B , Configuration * r3bc ,
+                                      Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  UnitBlock::copy_R3_solution( R3B , this , solc );
+ else
+  Block::map_back_solution( R3B , r3bc , solc );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void NetworkBlock::map_forward_solution( Block * R3B , Configuration * r3bc ,
+                                         Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  UnitBlock::copy_R3_solution( this , R3B , solc );
+ else
+  Block::map_forward_solution( R3B , r3bc , solc );
  }
 
 /*--------------------------------------------------------------------------*/

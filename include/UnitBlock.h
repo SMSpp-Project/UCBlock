@@ -845,6 +845,69 @@ class UnitBlock : public Block
  virtual UnitBlockSolution * new_Solution( void ) const;
 
 /** @} ---------------------------------------------------------------------*/
+/*------------------------- Methods for R3 Blocks --------------------------*/
+/*--------------------------------------------------------------------------*/
+/** @name Methods for R3 Blocks
+ *
+ * The R3 Block that a UnitBlock produces is its copy, asked for by r3bc ==
+ * nullptr: its physical representation, i.e., its data as they are now,
+ * those changed after it was loaded included, without the abstract
+ * representation, the BlockConfig and the Solver. The copy goes through the
+ * netCDF group that serialize() writes, in memory [see copy_R3_Block()], so
+ * that it is of the same class as the UnitBlock and that each :UnitBlock
+ * gets it without a line of its own. Any other r3bc goes to Block.
+ * @{ */
+
+ /// returns the copy of the UnitBlock if r3bc == nullptr
+ /** Returns the copy of this UnitBlock if \p r3bc == nullptr [see
+  * copy_R3_Block()], that of Block::get_R3_Block() otherwise. */
+
+ Block * get_R3_Block( Configuration * r3bc = nullptr ,
+                       Block * base = nullptr ,
+                       Block * father = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// writes in the UnitBlock the solution of its copy
+ /** If \p r3bc == nullptr and \p R3B is of the same class as this
+  * UnitBlock, i.e., it is its copy, writes in this the Solution that
+  * \p R3B gives with \p solc [see copy_R3_solution()]; otherwise it is
+  * Block::map_back_solution(). */
+
+ void map_back_solution( Block * R3B , Configuration * r3bc = nullptr ,
+                         Configuration * solc = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// writes in the copy of the UnitBlock its solution
+ /** As map_back_solution(), from this UnitBlock to its copy \p R3B. */
+
+ void map_forward_solution( Block * R3B , Configuration * r3bc = nullptr ,
+                            Configuration * solc = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// the copy of a Block through its netCDF group
+ /** Writes \p block, with serialize( netCDF::NcGroup & ), in a group of a
+  * netCDF file in memory [see NcMemFile in SMSnetCDF.h] and reads it back:
+  * in \p base, which must be of the same class as \p block, if \p base !=
+  * nullptr, in a new Block of that class with father \p father [see
+  * Block::new_Block( netCDF::NcGroup , Block * )] otherwise. The copy is
+  * returned, nullptr if the group cannot be read back. It serves the
+  * get_R3_Block() of the UnitBlock, of the NetworkBlock and of the UCBlock,
+  * and of any Block whose netCDF group holds all its data. */
+
+ static Block * copy_R3_Block( const Block * block , Block * base ,
+                               Block * father );
+
+/*--------------------------------------------------------------------------*/
+ /// writes in \p to the Solution of \p from
+ /** Writes in \p to the Solution that \p from gives with \p solc [see
+  * Block::get_Solution()], \p to being a copy of \p from or anything with
+  * the same structure; throws std::invalid_argument if \p from gives no
+  * Solution. */
+
+ static void copy_R3_solution( Block * from , Block * to ,
+                               Configuration * solc );
+
+/** @} ---------------------------------------------------------------------*/
 /*--------------------- METHODS FOR SAVING THE UnitBlock -------------------*/
 /*--------------------------------------------------------------------------*/
 /** @name Methods for printing & saving the UnitBlock

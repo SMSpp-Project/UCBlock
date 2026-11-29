@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `get_R3_Block( nullptr )` of `UCBlock`, of every `UnitBlock` and of every
+  `NetworkBlock` gives the copy, the physical representation as it is now,
+  through the netCDF group that `serialize()` writes in a file in memory
+  (`UnitBlock::copy_R3_Block()`), in a new `Block` or in a `base` of the same
+  class, and `map_back_solution()` and `map_forward_solution()` move the
+  `Solution` between the two; any other `r3bc` is that of `Block`
+
 - the unit test checks that the nodes with no line of nonzero susceptance
   have no voltage angle, by the size of the group `voltage_angle` and of
   the reference angles

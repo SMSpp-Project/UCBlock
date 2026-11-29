@@ -39,6 +39,10 @@
 
 #include "ColVariableSolution.h"
 
+#include <memory>
+
+#include <typeinfo>
+
 /*--------------------------------------------------------------------------*/
 /*------------------------- NAMESPACE AND USING ----------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -366,6 +370,74 @@ Solution * UnitBlock::get_Solution( Configuration * csolc , bool emptys )
 UnitBlockSolution * UnitBlock::new_Solution( void ) const {
   return( new UnitBlockSolution() );
   }
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- METHODS FOR R3 BLOCKS --------------------------*/
+/*--------------------------------------------------------------------------*/
+
+Block * UnitBlock::get_R3_Block( Configuration * r3bc , Block * base ,
+				 Block * father )
+{
+ if( r3bc )
+  return( Block::get_R3_Block( r3bc , base , father ) );
+ return( copy_R3_Block( this , base , father ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UnitBlock::map_back_solution( Block * R3B , Configuration * r3bc ,
+				   Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  copy_R3_solution( R3B , this , solc );
+ else
+  Block::map_back_solution( R3B , r3bc , solc );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UnitBlock::map_forward_solution( Block * R3B , Configuration * r3bc ,
+				      Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  copy_R3_solution( this , R3B , solc );
+ else
+  Block::map_forward_solution( R3B , r3bc , solc );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+Block * UnitBlock::copy_R3_Block( const Block * block , Block * base ,
+				  Block * father )
+{
+ if( base && ( typeid( * base ) != typeid( * block ) ) )
+  throw( std::invalid_argument( "UnitBlock::copy_R3_Block: base is not a "
+				+ block->classname() ) );
+
+ // the group is read while the file is still open for writing, which a
+ // netCDF-4 file allows
+ NcMemFile file;
+ auto group = file.addGroup( "Block" );
+ block->serialize( group );
+
+ if( ! base )
+  return( Block::new_Block( group , father ) );
+
+ base->deserialize( group );
+ return( base );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UnitBlock::copy_R3_solution( Block * from , Block * to ,
+				  Configuration * solc )
+{
+ std::unique_ptr< Solution > sol( from->get_Solution( solc , false ) );
+ if( ! sol )
+  throw( std::invalid_argument( "UnitBlock::copy_R3_solution: "
+				+ from->classname() + " gives no Solution" ) );
+ sol->write( to );
+ }
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- METHODS FOR SAVING THE UnitBlock -------------------*/

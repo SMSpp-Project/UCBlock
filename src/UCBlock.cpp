@@ -51,6 +51,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <typeinfo>
 
 #include "UCBlock.h"
 
@@ -1897,6 +1898,40 @@ bool UCBlock::is_feasible( bool useabstract , Configuration * fsbc )
  return( true );
 
 }  // end( UClUnitBlock::is_feasible )
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- METHODS FOR R3 BLOCKS --------------------------*/
+/*--------------------------------------------------------------------------*/
+
+Block * UCBlock::get_R3_Block( Configuration * r3bc , Block * base ,
+                               Block * father )
+{
+ if( r3bc )
+  return( Block::get_R3_Block( r3bc , base , father ) );
+ return( UnitBlock::copy_R3_Block( this , base , father ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UCBlock::map_back_solution( Block * R3B , Configuration * r3bc ,
+                                 Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  UnitBlock::copy_R3_solution( R3B , this , solc );
+ else
+  Block::map_back_solution( R3B , r3bc , solc );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UCBlock::map_forward_solution( Block * R3B , Configuration * r3bc ,
+                                    Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  UnitBlock::copy_R3_solution( this , R3B , solc );
+ else
+  Block::map_forward_solution( R3B , r3bc , solc );
+ }
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- Methods for handling Solution --------------------*/

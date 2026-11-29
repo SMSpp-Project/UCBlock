@@ -2878,33 +2878,13 @@ static void test_RT_networks( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// UCBlock with no unit, and with one unit of each kind on two nodes
+/// a UCBlock with one unit of each kind on two nodes, over two instants
 
-static void test_RT_UCBlock( void )
+static netCDF::NcGroup write_UC_units( void )
 {
  auto g = new_group( "UC" , true );
  g.putAtt( "type" , "UCBlock" );
  auto T = g.addDim( "TimeHorizon" , 2 );
- g.addDim( "NumberUnits" , 0 );
- auto one = g.addDim( "NumberNodes" , 1 );
- put( g , "ActivePowerDemand" , { one , T } , { 0 , 0 } );
- auto b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, no unit" ) );
- if( b ) {
-  check( b->get_number_units() == 0 , "UCBlock, no unit: NumberUnits" );
-  check( b->get_time_horizon() == 2 , "UCBlock, no unit: TimeHorizon" );
-  try {
-   generate_all( b );
-   }
-  catch( std::exception & e ) {
-   check( false , std::string( "UCBlock, no unit: the abstract "
-			       "representation throws " ) + e.what() );
-   }
-  delete b;
-  }
-
- g = new_group( "UC" , true );
- g.putAtt( "type" , "UCBlock" );
- T = g.addDim( "TimeHorizon" , 2 );
  g.addDim( "NumberUnits" , 5 );
  auto N = g.addDim( "NumberNodes" , 2 );
  auto L = g.addDim( "NumberLines" , 1 );
@@ -2951,6 +2931,35 @@ static void test_RT_UCBlock( void )
  put( u , "MaxPower" , T , { 100 , 100 } );
  put( u , "ActivePowerCost" , T , { 1000 , 1000 } );
 
+ return( g );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// UCBlock with no unit, and with one unit of each kind on two nodes
+
+static void test_RT_UCBlock( void )
+{
+ auto g = new_group( "UC" , true );
+ g.putAtt( "type" , "UCBlock" );
+ auto T = g.addDim( "TimeHorizon" , 2 );
+ g.addDim( "NumberUnits" , 0 );
+ auto one = g.addDim( "NumberNodes" , 1 );
+ put( g , "ActivePowerDemand" , { one , T } , { 0 , 0 } );
+ auto b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, no unit" ) );
+ if( b ) {
+  check( b->get_number_units() == 0 , "UCBlock, no unit: NumberUnits" );
+  check( b->get_time_horizon() == 2 , "UCBlock, no unit: TimeHorizon" );
+  try {
+   generate_all( b );
+   }
+  catch( std::exception & e ) {
+   check( false , std::string( "UCBlock, no unit: the abstract "
+			       "representation throws " ) + e.what() );
+   }
+  delete b;
+  }
+
+ g = write_UC_units();
  b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, two nodes" ) );
  if( b ) {
   check( b->get_number_units() == 5 , "UCBlock: NumberUnits" );
@@ -7675,6 +7684,133 @@ static void test_carriers_UCBlock( void )
   g.addDim( "NumberLines" , 1 );
   g.getGroup( "Carrier_1" ).getDim( "NumberLines" ).rename( "Lines" );
   } , true , "a heat network whose NumberLines is only in the UCBlock" );
+ }
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- THE COPY OF A UCBlock --------------------------*/
+/*--------------------------------------------------------------------------*/
+/* The R3 Block with r3bc == nullptr of the UCBlock, of its UnitBlock and of
+ * its NetworkBlock is the copy, of the same class and with the same data:
+ * those of the UCBlock with one unit of each kind, the copy of the UCBlock
+ * in a base given, and that of the carriers after set_energy_demand() has
+ * changed the demand of the heat, whose optimum is that of the original,
+ * 2600, and whose solution goes back and forth by map_back_solution() and
+ * map_forward_solution(). A base of another class is refused, and any
+ * other r3bc is Block::get_R3_Block(), which gives nothing for a unit. */
+
+static void test_R3_copy( void )
+{
+ auto uc = dynamic_cast< UCBlock * >( Block::new_Block( write_UC_units() ) );
+ check( uc , "copy: the UCBlock is not read" );
+ if( ! uc )
+  return;
+
+ auto copy = dynamic_cast< UCBlock * >( uc->get_R3_Block() );
+ check( copy && ( copy->get_number_units() == 5 ) &&
+	( copy->get_number_nodes() == 2 ) &&
+	( copy->get_number_networks() == 2 ) &&
+	( copy->get_generator_node() == uc->get_generator_node() ) ,
+	"copy: the copy of the UCBlock is not the same" );
+ for( Index i = 0 ; copy && ( i < 5 ) ; ++i ) {
+  auto ub = uc->get_unit_block( i );
+  std::unique_ptr< Block > cub( ub->get_R3_Block( nullptr , nullptr ,
+						  copy ) );
+  check( cub && ( typeid( * cub ) == typeid( * ub ) ) &&
+	 ( typeid( * copy->get_unit_block( i ) ) == typeid( * ub ) ) &&
+	 ( static_cast< UnitBlock * >( cub.get() )->get_time_horizon() ==
+	   2 ) && ( cub->get_f_Block() == copy ) ,
+	 "copy: the copy of the unit " + std::to_string( i ) + ", a " +
+	 ub->classname() + ", is not the same" );
+  }
+ for( Index n = 0 ; n < 2 ; ++n ) {
+  auto nb = uc->get_network_block( n );
+  std::unique_ptr< Block > cnb( nb->get_R3_Block() );
+  check( cnb && ( typeid( * cnb ) == typeid( * nb ) ) &&
+	 ( static_cast< NetworkBlock * >( cnb.get() )->get_number_nodes() ==
+	   2 ) , "copy: the copy of the NetworkBlock " + std::to_string( n ) +
+	 " is not the same" );
+  }
+ delete copy;
+
+ // in a base given, and with a base of another class
+ auto base = new UCBlock;
+ check( ( uc->get_R3_Block( nullptr , base ) == base ) &&
+	( base->get_number_units() == 5 ) ,
+	"copy: the copy in a base is not the same" );
+ delete base;
+ bool thrown = false;
+ IntermittentUnitBlock wrong;
+ try {
+  uc->get_unit_block( 0 )->get_R3_Block( nullptr , & wrong );
+  }
+ catch( const std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown , "copy: a base of another class is not refused" );
+
+ // any other r3bc is that of Block
+ SimpleConfiguration< int > r3bc( 0 );
+ check( uc->get_unit_block( 3 )->get_R3_Block( & r3bc ) == nullptr ,
+	"copy: an r3bc other than nullptr gives a copy of the unit" );
+ delete uc;
+
+ const auto sname = milp_solver();
+ if( sname.empty() )
+  return;
+
+ // the optimum of b, whose abstract representation is there, with its
+ // solution in its Variable
+ auto solve = [ & ]( UCBlock * b ) -> double {
+  auto slv = Solver::new_Solver( sname );
+  b->register_Solver( slv );
+  double v = std::nan( "" );
+  if( slv->compute() == Solver::kOK ) {
+   slv->get_var_solution();
+   v = slv->get_var_value();
+   }
+  b->unregister_Solver( slv , true );
+  return( v );
+  };
+ auto power = []( UCBlock * b , Index u ) {
+  return( b->get_unit_block( u )->get_active_power( 0 )[ 0 ].get_value() );
+  };
+
+ uc = dynamic_cast< UCBlock * >( Block::new_Block( write_UC_carriers( true
+									) ) );
+ check( uc , "copy: the UCBlock of the carriers is not read" );
+ if( ! uc )
+  return;
+ generate_all( uc );
+ std::vector< double > d{ 25 };
+ uc->set_energy_demand( Block::MF_dbl_sp( d ) , Block::Subset{ 4 } , true );
+ copy = dynamic_cast< UCBlock * >( uc->get_R3_Block() );
+ if( copy )
+  generate_all( copy );
+ check( copy && close( solve( copy ) , 2600 ) , "copy: the optimum of the "
+	"copy of the carriers is not 2600" );
+ if( copy ) {
+  for( Index u = 0 ; u < 4 ; ++u )
+   uc->get_unit_block( u )->get_active_power( 0 )[ 0 ].set_value( -1 );
+  uc->map_back_solution( copy );
+  bool same = true;
+  for( Index u = 0 ; u < 4 ; ++u )
+   same = same && close( power( uc , u ) , power( copy , u ) );
+  check( same , "copy: map_back_solution() does not give the solution of "
+	 "the copy" );
+
+  for( Index u = 0 ; u < 4 ; ++u )
+   copy->get_unit_block( u )->get_active_power( 0 )[ 0 ].set_value( -1 );
+  uc->map_forward_solution( copy );
+  same = true;
+  for( Index u = 0 ; u < 4 ; ++u )
+   same = same && close( power( uc , u ) , power( copy , u ) );
+  check( same , "copy: map_forward_solution() does not give the solution "
+	 "to the copy" );
+  }
+ check( close( solve( uc ) , 2600 ) , "copy: the optimum of the carriers "
+	"is not 2600" );
+ delete copy;
+ delete uc;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -19129,6 +19265,7 @@ int main( int argc , char ** argv )
   test_network_constants_UCBlock();
   test_dual_signs_UCBlock();
   test_carriers_UCBlock();
+  test_R3_copy();
   test_carriers_conversion_outputs();
   test_node_injection_bounds();
   test_zone_rows_two_nodes();
