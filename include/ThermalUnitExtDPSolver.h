@@ -6,6 +6,15 @@
  * single-unit commitment problem of a ThermalUnitBlock by a dynamic program
  * whose on-states are indexed by the length of the current on-run, while the
  * off-states are collapsed into one value per instant (and per label).
+ * It is the run-length reorganization, with its domination, of
+ *
+ *   R. H. Wuijts, M. van den Akker and M. van den Broek, "An improved
+ *   algorithm for single-unit commitment with ramping limits", Electric
+ *   Power Systems Research 190, 106720, 2021,
+ *
+ * of the dynamic program of ThermalUnitDPSolver, extended to the spinning
+ * reserves, the reactive power, the design variable and the labels of the
+ * units derived from ThermalUnitBlock.
  *
  * We solve the problem of ThermalUnitDPSolverBase, i.e., that of the rows of
  * ThermalUnitBlock::generate_abstract_constraints(). In the file comment of
