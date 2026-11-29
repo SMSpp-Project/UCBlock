@@ -100,6 +100,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `UCBlock::static_initialization()` registers the methods only at its first
+  call, as `Block::static_initialization()` recommends, the method being
+  called again for each derived class that does not redefine it
+
 - `ACNetworkBlock::generate_dynamic_constraints()` does not add again a
   McCormick cut that is already among the dynamic ones, which it did when
   the Solver imposed it up to a tolerance looser than that of the
