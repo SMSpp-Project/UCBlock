@@ -590,21 +590,29 @@ class UCBlock : public Block
   *   carrier what its outputs on that carrier give, i.e., the sum of their
   *   efficiencies times its active power (see UnitBlock::get_number_outputs()
   *   and the rows (1) and (1c) of generate_abstract_constraints()), at its
-  *   node on the carrier (see "GeneratorNode" above).
+  *   node on the carrier (see "GeneratorNode" above). The outputs named
+  *   UnitBlock::kElectricity, the default of every UnitBlock, always go to
+  *   the carrier 0. A problem with no electricity is written by naming the
+  *   carrier 0 after its energy in "CarrierName" below (e.g.,
+  *   UnitBlock::kHeat) and leaving out the data that only the electricity
+  *   has, i.e., the reserve and inertia zones: all the data above are then
+  *   those of that carrier, which gets the outputs named after it and those
+  *   named UnitBlock::kElectricity.
   *
   * - The variable "CarrierName", of type netCDF::NcString and indexed over
   *   "NumberCarriers": CarrierName[ c ] is the name of carrier c, as the
   *   outputs of the UnitBlock name it (see UnitBlock::get_output_carrier(),
   *   whose standard names are UnitBlock::kElectricity, UnitBlock::kHeat,
-  *   UnitBlock::kGas and UnitBlock::kHydrogen). The names must be distinct;
-  *   UnitBlock::kElectricity is the carrier 0 whatever its name here, and it
-  *   cannot name another carrier. An output on a carrier that the UCBlock
-  *   does not have is ignored (the unit is then, e.g., a gas turbine whose
-  *   fuel is only in its cost). The names "kElectricity", "kHeat", "kGas"
-  *   and "kHydrogen" of the constants stand for their values. The variable
-  *   is optional, and without it the carrier 0 is UnitBlock::kElectricity
-  *   and each carrier c > 0 is named by "CarrierType" in its group (see
-  *   below), which must agree with CarrierName[ c ] if both are there.
+  *   UnitBlock::kGas and UnitBlock::kHydrogen). The names must be distinct,
+  *   and UnitBlock::kElectricity can only name the carrier 0, which may have
+  *   another name (see "NumberCarriers" above). An output on a carrier that
+  *   the UCBlock does not have is ignored (the unit is then, e.g., a gas
+  *   turbine whose fuel is only in its cost). The names "kElectricity",
+  *   "kHeat", "kGas" and "kHydrogen" of the constants stand for their values.
+  *   The variable is optional, and without it the carrier 0 is
+  *   UnitBlock::kElectricity and each carrier c > 0 is named by "CarrierType"
+  *   in its group (see below), which must agree with CarrierName[ c ] if both
+  *   are there.
   *
   * - For each carrier c = 1 , ... , NumberCarriers - 1, the group
   *   "Carrier_c", whose dimensions are those of the group itself, never those
@@ -1509,9 +1517,11 @@ class UCBlock : public Block
  /** @name The energy carriers
   *
   * The carrier 0 is the electricity, described by the data above (nodes,
-  * NetworkData, NetworkBlock, demands, zones); the carriers 1, 2, ... each
-  * have their own nodes, numbered 0, 1, ... within the carrier, their own
-  * NetworkData and NetworkBlock (one per time instant, if the carrier has
+  * NetworkData, NetworkBlock, demands, zones), unless "CarrierName" gives it
+  * another name for a problem with no electricity (see deserialize()); it
+  * always gets the outputs named UnitBlock::kElectricity. The carriers 1, 2,
+  * ... each have their own nodes, numbered 0, 1, ... within the carrier, their
+  * own NetworkData and NetworkBlock (one per time instant, if the carrier has
   * more than one node), their own demand and their own pollutant zones (see
   * "Carrier_k" in deserialize()), and the balance (1c) of
   * generate_abstract_constraints().
