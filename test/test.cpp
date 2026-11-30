@@ -18910,9 +18910,12 @@ static void test_conversion_design_ext( void )
 /*--------------------------------------------------------------------------*/
 /* A unit or a network written to an image and read back, as the
  * InvestmentFunction does to simulate on a copy of an SDDPBlock: the image
- * of the copy is the image of the Block, and each datum the Block was read
- * with is in it (the reference schedule, FixToMaximum, the bounds of the
- * reactive power, the constants of the lines). */
+ * of the copy has the content of the image of the Block, and each datum the
+ * Block was read with is in it (the reference schedule, FixToMaximum, the
+ * bounds of the reactive power, the constants of the lines). The images are
+ * compared by their content, not byte by byte, since the bytes that the
+ * netCDF-C and HDF5 libraries leave unwritten in an image (e.g., in its
+ * padding [see NcMemFile]) need not be the same in two of them. */
 
 static bool image_has( const netCDF::NcGroup & g , const std::string & name )
 {
@@ -18938,8 +18941,12 @@ static void round_trip( Block * b , const std::string & what ,
   if( ! c )
    return;
   c->Block::serialize( second );
-  check( first == second , what + ": the image of the copy differs" );
   NcMemFile f( first );
+  NcMemFile f2( second );
+  std::string why;
+  // why is filled by same_group(), before the message is made
+  const bool same = same_group( f , f2 , why );
+  check( same , what + ": the image of the copy differs, " + why );
   for( const auto & n : names )
    check( image_has( f , n ) , what + ": " + n + " is not written" );
   }

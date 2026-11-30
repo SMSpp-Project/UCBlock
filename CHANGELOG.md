@@ -149,6 +149,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ThermalUnitExtDPSolver` give their status with no conditional between two
   enumerations
 
+- the unit test of the round trip of a unit or a network through an image
+  compares the image of the copy with that of the `Block` by their content,
+  as the other round trips do, rather than byte by byte, which failed now and
+  then with the netCDF-C and HDF5 of MSYS2, whose images of the same content
+  may differ in the bytes that the libraries leave unwritten
+
 ## [0.12.0] - 2026-11-16
 
 ### Added
