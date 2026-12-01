@@ -211,8 +211,8 @@ namespace SMSpp_di_unipi_it
  * One can write the network in three formulations, which are chosen when the
  * variables are generated (see generate_abstract_variables()) and whose rows
  * are given in generate_abstract_constraints(). First, the KIRCHHOFF one (the
- * default) has the angle \f$ \theta_n \f$ of each node that is an end of a line
- * in \f$ \mathcal{L}^{S} \f$, the relation \f$ F_l
+ * default) has the angle \f$ \theta_n \f$ of each node that is an end of a
+ * line in \f$ \mathcal{L}^{S} \f$, the relation \f$ F_l
  * = \mathfrak{S}_l ( \theta_{s(l)} - \theta_{e(l)} ) \f$ for each
  * \f$ l \in \mathcal{L}^{S} \f$, the balance (B) at each node and one fixed
  * angle per component. Second, the PTDF one defines the flows of the lines in
