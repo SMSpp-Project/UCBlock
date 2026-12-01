@@ -4,13 +4,13 @@
 /** @file
  * Implementation of the ThermalUnitDPSolver class.
  *
- * \author Claudio Gentile \n
- *         Istituto di Analisi di Sistemi e Informatica "Antonio Ruberti" \n
- *         Consiglio Nazionale delle Ricerche \n
- *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
+ *
+ * \author Claudio Gentile \n
+ *         Istituto di Analisi di Sistemi e Informatica "Antonio Ruberti" \n
+ *         Consiglio Nazionale delle Ricerche \n
  *
  * \author Niccolo' Iardella \n
  *         Dipartimento di Informatica \n
@@ -20,7 +20,7 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \copyright &copy; by Claudio Gentile, Antonio Frangioni, Niccolo' Iardella,
+ * \copyright &copy; by Antonio Frangioni, Claudio Gentile, Niccolo' Iardella,
  *                      Donato Meoli
  */
 /*--------------------------------------------------------------------------*/
@@ -237,7 +237,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
 #endif
 
  assert( stage == sol_OK );
- return( f_end.lab == TUDPINF ? kInfeasible : kOK );
+ return( f_end.lab == TUDPINF ? int( kInfeasible ) : int( kOK ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1451,11 +1451,11 @@ void ThermalUnitDPSolver::process_modifications( void )
 bool ThermalUnitDPSolver::guts_of_process_modifications( const p_Mod mod )
 {
  // NBModification
- if( dynamic_cast< NBModification * >( mod ) )
+ if( memo_cast< NBModification * >( mod ) )
   return( true );
 
  // GroupModification
- if( const auto gm = dynamic_cast< GroupModification * >( mod ) ) {
+ if( const auto gm = memo_cast< GroupModification * >( mod ) ) {
   bool reload = false;
   for( const auto & submod : gm->sub_Modifications() )
    if( guts_of_process_modifications( submod.get() ) )
@@ -1465,7 +1465,7 @@ bool ThermalUnitDPSolver::guts_of_process_modifications( const p_Mod mod )
   }
 
  // ThermalUnitBlockMod
- if( const auto tubm = dynamic_cast< ThermalUnitBlockMod * >( mod ) ) {
+ if( const auto tubm = memo_cast< ThermalUnitBlockMod * >( mod ) ) {
    auto b = static_cast< ThermalUnitBlock * >( f_Block );
 
    switch( tubm->type() ) {
@@ -1717,7 +1717,8 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
   else
    unc_p[ k ] = std::min( m[ 1 ] ,
 			  std::max( m[ 0 ] ,
-				    -coeffs[ 0 ].beta / ( 2 * coeffs[ 0 ].alfa )
+				    -coeffs[ 0 ].beta /
+				    ( 2 * coeffs[ 0 ].alfa )
 				    ) );
 
   /* Initialize the vector of constrained power values, that will be
@@ -2277,7 +2278,8 @@ void ThermalUnitDPSolver::DPEDSolver::compute_power_variables(
 
  for( Index t = k ; t-- > f_h ; ) {
   /* Project unconstrained optimal value unc_p[ t ] on the interval:
-   * [ p[ t + 1 ] - delta_ramp_up[ t + 1 ] , p[ t + 1 ] + delta_ramp_down[ t + 1 ] ]
+   * [ p[ t + 1 ] - delta_ramp_up[ t + 1 ] ,
+   *   p[ t + 1 ] + delta_ramp_down[ t + 1 ] ]
    *
    * If the unconstrained optimal value is on the left of the interval,
    * then the optimal power value is the left endpoint of the function.

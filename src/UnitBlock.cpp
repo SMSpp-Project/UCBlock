@@ -4,6 +4,10 @@
 /** @file
  * Implementation of the UnitBlock class.
  *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -12,16 +16,12 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Rafael Durbano Lobato \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
  * \author Kostas Tavlaridis-Gyparakis \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu,
- *                      Rafael Durbano Lobato
+ * \copyright &copy; by Rafael Durbano Lobato, Antonio Frangioni,
+ *                      Ali Ghezelsoflu
  */
 /*--------------------------------------------------------------------------*/
 /*---------------------------- IMPLEMENTATION ------------------------------*/
@@ -38,6 +38,10 @@
 #include "ColRowSolution.h"
 
 #include "ColVariableSolution.h"
+
+#include <memory>
+
+#include <typeinfo>
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- NAMESPACE AND USING ----------------------------*/
@@ -83,7 +87,7 @@ void UnitBlock::issue_unit_mod( sp_Mod mod , ModParam issuePMod )
                            Observer::par2chnl( issuePMod ) );
  else
   if( auto fb = get_f_Block() ) {
-   const auto umod = dynamic_cast< const UnitBlockMod * >( mod.get() );
+   const auto umod = memo_cast< const UnitBlockMod * >( mod.get() );
    if( umod && umod->changes_power_range() )
     fb->add_Modification( std::move( mod ) ,
                           Observer::par2chnl( issuePMod ) );
@@ -118,9 +122,10 @@ void UnitBlock::deserialize_time_horizon( const netCDF::NcGroup & group )
    this->set_time_horizon( th );
   else if( f_time_horizon != th )
    throw( std::logic_error(
-    classname() + "::deserialize: TimeHorizon is not present in the "
-                  "netCDF. The (nonzero) time horizon of UnitBlock is different "
-                  "from that of its father, but they should be equal" ) );
+    classname() +
+    "::deserialize: TimeHorizon is not present in the "
+    "netCDF. The (nonzero) time horizon of UnitBlock is different "
+    "from that of its father, but they should be equal" ) );
   }
  }
 
@@ -208,9 +213,10 @@ void UnitBlock::deserialize_outputs( const netCDF::NcGroup & group )
 				"mandatory with NumberOutputs" ) );
  const auto oed = oe.getDimCount();
  if( ( oed < 2 ) || ( oed > 3 ) || ( oe.getDim( oed - 1 ).getSize() != K ) )
-  throw( std::invalid_argument( classname() + who + "OutputEfficiency must "
-				"be indexed over TimeHorizon , [ generators , ] "
-				"NumberOutputs" ) );
+  throw( std::invalid_argument(
+    classname() + who + "OutputEfficiency must "
+    "be indexed over TimeHorizon , [ generators , ] "
+    "NumberOutputs" ) );
  const Index Tn = oe.getDim( 0 ).getSize();
  const Index Gn = ( oed == 3 ) ? oe.getDim( 1 ).getSize() : 1;
  if( ( ( Tn != 1 ) && ( Tn != f_time_horizon ) ) || ( ! Gn ) )
@@ -311,7 +317,7 @@ void UnitBlock::set_weight( double k , c_ModParam issueMod )
    ucb->weight_changed( unit );
    break;
    }
-  if( ! dynamic_cast< const Function * >( b ) )
+  if( ! memo_cast< const Function * >( b ) )
    unit = b;
   }
  }
@@ -364,6 +370,74 @@ Solution * UnitBlock::get_Solution( Configuration * csolc , bool emptys )
 UnitBlockSolution * UnitBlock::new_Solution( void ) const {
   return( new UnitBlockSolution() );
   }
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- METHODS FOR R3 BLOCKS --------------------------*/
+/*--------------------------------------------------------------------------*/
+
+Block * UnitBlock::get_R3_Block( Configuration * r3bc , Block * base ,
+				 Block * father )
+{
+ if( r3bc )
+  return( Block::get_R3_Block( r3bc , base , father ) );
+ return( copy_R3_Block( this , base , father ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UnitBlock::map_back_solution( Block * R3B , Configuration * r3bc ,
+				   Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  copy_R3_solution( R3B , this , solc );
+ else
+  Block::map_back_solution( R3B , r3bc , solc );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UnitBlock::map_forward_solution( Block * R3B , Configuration * r3bc ,
+				      Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  copy_R3_solution( this , R3B , solc );
+ else
+  Block::map_forward_solution( R3B , r3bc , solc );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+Block * UnitBlock::copy_R3_Block( const Block * block , Block * base ,
+				  Block * father )
+{
+ if( base && ( typeid( * base ) != typeid( * block ) ) )
+  throw( std::invalid_argument( "UnitBlock::copy_R3_Block: base is not a "
+				+ block->classname() ) );
+
+ // the group is read while the file is still open for writing, which a
+ // netCDF-4 file allows
+ NcMemFile file;
+ auto group = file.addGroup( "Block" );
+ block->serialize( group );
+
+ if( ! base )
+  return( Block::new_Block( group , father ) );
+
+ base->deserialize( group );
+ return( base );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UnitBlock::copy_R3_solution( Block * from , Block * to ,
+				  Configuration * solc )
+{
+ std::unique_ptr< Solution > sol( from->get_Solution( solc , false ) );
+ if( ! sol )
+  throw( std::invalid_argument( "UnitBlock::copy_R3_solution: "
+				+ from->classname() + " gives no Solution" ) );
+ sol->write( to );
+ }
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- METHODS FOR SAVING THE UnitBlock -------------------*/

@@ -21,9 +21,161 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   On the Lagrangian dual of the 24-hour UC instances of T-Ramp and HT-Ramp
   the instants that the economic dispatches go through are 4.2 (1) and 4.6
   (2) times fewer
+
 - `ThermalUnitDPSolver` writes in its log, if it has one, the nodes that
   each solve expands and does not expand and the instants of its economic
   dispatches
+
+- the balance rows of the networks in `UCBlock`: with the bit 0 of a
+  `SimpleConfiguration< int >` as the static variables Configuration of
+  `UCBlock`, each `NetworkBlock` is asked by
+  `NetworkBlock::set_balance_in_father()` to leave to `UCBlock` the rows in
+  which its node injections enter, and one whose formulation allows it
+  (`DCNetworkBlock` in the KIRCHHOFF formulation, `OTSNetworkBlock`,
+  `ACNetworkBlock`, for the active and the reactive power, `ECNetworkBlock`,
+  and `DesignNetworkBlock` through its sub-networks) generates neither the
+  node injections nor their bounds nor those rows; the rows (1) and (1') of
+  `UCBlock` have, in place of the node injection, what
+  `NetworkBlock::get_balance_constraint_coefficients()` says it stands for,
+  the network calls `UCBlock` back when a demand changes, and
+  `NetworkBlockSolution` reads the node injections from the other Variable;
+  `NetworkBlockSolution::get_node_injection()` gives them; the unit test
+  compares the value, the duals of the rows (1) and the node injections of
+  a `UCBlock` with those of the full model, and checks the interface on an
+  `ACNetworkBlock` and on an `ECNetworkBlock`
+
+- `get_R3_Block( nullptr )` of `UCBlock`, of every `UnitBlock` and of every
+  `NetworkBlock` gives the copy, the physical representation as it is now,
+  through the netCDF group that `serialize()` writes in a file in memory
+  (`UnitBlock::copy_R3_Block()`), in a new `Block` or in a `base` of the same
+  class, and `map_back_solution()` and `map_forward_solution()` move the
+  `Solution` between the two; any other `r3bc` is that of `Block`
+
+- the type of each energy carrier c > 0 as the string "CarrierType" in its
+  group "Carrier_c", which must agree with "CarrierName" if both are there,
+  the names of the constants of `UnitBlock` ("kHeat", ...) standing for their
+  values; "CarrierName" is optional, the carrier 0 being the electricity
+  without it, and `serialize()` writes "CarrierType" in each group and
+  "CarrierName" only for another name of the carrier 0
+
+- the unit test checks that the nodes with no line of nonzero susceptance
+  have no voltage angle, by the size of the group `voltage_angle` and of
+  the reference angles
+
+- the unit test checks that the cost of a line whose flow can be negative
+  cannot become zero or nonzero once the variables of a `DCNetworkBlock` are
+  generated, by both `set_network_cost()`, and that the auxiliary variable
+  is that of the priced lines only
+
+- the instances of the EDF case Man0euVRE in `data/nc4/pypsa-data/man0euvre`
+  (data 2026-11-16), as the workflow of SPSUnipi/RESILIENT-instances hands
+  them to SMS++: 16 regions, 2 days and 3 scenarios, written for the Benders
+  decomposition of the TwoStageStochasticBlock and with the InvestmentBlock
+  outside it
+
+- the cases d12_s21, d12_s52 and d12_s105 of Man0euVRE (16 regions, 12 days
+  of 24 hours, 21, 52 and 105 scenarios) as the same workflow writes them,
+  d12_s21 among the others (data 2026-11-17) and the two largest ones in the
+  archive `man0euvre` (`data/man0euvre`), which has a version of its own
+  [`DATA_VERSION_<fmt>`] and is downloaded only by the tests that read it
+
+### Changed
+
+- `ThermalUnitBlock::set_path_solution()` tells whether an arc is in the
+  path of the schedule from its ends in O(1), rather than searching the list
+  of the runs: Theta(T^3) instead of Theta(T^3 R) with R runs
+
+- `NuclearUnitExtDPSolver` keeps fewer states, with the same optimal value:
+  a stable label free to start a modulation dominates the labels in the
+  middle of one, the counter of the modulations and the lockout are reset
+  when they can no longer bind in the day, and the steps of a modulation are
+  not counted when the longest modulation cannot bind; `ThermalUnitExtDPSolver`
+  computes once the minimum shared by the moves with the same window, and
+  bounds the states from the start of a run by the schedule of the previous
+  run when only the costs have changed (`tag_cost()`)
+
+- `DCNetworkBlock` generates the voltage angle of the Kirchhoff formulation
+  only for the nodes that are an end of a line with nonzero susceptance, and
+  the reference angle only for the components with an angle: the others were
+  columns fixed at 0 in no row; `OTSNetworkBlock` takes the angle of a node
+  from the protected `get_voltage_angle()`, and `DCNetworkBlock` has a data
+  member more
+
+- `BatteryUnitBlock` with a battery design, a converter with no design and
+  no `ConverterMaxPower` (a converter of the power of each module) and no
+  `ConverterKappa` does not generate the rows of the C-rates
+  (`IntakeOuttake_Design_Battery`) and the bounds of the power
+  (`ActivePower_Design_Battery`, with no reserve) that the rows of the
+  converter imply at every instant; `get_implied_design_rows()` says which,
+  `get_converter_design_row()` where the rows of the converter start in
+  `get_intake_outtake_design_rows()`, and `set_converter_kappa()` throws
+  `std::logic_error` if any row is missing, since a kappa of the converter
+  of its own may no longer imply it; `set_kappa()`, which resizes battery
+  and converter together, keeps them implied
+
+- `DCNetworkBlock` generates the auxiliary variable `V_l >= | F_l |` of the
+  network cost, and its two rows `power_flow_relax_abs`, only for the lines
+  whose flow can be negative and that have a nonzero `NetworkCost`, as the
+  others have no term to put it in. `has_auxiliary_variable()` says which
+  lines have one, and `set_network_cost()` throws `std::logic_error` if the
+  cost of such a line would become zero or nonzero once the variables are
+  generated
+
+- `BatteryUnitBlock` writes no rows `ActivePower_Battery` (the active power
+  bounds (1) and (2)) for a unit whose power has no finite bound at any
+  instant, as the Store of PyPSA: they would be free rows, which a Solver
+  keeps with a slack of its own. `get_min_power_constraints()` and
+  `get_max_power_constraints()` then give `nullptr`, as with a design
+  variable, and `get_kappa_linearization()` takes no term from the
+  multipliers of the rows that are not there; the optimal value and the
+  derivatives are those of before
+
+- the makefiles give the shared library of the module by default, a DLL on
+  Windows, as CMake does, and its objects with `SMSppSTATIC` [see
+  `lib/makefile-shared` of SMS++]
+
+- `ThermalUnitBlock`, `ThermalUnitDPSolver`, `ThermalUnitExtDPSolver`,
+  `NuclearUnitExtDPSolver`, `UCBlock`, `UnitBlock` and `OTSNetworkBlock`
+  find the type of a `Modification` by `memo_cast()` [see `SMSTypedefs.h`
+  of SMS++]
+
+- the library is kept in whoever links it by a source that calls its
+  `SMSpp_force_load_` function, the tests and the tools take the static
+  libraries whole by the `WHOLE_ARCHIVE` feature of CMake and copy the DLLs
+  next to them only where there are any, and the installed run-time path is
+  the one of `smspp_install_rpath()`, with no test on the system or on the
+  compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
+
+- the sweep of `test_power_limits()` runs every case in the process of the
+  test, with its exceptions reported as an `ERROR` outcome, on every
+  system, instead of in a child process made by `fork()` where there is
+  one; a crash of a case stops the test, which ctest reports
+
+### Fixed
+
+- `UCBlock::static_initialization()` registers the methods only at its first
+  call, as `Block::static_initialization()` recommends, the method being
+  called again for each derived class that does not redefine it
+
+- `ACNetworkBlock::generate_dynamic_constraints()` does not add again a
+  McCormick cut that is already among the dynamic ones, which it did when
+  the Solver imposed it up to a tolerance looser than that of the
+  separation; the tester separates twice at the same point
+- the unit Blocks register `replicate()` and `resize()` with the pointer to
+  the member, with no braces around it, and `ThermalUnitDPSolver` and
+  `ThermalUnitExtDPSolver` give their status with no conditional between two
+  enumerations
+
+- the unit test of the round trip of a unit or a network through an image
+  compares the image of the copy with that of the `Block` by their content,
+  as the other round trips do, rather than byte by byte, which failed now and
+  then with the netCDF-C and HDF5 of MSYS2, whose images of the same content
+  may differ in the bytes that the libraries leave unwritten
+
+## [0.12.0] - 2026-11-16
+
+### Added
+
 - the unit test checks the Solution of a `DCNetworkBlock` with a priced
   network and a line whose flow cannot be negative, also through netCDF,
   and the pricing of a network whose abstract representation was generated
@@ -41,8 +193,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `set_auxiliary_variable()` takes as many; the netCDF format of
   `DCNetworkBlockSolution` does not change, `AuxiliaryValue` keeping one
   entry for each line, the flow for a line with no auxiliary variable
+- with the reserves in the rows of the T formulation (`TRes`),
+  `ThermalUnitBlock` no longer writes the rows `Reserve_Const_Thermal`,
+  which those rows imply; for this, in the ramp-down row at 0 of the
+  T formulation of a unit on before the horizon the shut-down limit is
+  capped by `InitialPower`, the output before a shut-down at 0. The
+  optimal value and the continuous relaxation are those of before
 
 ### Fixed
+
+- `nc4generator` uses `smspp_terminate()` of the core, with which it aborts
+  with a message when `std::terminate()` is called with no exception, e.g.,
+  by the destructor of a `std::thread` that can still be joined, where
+  rethrowing the null exception crashed
+
+- the installed module `smspp.ucblock` could not be imported, since its
+  package gave the interface of the module the target of the library by its
+  name in the build tree, which an installed package does not have
 
 - an infinite bound, as that of a storage with no power limit, gives no
   term in the derivatives with respect to the size of a unit or of a line,
@@ -2226,7 +2393,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - First test release.
 
-[Unreleased]: https://gitlab.com/smspp/ucblock/-/compare/0.11.0...develop
+[Unreleased]: https://gitlab.com/smspp/ucblock/-/compare/0.12.0...develop
+[0.12.0]: https://gitlab.com/smspp/ucblock/-/compare/0.11.0...0.12.0
 [0.11.0]: https://gitlab.com/smspp/ucblock/-/compare/0.10.0...0.11.0
 [0.10.0]: https://gitlab.com/smspp/ucblock/-/compare/0.9.0...0.10.0
 [0.9.0]: https://gitlab.com/smspp/ucblock/-/compare/0.8.0...0.9.0

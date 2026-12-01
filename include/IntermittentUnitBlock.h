@@ -6,6 +6,10 @@
  * UnitBlock [see UnitBlock.h], in order to define a Unit representing
  * Intermittent Generation in the Unit Commitment Problem.
  *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -14,16 +18,12 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Rafael Durbano Lobato \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
  * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu,
- *                      Rafael Durbano Lobato, Donato Meoli
+ * \copyright &copy; by Rafael Durbano Lobato, Antonio Frangioni,
+ *                      Ali Ghezelsoflu, Donato Meoli
  */
 /*--------------------------------------------------------------------------*/
 /*----------------------------- DEFINITIONS --------------------------------*/
@@ -1186,15 +1186,12 @@ class IntermittentUnitBlock : public UnitBlock
   //   kappa in the bounds of the node injections only [see
   //   UCBlock::set_node_injection_bounds()].
 
-  // the braces stop g++ from deducing the types of the arguments from a
-  // member with one signature, which it fails to do [see register_method()]
-
   register_method< IntermittentUnitBlock , double >(
    "IntermittentUnitBlock::replicate" ,
-   { & IntermittentUnitBlock::replicate } );
+   & IntermittentUnitBlock::replicate );
 
   register_method< IntermittentUnitBlock , double >(
-   "IntermittentUnitBlock::resize" , { & IntermittentUnitBlock::resize } );
+   "IntermittentUnitBlock::resize" , & IntermittentUnitBlock::resize );
 
   // ... and the getter reading the sensitivity back, registered under a name
   // that says which way of sizing it answers for. It is the same virtual that

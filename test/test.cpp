@@ -77,6 +77,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <netcdf>
@@ -1744,10 +1745,10 @@ static void test_net_DCDF_shared( void )
 /* The reference nodes. A line 0 -> 1 with susceptance, an HVDC line 0 -> 2
  * and ReferenceNode = 1, which is not the lowest node of its component:
  * the flow 100 on the line from 0 to the demand at 1 is feasible in every
- * formulation, with the angles of KIRCHHOFF that fix to 0 that of node 1
- * and that of node 2, the only node of the other component; an angle of
- * node 2 other than 0 is not feasible, one reference angle being fixed in
- * each component. Then a ReferenceNode that is not a node, and the PTDF
+ * formulation, with the angle of KIRCHHOFF of node 1 fixed to 0, the only
+ * reference angle, since node 2, the only node of the other component, is
+ * the end of no line with susceptance and has no angle. Then a
+ * ReferenceNode that is not a node, and the PTDF
  * matrix with its default Tikhonov coefficient, which is 0: the factor of
  * a single line is exactly -1. */
 
@@ -1768,12 +1769,12 @@ static void test_net_reference( void )
    if( wf == 2 ) {
     auto ra = nb->get_static_constraint_v< BoxConstraint >(
 							 "reference_angle" );
-    check( ra && ( ra->size() == 2 ) , what + ": not one reference angle "
-	   "per component" );
-    set_net_point( nb.get() , { 100 , 0 , 0 } , { 100 , 0 } ,
-		   { 10 , 0 , 5 } );
-    check( ! nb->is_feasible() , what + ": the angle of the other "
-	   "component is free" );
+    check( ra && ( ra->size() == 1 ) , what + ": not one reference angle "
+					     "for the component with angles" );
+    auto ang = nb->get_static_variable_v< ColVariable >( "voltage_angle" );
+    check( ang && ( ang->size() == 2 ) , what +
+					  ": the node with no line "
+					  "with susceptance has an angle" );
     }
    }
   catch( std::exception & e ) {
@@ -2287,6 +2288,121 @@ static void test_net_unpriced_cost( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* A line whose flow can be negative has an auxiliary Variable if and only if
+ * it has a cost, so that once the abstract Variable have been generated the
+ * cost of such a line cannot become zero or nonzero, and both
+ * set_network_cost() refuse it, while the cost of the line that has one can
+ * change to another nonzero value, also when the Objective is generated. */
+
+static void test_net_cost_flip( void )
+{
+ const double B = 1000;
+ auto g = write_net( "DCNetworkBlock" , 3 ,
+		     { { 0 , 1 , 0 , -B , B } , { 1 , 2 , 0 , -B , B } } ,
+		     { 0 , 0 , 1 } );
+ put( g , "NetworkCost" , g.getDim( "NumberLines" ) , { 2 , 0 } );
+ const std::string what = "network cost flip";
+ auto refused = [ & ]( auto f ) {
+  try {
+   f();
+   }
+  catch( std::logic_error & ) {
+   return( true );
+   }
+  return( false );
+  };
+ try {
+  std::unique_ptr< DCNetworkBlock > nb(
+    dynamic_cast< DCNetworkBlock * >( Block::new_Block( g ) ) );
+  nb->generate_abstract_variables();
+  nb->generate_abstract_constraints();
+  nb->generate_objective();
+  check(
+    ( nb->get_auxiliary_variable().size() == 1 ) &&
+      nb->has_auxiliary_variable( 0 ) && ( ! nb->has_auxiliary_variable( 1 ) ) ,
+    what + ": the auxiliary Variable is not that of the priced line only" );
+
+  const std::vector< double > three = { 3 } , zero = { 0 } , four = { 4 };
+  check( ! refused( [ & ]() {
+   nb->set_network_cost( Block::MF_dbl_sp( three ) , Range( 0 , 1 ) );
+   } ) ,
+	 what + ": a priced line cannot change its cost, range" );
+  check( ! refused( [ & ]() {
+   nb->set_network_cost( Block::MF_dbl_sp( four ) , Subset( { 0 } ) );
+   } ) ,
+	 what + ": a priced line cannot change its cost, subset" );
+  auto lf = static_cast< LinearFunction * >(
+    static_cast< FRealObjective * >( nb->get_objective() )->get_function() );
+  const auto idx = lf->is_active( &nb->get_auxiliary_variable()[ 0 ] );
+  check( ( idx != Inf< Index >() ) && ( lf->get_coefficient( idx ) == 4 ) ,
+	 what + ": the new cost is not on the auxiliary Variable" );
+
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( zero ) , Range( 0 , 1 ) );
+	  } ) ,
+	 what + ": set_network_cost( range ) takes a cost to zero" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( zero ) , Subset( { 0 } ) );
+	  } ) ,
+	 what + ": set_network_cost( subset ) takes a cost to zero" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( three ) , Range( 1 , 2 ) );
+	  } ) ,
+	 what + ": set_network_cost( range ) prices a line with no cost" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( three ) , Subset( { 1 } ) );
+	  } ) ,
+	 what + ": set_network_cost( subset ) prices a line with no cost" );
+  }
+ catch( std::exception & e ) {
+  check( false , what + ": throws " + e.what() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The voltage angle of the KIRCHHOFF formulation exists only for a node that
+ * is an end of a line with nonzero susceptance: node 3 here is the end of an
+ * HVDC line only and node 4 of none, so the group "voltage_angle" has the
+ * three angles of nodes 0, 1 and 2 and not five, while the rows that use
+ * them and the reference angle are generated all the same. A network of HVDC
+ * lines only has no angle at all. */
+
+static void test_net_angles( void )
+{
+ const double B = 1000;
+ const std::string what = "voltage angles";
+ auto make = [ & ]( Index N , const std::vector< NetLine > & lines ,
+		    const std::vector< double > & demand ) {
+  std::unique_ptr< DCNetworkBlock > nb( dynamic_cast< DCNetworkBlock * >(
+    Block::new_Block( write_net( "DCNetworkBlock" , N , lines , demand ) ) ) );
+  nb->generate_abstract_variables();
+  nb->generate_abstract_constraints();
+  return( nb );
+  };
+ try {
+  auto nb =
+    make( 5 ,
+	  { { 0 , 1 , 10 , -B , B } , { 1 , 2 , 5 , -B , B } ,
+	    { 2 , 3 , 0 , -B , B } } ,
+	  { 0 , 0 , 0 , 1 , 0 } );
+  auto ang = nb->get_static_variable_v< ColVariable >( "voltage_angle" );
+  check( ang && ( ang->size() == 3 ) , what +
+					": not the angles of the three "
+					"nodes of a line with susceptance" );
+  auto ra = nb->get_static_constraint_v< BoxConstraint >( "reference_angle" );
+  check( ra && ( ra->size() == 1 ) , what + ": not one reference angle" );
+
+  nb = make( 3 , { { 0 , 1 , 0 , -B , B } , { 1 , 2 , 0 , -B , B } } ,
+	     { 0 , 0 , 1 } );
+  check( ! nb->get_static_variable_v< ColVariable >( "voltage_angle" ) ,
+	 what + ": a network of HVDC lines has an angle" );
+  }
+ catch( std::exception & e ) {
+  check( false , what + ": throws " + e.what() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* A negative NetworkCost leaves V_l >= | F_l | unbounded above in the
  * Objective: it is refused when read and by both set_network_cost(), while
  * a zero cost is accepted. */
@@ -2336,8 +2452,9 @@ static void test_net_negative_cost( void )
 						Subset( { 1 } ) ); } ) ,
 	"network cost: set_network_cost( subset ) accepts -1" );
  val = { 4 };
- check( ! throws( [ & ]() { nb->set_network_cost( Block::MF_dbl_sp( val ) ,
-						  Range( 1 , 2 ) ); } ) ,
+ check( ! throws( [ & ]() {
+  nb->set_network_cost( Block::MF_dbl_sp( val ) , Range( 0 , 1 ) );
+  } ) ,
 	"network cost: set_network_cost( range ) refuses 4" );
  delete nb;
  }
@@ -2762,33 +2879,13 @@ static void test_RT_networks( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// UCBlock with no unit, and with one unit of each kind on two nodes
+/// a UCBlock with one unit of each kind on two nodes, over two instants
 
-static void test_RT_UCBlock( void )
+static netCDF::NcGroup write_UC_units( void )
 {
  auto g = new_group( "UC" , true );
  g.putAtt( "type" , "UCBlock" );
  auto T = g.addDim( "TimeHorizon" , 2 );
- g.addDim( "NumberUnits" , 0 );
- auto one = g.addDim( "NumberNodes" , 1 );
- put( g , "ActivePowerDemand" , { one , T } , { 0 , 0 } );
- auto b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, no unit" ) );
- if( b ) {
-  check( b->get_number_units() == 0 , "UCBlock, no unit: NumberUnits" );
-  check( b->get_time_horizon() == 2 , "UCBlock, no unit: TimeHorizon" );
-  try {
-   generate_all( b );
-   }
-  catch( std::exception & e ) {
-   check( false , std::string( "UCBlock, no unit: the abstract "
-			       "representation throws " ) + e.what() );
-   }
-  delete b;
-  }
-
- g = new_group( "UC" , true );
- g.putAtt( "type" , "UCBlock" );
- T = g.addDim( "TimeHorizon" , 2 );
  g.addDim( "NumberUnits" , 5 );
  auto N = g.addDim( "NumberNodes" , 2 );
  auto L = g.addDim( "NumberLines" , 1 );
@@ -2835,6 +2932,35 @@ static void test_RT_UCBlock( void )
  put( u , "MaxPower" , T , { 100 , 100 } );
  put( u , "ActivePowerCost" , T , { 1000 , 1000 } );
 
+ return( g );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// UCBlock with no unit, and with one unit of each kind on two nodes
+
+static void test_RT_UCBlock( void )
+{
+ auto g = new_group( "UC" , true );
+ g.putAtt( "type" , "UCBlock" );
+ auto T = g.addDim( "TimeHorizon" , 2 );
+ g.addDim( "NumberUnits" , 0 );
+ auto one = g.addDim( "NumberNodes" , 1 );
+ put( g , "ActivePowerDemand" , { one , T } , { 0 , 0 } );
+ auto b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, no unit" ) );
+ if( b ) {
+  check( b->get_number_units() == 0 , "UCBlock, no unit: NumberUnits" );
+  check( b->get_time_horizon() == 2 , "UCBlock, no unit: TimeHorizon" );
+  try {
+   generate_all( b );
+   }
+  catch( std::exception & e ) {
+   check( false , std::string( "UCBlock, no unit: the abstract "
+			       "representation throws " ) + e.what() );
+   }
+  delete b;
+  }
+
+ g = write_UC_units();
  b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, two nodes" ) );
  if( b ) {
   check( b->get_number_units() == 5 , "UCBlock: NumberUnits" );
@@ -5115,7 +5241,7 @@ static void test_UC_solution_formats( void )
      for( Index t = 0 ; t < uc->get_number_networks() ; ++t ) {
       auto nbt = uc->get_network_block( t );
       auto dc = dynamic_cast< DCNetworkBlock * >( nbt );
-      const Index na = cost ? 3 : 0;
+      const Index na = cost ? 2 : 0;  // the line of cost 0 has none
       check( dc && ( dc->get_auxiliary_variable().size() == na ) ,
 	     who + ": NetworkBlock " + std::to_string( t ) + " has not the "
 	     "auxiliary Variable of its cost" );
@@ -7456,6 +7582,8 @@ static void test_carriers_UCBlock( void )
   auto uc2 = dynamic_cast< UCBlock * >( Block::new_Block( wg ) );
   check( uc2 && ( uc2->get_number_carriers() == 3 ) &&
 	 ( uc2->get_carrier_name( 2 ) == "gas" ) &&
+	 wg.getVar( "CarrierName" ).isNull() &&
+	 ( ! wg.getGroup( "Carrier_2" ).getVar( "CarrierType" ).isNull() ) &&
 	 ( uc2->get_number_nodes( 1 ) == ( net ? 2 : 1 ) ) &&
 	 ( uc2->get_generator_node( 2 , 2 ) == 0 ) &&
 	 ( uc2->get_generator_node( 3 , 1 ) == Inf< Index >() ) &&
@@ -7486,6 +7614,48 @@ static void test_carriers_UCBlock( void )
 	 ( uc->get_generator_pollutant_zone( 0 , 3 ) == 0 ) ,
 	 "carriers: the pollutant zones are not those of the first carrier "
 	 "of each unit" );
+  delete uc;
+  }
+
+ // the type of each carrier c > 0 in its group as "CarrierType", the names
+ // of the constants of UnitBlock standing for their values, without
+ // CarrierName, the carrier 0 being then the electricity
+ auto put_types = []( netCDF::NcGroup & g , const std::string & heat ,
+		      const std::string & gas ) {
+  auto gg = g.getGroup( "Carrier_2" );
+  if( gg.isNull() )
+   gg = g.addGroup( "Carrier_2" );
+  auto hg = g.getGroup( "Carrier_1" );
+  ::serialize( hg , "CarrierType" , netCDF::NcString() , heat );
+  ::serialize( gg , "CarrierType" , netCDF::NcString() , gas );
+  };
+ {
+  auto g = write_UC_carriers( true );
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  put_types( g , "kHeat" , "gas" );
+  auto uc = dynamic_cast< UCBlock * >( Block::new_Block( g ) );
+  check( uc && ( uc->get_number_carriers() == 3 ) &&
+	 ( uc->get_carrier_name( 0 ) == UnitBlock::kElectricity ) &&
+	 ( uc->get_carrier_name( 1 ) == UnitBlock::kHeat ) &&
+	 ( uc->get_carrier_index( "gas" ) == 2 ) &&
+	 ( uc->get_number_nodes( 1 ) == 2 ) ,
+	 "carriers: the CarrierType of the groups are not read" );
+  if( uc && ( ! sname.empty() ) ) {
+   SimpleConfiguration< int > wf( 0 );
+   uc->generate_abstract_variables( & wf );
+   uc->generate_abstract_constraints();
+   uc->generate_objective();
+   check( close( solve( uc ) , 3143.75 ) , "carriers: with CarrierType "
+	  "the optimum is not 3143.75" );
+   }
+  delete uc;
+
+  // with both, the same names are accepted
+  auto g2 = write_UC_carriers( false );
+  put_types( g2 , "heat" , "kGas" );
+  uc = dynamic_cast< UCBlock * >( Block::new_Block( g2 ) );
+  check( uc && ( uc->get_carrier_name( 2 ) == UnitBlock::kGas ) ,
+	 "carriers: CarrierType equal to CarrierName is not read" );
   delete uc;
   }
 
@@ -7533,6 +7703,22 @@ static void test_carriers_UCBlock( void )
   g.getVar( "CarrierName" ).rename( "CarrierNames" );
   } , false , "NumberCarriers without CarrierName" );
 
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  put_types( g , "gas" , "heat" );
+  } , false , "a CarrierType other than CarrierName" );
+
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  put_types( g , "kElectricity" , "gas" );
+  } , false , "the electricity as CarrierType of Carrier_1" );
+
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  auto hg = g.getGroup( "Carrier_1" );
+  ::serialize( hg , "CarrierType" , netCDF::NcString() ,
+	       std::string( "heat" ) );
+  } , false , "a carrier with neither CarrierType nor CarrierName" );
+
  refused( []( netCDF::NcGroup & g ) {
   g.getVar( "GeneratorNode" ).rename( "GeneratorNodes" );
   std::vector< unsigned int > nodes{ 0 , 0 , 0 , 0 };
@@ -7559,6 +7745,133 @@ static void test_carriers_UCBlock( void )
   g.addDim( "NumberLines" , 1 );
   g.getGroup( "Carrier_1" ).getDim( "NumberLines" ).rename( "Lines" );
   } , true , "a heat network whose NumberLines is only in the UCBlock" );
+ }
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- THE COPY OF A UCBlock --------------------------*/
+/*--------------------------------------------------------------------------*/
+/* The R3 Block with r3bc == nullptr of the UCBlock, of its UnitBlock and of
+ * its NetworkBlock is the copy, of the same class and with the same data:
+ * those of the UCBlock with one unit of each kind, the copy of the UCBlock
+ * in a base given, and that of the carriers after set_energy_demand() has
+ * changed the demand of the heat, whose optimum is that of the original,
+ * 2600, and whose solution goes back and forth by map_back_solution() and
+ * map_forward_solution(). A base of another class is refused, and any
+ * other r3bc is Block::get_R3_Block(), which gives nothing for a unit. */
+
+static void test_R3_copy( void )
+{
+ auto uc = dynamic_cast< UCBlock * >( Block::new_Block( write_UC_units() ) );
+ check( uc , "copy: the UCBlock is not read" );
+ if( ! uc )
+  return;
+
+ auto copy = dynamic_cast< UCBlock * >( uc->get_R3_Block() );
+ check( copy && ( copy->get_number_units() == 5 ) &&
+	( copy->get_number_nodes() == 2 ) &&
+	( copy->get_number_networks() == 2 ) &&
+	( copy->get_generator_node() == uc->get_generator_node() ) ,
+	"copy: the copy of the UCBlock is not the same" );
+ for( Index i = 0 ; copy && ( i < 5 ) ; ++i ) {
+  auto ub = uc->get_unit_block( i );
+  std::unique_ptr< Block > cub( ub->get_R3_Block( nullptr , nullptr ,
+						  copy ) );
+  check( cub && ( typeid( * cub ) == typeid( * ub ) ) &&
+	 ( typeid( * copy->get_unit_block( i ) ) == typeid( * ub ) ) &&
+	 ( static_cast< UnitBlock * >( cub.get() )->get_time_horizon() ==
+	   2 ) && ( cub->get_f_Block() == copy ) ,
+	 "copy: the copy of the unit " + std::to_string( i ) + ", a " +
+	 ub->classname() + ", is not the same" );
+  }
+ for( Index n = 0 ; n < 2 ; ++n ) {
+  auto nb = uc->get_network_block( n );
+  std::unique_ptr< Block > cnb( nb->get_R3_Block() );
+  check( cnb && ( typeid( * cnb ) == typeid( * nb ) ) &&
+	 ( static_cast< NetworkBlock * >( cnb.get() )->get_number_nodes() ==
+	   2 ) , "copy: the copy of the NetworkBlock " + std::to_string( n ) +
+	 " is not the same" );
+  }
+ delete copy;
+
+ // in a base given, and with a base of another class
+ auto base = new UCBlock;
+ check( ( uc->get_R3_Block( nullptr , base ) == base ) &&
+	( base->get_number_units() == 5 ) ,
+	"copy: the copy in a base is not the same" );
+ delete base;
+ bool thrown = false;
+ IntermittentUnitBlock wrong;
+ try {
+  uc->get_unit_block( 0 )->get_R3_Block( nullptr , & wrong );
+  }
+ catch( const std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown , "copy: a base of another class is not refused" );
+
+ // any other r3bc is that of Block
+ SimpleConfiguration< int > r3bc( 0 );
+ check( uc->get_unit_block( 3 )->get_R3_Block( & r3bc ) == nullptr ,
+	"copy: an r3bc other than nullptr gives a copy of the unit" );
+ delete uc;
+
+ const auto sname = milp_solver();
+ if( sname.empty() )
+  return;
+
+ // the optimum of b, whose abstract representation is there, with its
+ // solution in its Variable
+ auto solve = [ & ]( UCBlock * b ) -> double {
+  auto slv = Solver::new_Solver( sname );
+  b->register_Solver( slv );
+  double v = std::nan( "" );
+  if( slv->compute() == Solver::kOK ) {
+   slv->get_var_solution();
+   v = slv->get_var_value();
+   }
+  b->unregister_Solver( slv , true );
+  return( v );
+  };
+ auto power = []( UCBlock * b , Index u ) {
+  return( b->get_unit_block( u )->get_active_power( 0 )[ 0 ].get_value() );
+  };
+
+ uc = dynamic_cast< UCBlock * >( Block::new_Block( write_UC_carriers( true
+									) ) );
+ check( uc , "copy: the UCBlock of the carriers is not read" );
+ if( ! uc )
+  return;
+ generate_all( uc );
+ std::vector< double > d{ 25 };
+ uc->set_energy_demand( Block::MF_dbl_sp( d ) , Block::Subset{ 4 } , true );
+ copy = dynamic_cast< UCBlock * >( uc->get_R3_Block() );
+ if( copy )
+  generate_all( copy );
+ check( copy && close( solve( copy ) , 2600 ) , "copy: the optimum of the "
+	"copy of the carriers is not 2600" );
+ if( copy ) {
+  for( Index u = 0 ; u < 4 ; ++u )
+   uc->get_unit_block( u )->get_active_power( 0 )[ 0 ].set_value( -1 );
+  uc->map_back_solution( copy );
+  bool same = true;
+  for( Index u = 0 ; u < 4 ; ++u )
+   same = same && close( power( uc , u ) , power( copy , u ) );
+  check( same , "copy: map_back_solution() does not give the solution of "
+	 "the copy" );
+
+  for( Index u = 0 ; u < 4 ; ++u )
+   copy->get_unit_block( u )->get_active_power( 0 )[ 0 ].set_value( -1 );
+  uc->map_forward_solution( copy );
+  same = true;
+  for( Index u = 0 ; u < 4 ; ++u )
+   same = same && close( power( uc , u ) , power( copy , u ) );
+  check( same , "copy: map_forward_solution() does not give the solution "
+	 "to the copy" );
+  }
+ check( close( solve( uc ) , 2600 ) , "copy: the optimum of the carriers "
+	"is not 2600" );
+ delete copy;
+ delete uc;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -8837,11 +9150,11 @@ static TUData reserve_TU( int i )
  * dynamic programming Solvers, whose schedule satisfies the rows; a unit
  * that shuts down at 0 leaves the row slack; the rows at 0 follow a
  * change of InitialPower; with the reserves in the rows of the T
- * formulation (TRes, with and without PCuts) the random instances have the
- * same optimum as with the T formulation, and a continuous relaxation that
- * is not weaker; and a NuclearUnitBlock with reserves gives the same value
- * to the :MILPSolver and to NuclearUnitExtDPSolver when its primary reserve
- * is rewarded. */
+ * formulation (TRes, with and without PCuts) the rows of the reserves are
+ * not written, and the random instances have the same optimum as with the
+ * T formulation, and a continuous relaxation that is not weaker; and a
+ * NuclearUnitBlock with reserves gives the same value to the :MILPSolver
+ * and to NuclearUnitExtDPSolver when its primary reserve is rewarded. */
 
 static void test_thermal_reserve_t0( void )
 {
@@ -8980,6 +9293,9 @@ static void test_thermal_reserve_t0( void )
                      ", wf " + std::to_string( wf ) + " (" + describe( d ) +
                      ")";
    check( tub->has_reserves_in_T() , what + ": TRes not set" );
+   check( ( ! rows( tub ) ) || rows( tub )->empty() ,
+          what + ": the rows of the reserves are written, although the "
+          "rows of the T formulation imply them" );
    const auto v = milp_value( tub , sname );
    check( close( v , vr ) , what + ": " + sname + " gives " + str( v ) +
           " instead of " + str( vr ) );
@@ -10521,8 +10837,13 @@ static void test_battery_converter_modules( void )
    const auto & rows = bu->get_intake_outtake_design_rows();
    const auto & x = bu->get_const_batt_design();
    const Index nconv = split ? 1 : 2;
-   bool ok = ( rows.shape()[ 0 ] == 2 + nconv );
-   for( Index r = 2 ; ok && ( r < 2 + nconv ) ; ++r )
+   // the converter of the module, of the power of the module and with the
+   // C-rates 1, implies the rows of the C-rates and the bounds of the power
+   const Index c0 = bu->get_converter_design_row();
+   check( ( bu->get_implied_design_rows() == 15 ) && ( c0 == 0 ) ,
+          who + ": the rows implied by the converter are generated" );
+   bool ok = ( rows.shape()[ 0 ] == c0 + nconv );
+   for( Index r = c0 ; ok && ( r < c0 + nconv ) ; ++r )
     ok = close( row_coef( rows[ r ][ 0 ] , & x ) , -10 );
    check( ok , who + ": no converter row with the coefficient -10 of the "
           "battery design" );
@@ -10533,12 +10854,57 @@ static void test_battery_converter_modules( void )
            str( e ) + " (the converter of one module)" );
     }
    bu->set_kappa( 2 );
-   ok = ( rows.shape()[ 0 ] == 2 + nconv );
-   for( Index r = 2 ; ok && ( r < 2 + nconv ) ; ++r )
+   ok = ( rows.shape()[ 0 ] == c0 + nconv );
+   for( Index r = c0 ; ok && ( r < c0 + nconv ) ; ++r )
     ok = close( row_coef( rows[ r ][ 1 ] , & x ) , -20 );
    check( ok , who + ", set_kappa( 2 ): converter rows not updated" );
+   // a kappa of the converter of its own may not imply the missing rows
+   bool threw = false;
+   try {
+    bu->set_converter_kappa( 0.5 );
+    }
+   catch( std::logic_error & ) {
+    threw = true;
+    }
+   check( threw , who + ": set_converter_kappa() does not throw with the "
+          "implied rows missing" );
    delete bu;
    }
+
+ // with the C-rate in charge 0.5 the converter of the module no longer
+ // implies the row of the intake, which is generated, and the
+ // value is the same
+ for( int split = 0 ; split < 2 ; ++split ) {
+  const auto who = std::string( "battery converter per module, C-rate in "
+                                "charge 0.5, " ) +
+                   ( split ? "split" : "folded" );
+  std::vector< std::pair< std::string , std::vector< double > > > data = {
+   { "MinStorage" , { 0 , 0 } } , { "MaxStorage" , { 100 , 100 } } ,
+   { "MaxPower" , { 10 , 10 } } , { "MinPower" , { -10 , -10 } } ,
+   { "Cost" , { -5 , 5 } } , { "MaxCRateCharge" , { 0.5 } } ,
+   { "BatteryInvestmentCost" , { 1 } } ,
+   { "BatteryMinCapacityDesign" , { 3 } } ,
+   { "BatteryMaxCapacityDesign" , { 3 } } };
+  if( split )
+   data.push_back( { "StoringBatteryRho" , { 0.9 , 0.9 } } );
+  auto bu = new_BU( 2 , data );
+  if( ! bu ) {
+   check( false , who + ": not read" );
+   continue;
+   }
+  SimpleConfiguration< int > negative_prices( split ? 1 : 0 );
+  bu->generate_abstract_variables( & negative_prices );
+  bu->generate_abstract_constraints();
+  bu->generate_objective();
+  const auto & rows = bu->get_intake_outtake_design_rows();
+  const auto & x = bu->get_const_batt_design();
+  const Index c0 = bu->get_converter_design_row();
+  check( ( bu->get_implied_design_rows() == 14 ) && ( c0 == 1 ) &&
+         close( row_coef( rows[ 0 ][ 0 ] , & x ) , -5 ) ,
+         who + ": the row of the intake is not generated with the "
+         "coefficient -5 of the battery design" );
+  delete bu;
+  }
 
  // ConverterMaxPower given: the converter is of fixed size, one module's
  if( ! sname.empty() ) {
@@ -11900,9 +12266,16 @@ static void test_ac_angle_bounds_matpower( void )
           " is not that of line " + std::to_string( qc[ i ] ) );
 
  // the dynamic cuts of the strengthened relaxation, at the point 0, use
- // only the Variable of the lines covered
+ // only the Variable of the lines covered, and separating them again at
+ // the same point adds none of those already there
  try {
   ab->generate_dynamic_constraints();
+  auto cuts = ab->get_dynamic_constraint< FRowConstraint >( "AC_SOCP_cuts" );
+  const auto n = cuts ? cuts->size() : 0;
+  ab->generate_dynamic_constraints();
+  check( cuts && ( cuts->size() == n ) , what + ": separating again at the "
+         "same point adds " + std::to_string( cuts ? cuts->size() - n : 0 ) +
+         " cuts" );
   }
  catch( std::exception & e ) {
   check( false , what + ": separating the cuts throws " + e.what() );
@@ -18537,9 +18910,12 @@ static void test_conversion_design_ext( void )
 /*--------------------------------------------------------------------------*/
 /* A unit or a network written to an image and read back, as the
  * InvestmentFunction does to simulate on a copy of an SDDPBlock: the image
- * of the copy is the image of the Block, and each datum the Block was read
- * with is in it (the reference schedule, FixToMaximum, the bounds of the
- * reactive power, the constants of the lines). */
+ * of the copy has the content of the image of the Block, and each datum the
+ * Block was read with is in it (the reference schedule, FixToMaximum, the
+ * bounds of the reactive power, the constants of the lines). The images are
+ * compared by their content, not byte by byte, since the bytes that the
+ * netCDF-C and HDF5 libraries leave unwritten in an image (e.g., in its
+ * padding [see NcMemFile]) need not be the same in two of them. */
 
 static bool image_has( const netCDF::NcGroup & g , const std::string & name )
 {
@@ -18565,8 +18941,12 @@ static void round_trip( Block * b , const std::string & what ,
   if( ! c )
    return;
   c->Block::serialize( second );
-  check( first == second , what + ": the image of the copy differs" );
   NcMemFile f( first );
+  NcMemFile f2( second );
+  std::string why;
+  // why is filled by same_group(), before the message is made
+  const bool same = same_group( f , f2 , why );
+  check( same , what + ": the image of the copy differs, " + why );
   for( const auto & n : names )
    check( image_has( f , n ) , what + ": " + n + " is not written" );
   }
@@ -18798,6 +19178,250 @@ static void test_scale_design_guard( void )
 
 /*--------------------------------------------------------------------------*/
 
+/*--------------------------------------------------------------------------*/
+/* The balance rows of an ACNetworkBlock and of an ECNetworkBlock in the
+ * father, asked by NetworkBlock::set_balance_in_father() before the
+ * abstract representation is generated: the network has neither node
+ * injections (the reactive ones of the AC included) nor their bounds nor
+ * its balance rows, get_balance_constraint_coefficients() gives each node
+ * injection as the other terms of its balance with their constant, the
+ * demand, and a change of the demand calls the father back with the
+ * interval and the node. That the values are those of the full model is
+ * checked by batch-ac and batch-ec, which compare the two. */
+
+static void test_balance_in_father_networks( void )
+{
+ // the group of the EC, written when it is read, since new_group() makes
+ // a new file and the group of the previous one is no longer there
+ auto ec_group = []() {
+  auto g = new_group( "EC" , true );
+  g.putAtt( "type" , "ECNetworkBlock" );
+  auto I = g.addDim( "NumberIntervals" , 2 );
+  auto N = g.addDim( "NumberNodes" , 2 );
+  put( g , "BuyPrice" , I , { 3 , 4 } );
+  put( g , "SellPrice" , I , { 1 , 1 } );
+  put( g , "PeakTariff" , 2 );
+  put( g , "ActiveDemand" , { I , N } , { 5 , 6 , 7 , 8 } );
+  return( g );
+  };
+
+ for( const bool ac : { true , false } ) {
+  const std::string what = std::string( "balance in the father, " ) +
+			   ( ac ? "ACNetworkBlock" : "ECNetworkBlock" );
+  try {
+   std::unique_ptr< NetworkBlock > nb( dynamic_cast< NetworkBlock * >(
+	      Block::new_Block( ac ? write_AC_line( { } ) : ec_group() ) ) );
+   if( ! nb ) {
+    check( false , what + ": not read" );
+    continue;
+    }
+   std::vector< std::tuple< Index , Index , bool > > calls;
+   nb->set_balance_in_father( [ & ]( Index i , Index n , bool r ) {
+    calls.emplace_back( i , n , r );
+    } );
+   generate_all( nb.get() );
+
+   check( nb->balance_in_father() , what + ": not accepted" );
+   check( ( ! nb->get_node_injection( 0 ) ) &&
+	  ( ! nb->get_reactive_node_injection( 0 ) ) &&
+	  ( nb->get_node_injection_bounds().num_elements() == 0 ) ,
+	  what + ": the node injections or their bounds are there" );
+   const std::string rows = ac ? "AC_power_flow_injection"
+			       : "Power_Balance_Const_Network";
+   check( ! nb->get_static_constraint_v< FRowConstraint >( rows ) &&
+	  ! nb->get_static_constraint< FRowConstraint , 2 >( rows ) ,
+	  what + ": the balance rows are there" );
+   if( ac )
+    check( static_cast< ACNetworkBlock * >( nb.get()
+		      )->get_reactive_node_injection_bounds().empty() ,
+	   what + ": the bounds of the reactive injections are there" );
+
+   // node 1 of the AC: W_11 and the two lines, line 0 ending there and
+   // line 1 starting there, with coefficient 1 (the scaling factor is 1),
+   // demand 2 and reactive demand 0.5; node 1 at interval 1 of the EC:
+   // P^+ - P^-, demand 8
+   std::vector< NetworkBlock::InjectionTerm > terms;
+   double h = 0;
+   bool ok = nb->get_balance_constraint_coefficients( ac ? 0 : 1 , 1 ,
+						      false , terms , h );
+   Index ones = 0;
+   for( const auto & term : terms )
+    ones += ( term.second == 1 );
+   check( ok && ( terms.size() == ( ac ? 3 : 2 ) ) &&
+	  ( ones == ( ac ? 2 : 1 ) ) && ( h == ( ac ? 2 : 8 ) ) ,
+	  what + ": the active node injection of node 1 is not the other "
+	  "terms of its balance and its demand" );
+   ok = nb->get_balance_constraint_coefficients( 0 , 1 , true , terms , h );
+   check( ac ? ( ok && ( terms.size() == 3 ) && ( h == 0.5 ) ) : ( ! ok ) ,
+	  what + ": the reactive node injection of node 1" );
+
+   std::vector< double > d = { 12 };
+   nb->set_active_demand( Block::MF_dbl_sp( d ) ,
+			  Subset( { ac ? Index( 2 ) : Index( 3 ) } ) , true ,
+			  eModBlck , eModBlck );
+   const auto want = ac ? std::make_tuple( Index( 0 ) , Index( 2 ) , false )
+			: std::make_tuple( Index( 1 ) , Index( 1 ) , false );
+   check( ( calls.size() == 1 ) && ( calls[ 0 ] == want ) ,
+	  what + ": a change of the demand does not call the father back "
+	  "with its interval and node" );
+   ok = nb->get_balance_constraint_coefficients( ac ? 0 : 1 , ac ? 2 : 1 ,
+						 false , terms , h );
+   check( ok && ( h == 12 ) , what + ": the constant is not the new "
+	  "demand" );
+   }
+  catch( std::exception & e ) {
+   check( false , what + ": throws " + e.what() );
+   }
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The balance rows of the network in UCBlock: a UCBlock of 3 nodes on a
+ * cycle of lines with susceptance, the line 0-1 congested, slack units of
+ * different costs at the nodes and a free intermittent unit, is solved as
+ * an LP with the DCNetworkBlock in the KIRCHHOFF formulation, first with
+ * its own node balances and then with the bit 0 of the
+ * SimpleConfiguration< int > of UCBlock, which puts them in the rows (1) of
+ * UCBlock. Then the network has no node injection and no node balance,
+ * and the value, the duals of the rows (1) (the prices of the nodes) and
+ * the node injections of the Solution of the network are the same, also
+ * after a change of the demand of a node set on the network. */
+
+static void test_balance_in_father( void )
+{
+ const auto sname = milp_solver();
+ if( sname.empty() ) {
+  std::cout << "balance in UCBlock: no :MILPSolver, skipped" << std::endl;
+  return;
+  }
+
+ auto g = new_group( "UC" , true );
+ g.putAtt( "type" , "UCBlock" );
+ auto T = g.addDim( "TimeHorizon" , 2 );
+ g.addDim( "NumberUnits" , 4 );
+ auto N = g.addDim( "NumberNodes" , 3 );
+ auto L = g.addDim( "NumberLines" , 3 );
+ auto G = g.addDim( "NumberElectricalGenerators" , 4 );
+ put_int( g , "StartLine" , L , { 0 , 1 , 0 } );
+ put_int( g , "EndLine" , L , { 1 , 2 , 2 } );
+ put( g , "LineSusceptance" , L , { 1 , 1 , 1 } );
+ put( g , "MinPowerFlow" , L , { -3 , -50 , -50 } );
+ put( g , "MaxPowerFlow" , L , { 3 , 50 , 50 } );
+ put( g , "ActivePowerDemand" , { N , T } , { 2 , 3 , 8 , 6 , 5 , 9 } );
+ put_int( g , "GeneratorNode" , G , { 0 , 1 , 2 , 2 } );
+ const std::vector< double > cost = { 10 , 30 , 1000 };
+ for( Index u = 0 ; u < 3 ; ++u ) {
+  auto ug = g.addGroup( "UnitBlock_" + std::to_string( u ) );
+  ug.putAtt( "type" , "SlackUnitBlock" );
+  put( ug , "MaxPower" , T , { 100 , 100 } );
+  put( ug , "ActivePowerCost" , T , { cost[ u ] , cost[ u ] } );
+  }
+ auto ug = g.addGroup( "UnitBlock_3" );
+ ug.putAtt( "type" , "IntermittentUnitBlock" );
+ put( ug , "MaxPower" , T , { 4 , 2 } );
+
+ struct Result {
+  double value = std::numeric_limits< double >::quiet_NaN();
+  double changed = std::numeric_limits< double >::quiet_NaN();
+  std::vector< double > duals , injections;
+  };
+
+ auto solve = [ & ]( bool in_father , Result & r ) {
+  std::unique_ptr< UCBlock > uc( dynamic_cast< UCBlock * >(
+						 Block::new_Block( g ) ) );
+  if( ! uc )
+   return( std::string( "not read" ) );
+  SimpleConfiguration< int > father( 1 );
+  uc->generate_abstract_variables( in_father ? & father : nullptr );
+  uc->generate_abstract_constraints();
+  uc->generate_objective();
+
+  auto net = uc->get_network_block( 0 );
+  if( net->balance_in_father() != in_father )
+   return( std::string( "balance_in_father() is " ) +
+	   ( in_father ? "false" : "true" ) );
+  if( in_father &&
+      ( net->get_node_injection( 0 ) ||
+	net->get_static_constraint_v< FRowConstraint >(
+					       "KIRCHHOFF_node_balance" ) ) )
+   return( std::string( "the network still has its node injections or "
+			"its node balances" ) );
+
+  auto bsc = new BlockSolverConfig( 1 );
+  bsc->add_ComputeConfig( std::string( sname ) , nullptr );
+  bsc->apply( uc.get() );
+  bsc->clear();
+  auto slv = static_cast< CDASolver * >(
+				    uc->get_registered_solvers().front() );
+  const auto par = slv->int_par_str2idx( "intLogVerb" );
+  if( par < Inf< Solver::idx_type >() )
+   slv->set_par( par , 0 );
+
+  if( ( slv->compute( false ) != Solver::kOK ) ||
+      ( ! slv->has_dual_solution() ) )
+   return( std::string( "not solved" ) );
+  slv->get_var_solution();
+  slv->get_dual_solution();
+  r.value = slv->get_var_value();
+  const auto & rows = uc->get_node_injection_constraints();
+  for( Index t = 0 ; t < 2 ; ++t )
+   for( Index n = 0 ; n < 3 ; ++n )
+    r.duals.push_back( rows[ t ][ n ].get_dual() );
+  for( Index t = 0 ; t < 2 ; ++t ) {
+   auto sol = static_cast< NetworkBlockSolution * >(
+		    uc->get_network_block( t )->get_Solution( nullptr ) );
+   for( Index n = 0 ; n < 3 ; ++n )
+    r.injections.push_back( sol->get_node_injection()[ 0 ][ n ] );
+   delete sol;
+   }
+
+  // the demand of node 2 at the first instant, set on the network
+  std::vector< double > d = { 12 };
+  net->set_active_demand( Block::MF_dbl_sp( d ) , Subset( { 2 } ) , true ,
+			  eModBlck , eModBlck );
+  if( slv->compute( false ) != Solver::kOK )
+   return( std::string( "not solved after the change of the demand" ) );
+  r.changed = slv->get_var_value();
+  return( std::string() );
+  };
+
+ Result full , father;
+ for( auto [ in_father , r ] : { std::pair< bool , Result * >( false ,
+							       & full ) ,
+				 std::pair< bool , Result * >( true ,
+							       & father ) } ) {
+  const auto what = std::string( "balance " ) +
+		    ( in_father ? "in UCBlock" : "in the network" );
+  try {
+   const auto err = solve( in_father , *r );
+   check( err.empty() , what + ": " + err );
+   }
+  catch( std::exception & e ) {
+   check( false , what + ": throws " + e.what() );
+   }
+  }
+
+ const std::string what = "balance in UCBlock";
+ check( close( full.value , father.value ) , what + ": value " +
+	str( father.value ) + " instead of " + str( full.value ) );
+ check( close( full.changed , father.changed ) , what + ", demand changed "
+	"on the network: value " + str( father.changed ) + " instead of " +
+	str( full.changed ) );
+ bool same = ( full.duals.size() == father.duals.size() ) &&
+	     ( full.injections.size() == father.injections.size() );
+ for( Index i = 0 ; same && ( i < full.duals.size() ) ; ++i )
+  same = close( full.duals[ i ] , father.duals[ i ] );
+ check( same , what + ": the duals of the rows (1) are not those of the "
+	"full model" );
+ same = full.injections.size() == father.injections.size();
+ for( Index i = 0 ; same && ( i < full.injections.size() ) ; ++i )
+  same = close( full.injections[ i ] , father.injections[ i ] );
+ check( same , what + ": the node injections of the Solution are not those "
+	"of the full model" );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 int main( int argc , char ** argv )
 {
  // --power-limits: only the test of the power limits, with the options
@@ -18877,10 +19501,14 @@ int main( int argc , char ** argv )
   test_net_OTS_cost();
   test_net_negative_cost();
   test_net_unpriced_cost();
+  test_net_cost_flip();
+  test_net_angles();
   test_net_cost_solution( -1 , -1 );
   test_net_cost_solution( -1 , 0 );
   test_net_cost_solution( 0 , 0 );
   test_net_dual_prices();
+  test_balance_in_father();
+  test_balance_in_father_networks();
   test_net_no_lines();
   test_net_hyperarc_susceptance();
   test_RT_UCBlock();
@@ -18951,6 +19579,7 @@ int main( int argc , char ** argv )
   test_network_constants_UCBlock();
   test_dual_signs_UCBlock();
   test_carriers_UCBlock();
+  test_R3_copy();
   test_carriers_conversion_outputs();
   test_node_injection_bounds();
   test_zone_rows_two_nodes();

@@ -11,6 +11,10 @@
  * (large) set of technical constraints. The model as a whole is described
  * in \ref ucblock_model.
  *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -19,7 +23,7 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Rafael Durbano Lobato \n
+ * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
@@ -27,13 +31,9 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Donato Meoli \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu,
- *                      Rafael Durbano Lobato, Kostas Tavlaridis-Gyparakis,
- *                      Donato Meoli
+ * \copyright &copy; by Rafael Durbano Lobato, Antonio Frangioni,
+ *                      Ali Ghezelsoflu, Donato Meoli,
+ *                      Kostas Tavlaridis-Gyparakis
  */
 /*--------------------------------------------------------------------------*/
 /*----------------------------- DEFINITIONS --------------------------------*/
@@ -590,23 +590,39 @@ class UCBlock : public Block
   *   carrier what its outputs on that carrier give, i.e., the sum of their
   *   efficiencies times its active power (see UnitBlock::get_number_outputs()
   *   and the rows (1) and (1c) of generate_abstract_constraints()), at its
-  *   node on the carrier (see "GeneratorNode" above).
+  *   node on the carrier (see "GeneratorNode" above). The outputs named
+  *   UnitBlock::kElectricity, the default of every UnitBlock, always go to
+  *   the carrier 0. A problem with no electricity is written by naming the
+  *   carrier 0 after its energy in "CarrierName" below (e.g.,
+  *   UnitBlock::kHeat) and leaving out the data that only the electricity
+  *   has, i.e., the reserve and inertia zones: all the data above are then
+  *   those of that carrier, which gets the outputs named after it and those
+  *   named UnitBlock::kElectricity.
   *
   * - The variable "CarrierName", of type netCDF::NcString and indexed over
   *   "NumberCarriers": CarrierName[ c ] is the name of carrier c, as the
   *   outputs of the UnitBlock name it (see UnitBlock::get_output_carrier(),
   *   whose standard names are UnitBlock::kElectricity, UnitBlock::kHeat,
-  *   UnitBlock::kGas and UnitBlock::kHydrogen). The names must be distinct;
-  *   UnitBlock::kElectricity is the carrier 0 whatever its name here, and it
-  *   cannot name another carrier. An output on a carrier that the UCBlock
-  *   does not have is ignored (the unit is then, e.g., a gas turbine whose
-  *   fuel is only in its cost). The variable is optional with one carrier,
-  *   and mandatory with more.
+  *   UnitBlock::kGas and UnitBlock::kHydrogen). The names must be distinct,
+  *   and UnitBlock::kElectricity can only name the carrier 0, which may have
+  *   another name (see "NumberCarriers" above). An output on a carrier that
+  *   the UCBlock does not have is ignored (the unit is then, e.g., a gas
+  *   turbine whose fuel is only in its cost). The names "kElectricity",
+  *   "kHeat", "kGas" and "kHydrogen" of the constants stand for their values.
+  *   The variable is optional, and without it the carrier 0 is
+  *   UnitBlock::kElectricity and each carrier c > 0 is named by "CarrierType"
+  *   in its group (see below), which must agree with CarrierName[ c ] if both
+  *   are there.
   *
   * - For each carrier c = 1 , ... , NumberCarriers - 1, the group
   *   "Carrier_c", whose dimensions are those of the group itself, never those
   *   of the UCBlock group above it (see deserialize_local_dim()); without it
   *   the carrier has one node and no demand. It contains:
+  *
+  *   - the variable "CarrierType", of type netCDF::NcString and scalar, the
+  *     type of energy of the carrier, i.e., its name, with the same
+  *     meaning and rules as CarrierName[ c ] above; it is mandatory if
+  *     "CarrierName" is not there;
   *
   *   - the dimension "NumberNodes", the number of nodes of the carrier,
   *     numbered 0 , ... , NumberNodes - 1 within it, 1 if it is not there;
@@ -662,6 +678,26 @@ class UCBlock : public Block
  /// extends UnitBlock::expected_vars()
 
  std::vector< std::string > expected_vars( void ) const override;
+
+/*--------------------------------------------------------------------------*/
+ /// generate the static Variable of UCBlock and of its sub-Block
+ /** The static Variable are those of the sub-Block, which this method has
+  * them generate. Before that, if \p stvv (or else the
+  * f_static_variables_Configuration of the BlockConfig) is a
+  * SimpleConfiguration< int > whose bit 0 is set, it asks each NetworkBlock
+  * to leave to UCBlock the rows in which its node injections enter [see
+  * NetworkBlock::set_balance_in_father()]: a NetworkBlock whose formulation
+  * allows it (e.g., DCNetworkBlock in the KIRCHHOFF formulation) then has
+  * no node injections, nor their bounds, and the rows (1) and (1') of
+  * UCBlock have, in place of the node injection, what it stands for in
+  * the network [see NetworkBlock::get_balance_constraint_coefficients()],
+  * i.e., they are the balances of the network themselves. This saves a
+  * column and a row per node and time instant, and the rows that a
+  * LagrangianDualSolver relaxes stay those of UCBlock. By default nothing
+  * of this happens. */
+
+ void generate_abstract_variables( Configuration * stvv = nullptr )
+  override;
 
 /*--------------------------------------------------------------------------*/
  /// generates the static constraints of the UCBlock
@@ -954,25 +990,31 @@ class UCBlock : public Block
 /*--------------------------------------------------------------------------*/
 /*------------------------- Methods for R3 Blocks --------------------------*/
 /*--------------------------------------------------------------------------*/
-/*
- Block * get_R3_Block( Configuration *r3bc , Block * base , Block * father )
-  override;
+ /* The R3 Block that a UCBlock produces is its copy, asked for by r3bc ==
+  * nullptr, as for the UnitBlock: its physical representation, with its
+  * UnitBlock and NetworkBlock, through the netCDF group that serialize()
+  * writes, in memory [see UnitBlock::copy_R3_Block()]. Any other r3bc goes
+  * to Block. */
 
- void map_back_solution( Block *R3B , Configuration *r3bc ,
-				      Configuration *solc ) override;
+ /// returns the copy of the UCBlock if r3bc == nullptr
 
- void map_forward_solution( Block *R3B , Configuration *r3bc ,
-				         Configuration *solc ) override;
+ Block * get_R3_Block( Configuration * r3bc = nullptr ,
+                       Block * base = nullptr ,
+                       Block * father = nullptr ) override;
 
- bool map_forward_Modification( Block * R3B , c_p_Mod mod ,
-                                Configuration * r3bc ,
-				ModParam issuePMod , ModParam issueAMod )
-  override;
+/*--------------------------------------------------------------------------*/
+ /// writes in the UCBlock the solution of its copy
+ /** As UnitBlock::map_back_solution(). */
 
- bool map_back_Modification( Block *R3B , c_p_Mod mod , Configuration *r3bc ,
-			     ModParam issuePMod , ModParam issueAMod )
-  override;
-*/
+ void map_back_solution( Block * R3B , Configuration * r3bc = nullptr ,
+                         Configuration * solc = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// writes in the copy of the UCBlock its solution
+ /** As UnitBlock::map_forward_solution(). */
+
+ void map_forward_solution( Block * R3B , Configuration * r3bc = nullptr ,
+                            Configuration * solc = nullptr ) override;
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- Methods for handling Solution --------------------*/
@@ -1475,9 +1517,11 @@ class UCBlock : public Block
  /** @name The energy carriers
   *
   * The carrier 0 is the electricity, described by the data above (nodes,
-  * NetworkData, NetworkBlock, demands, zones); the carriers 1, 2, ... each
-  * have their own nodes, numbered 0, 1, ... within the carrier, their own
-  * NetworkData and NetworkBlock (one per time instant, if the carrier has
+  * NetworkData, NetworkBlock, demands, zones), unless "CarrierName" gives it
+  * another name for a problem with no electricity (see deserialize()); it
+  * always gets the outputs named UnitBlock::kElectricity. The carriers 1, 2,
+  * ... each have their own nodes, numbered 0, 1, ... within the carrier, their
+  * own NetworkData and NetworkBlock (one per time instant, if the carrier has
   * more than one node), their own demand and their own pollutant zones (see
   * "Carrier_k" in deserialize()), and the balance (1c) of
   * generate_abstract_constraints().
@@ -2761,6 +2805,15 @@ class UCBlock : public Block
   *
   * @param demand The demand at the given node at the given time. */
 
+ /// updates the right-hand side of a balance row that holds a network
+ /** Called by the NetworkBlock \p n of carrier \p c, whose balance rows
+  * are in UCBlock [see generate_abstract_variables()], when the constant of
+  * the node injection of \p node at interval \p i (the reactive one if
+  * \p reactive) changes, i.e., when its demand changes. */
+
+ void update_balance_row( Index c , Index n , Index i , Index node ,
+			  bool reactive );
+
  void update_node_injection_constraints( Index time , Index node_index ,
                                          double demand );
 
@@ -2882,6 +2935,14 @@ class UCBlock : public Block
 
  static void static_initialization( void )
  {
+  // the methods are registered only at the first call, the method being
+  // called again for each derived class that does not redefine it [see
+  // Block::static_initialization()]
+  static bool registered = false;
+  if( registered )
+   return;
+  registered = true;
+
   register_method< UCBlock , MF_dbl_sp , Subset && , bool >(
    "UCBlock::set_active_power_demand" , & UCBlock::set_active_power_demand );
 

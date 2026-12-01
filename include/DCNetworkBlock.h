@@ -10,6 +10,10 @@
  * \author Wim van Ackooij \n
  *         EDF R&D OSIRIS \n
  *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -21,11 +25,7 @@
  * \author Quentin Jacquet \n
  *         EDF R&D OSIRIS \n
  *
- * \author Rafael Durbano Lobato \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
- * \copyright &copy; by Antonio Frangioni, Rafael Durbano Lobato
+ * \copyright &copy; by Rafael Durbano Lobato, Antonio Frangioni
  */
 /*--------------------------------------------------------------------------*/
 /*----------------------------- DEFINITIONS --------------------------------*/
@@ -211,7 +211,8 @@ namespace SMSpp_di_unipi_it
  * One can write the network in three formulations, which are chosen when the
  * variables are generated (see generate_abstract_variables()) and whose rows
  * are given in generate_abstract_constraints(). First, the KIRCHHOFF one (the
- * default) has the angle \f$ \theta_n \f$ of each node, the relation \f$ F_l
+ * default) has the angle \f$ \theta_n \f$ of each node that is an end of a line
+ * in \f$ \mathcal{L}^{S} \f$, the relation \f$ F_l
  * = \mathfrak{S}_l ( \theta_{s(l)} - \theta_{e(l)} ) \f$ for each
  * \f$ l \in \mathcal{L}^{S} \f$, the balance (B) at each node and one fixed
  * angle per component. Second, the PTDF one defines the flows of the lines in
@@ -847,14 +848,14 @@ class DCNetworkData : public NetworkData
   * identify_connected_components() is called. */
 
  std::vector< std::vector< Index > > & get_subgraphs( void ) {
-  return v_nodes_in_component;
+  return( v_nodes_in_component );
   }
 
 /*--------------------------------------------------------------------------*/
  /// the number of components, 0 until they are computed
 
  size_t get_nb_connected_components( void ) const {
-  return nb_components;
+  return( nb_components );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -1234,17 +1235,18 @@ class DCNetworkData : public NetworkData
   *   (the group "p_flow_network", see get_power_flow());
   *
   * - the auxiliary variables \f$ V_l \ge | F_l | \f$, one for each line
-  *   whose flow can be negative ("MinPowerFlow" < 0), if some line has a
-  *   nonzero cost "NetworkCost" (the group "aux_network",
-  *   see get_auxiliary_variable() and generate_network_cost_constraints());
+  *   whose flow can be negative ("MinPowerFlow" < 0) and has a nonzero cost
+  *   "NetworkCost" (the group "aux_network", see get_auxiliary_variable(),
+  *   has_auxiliary_variable() and generate_network_cost_constraints());
   *
   * - in the CYCLE formulation, the cycle flows \f$ h_c \f$, one for each
   *   fundamental cycle of DCNetworkData::compute_cycle_basis() (the group
   *   "cycle_flow_network", see get_cycle_flow());
   *
   * - in the KIRCHHOFF formulation, if some line has a nonzero susceptance,
-  *   the voltage angles \f$ \theta_n \f$, one for each node (the group
-  *   "voltage_angle").
+  *   the voltage angles \f$ \theta_n \f$, one for each node that is an end of
+  *   a line with nonzero susceptance (the group "voltage_angle", see
+  *   get_voltage_angle()).
   *
   * All of them are continuous and free, their bounds being rows or bounds
   * of generate_abstract_constraints(). The formulation is given by an int
@@ -1304,9 +1306,9 @@ class DCNetworkData : public NetworkData
   *   F_l - \kappa_l C^v P^{mn}_l x_l \ge 0 \tag{3}
   * \f]
   * ("Power_flow_limit_design_min"), the lower half of (1), i.e.,
-  * \f$ F_l \ge 0 \f$, being a bound when \f$ P^{mn}_l = 0 \f$. If some line
-  * has a nonzero cost \f$ c^{net}_l \f$ ("NetworkCost"), each line whose
-  * flow can be negative, \f$ P^{mn}_l < 0 \f$, has the rows
+  * \f$ F_l \ge 0 \f$, being a bound when \f$ P^{mn}_l = 0 \f$. Each line whose
+  * flow can be negative, \f$ P^{mn}_l < 0 \f$, and that has a nonzero cost
+  * \f$ c^{net}_l \f$ ("NetworkCost"), has the rows
   * \f[
   *   V_l - F_l \ge 0 \; , \qquad V_l + F_l \ge 0
   *   \tag{4}
@@ -1316,7 +1318,8 @@ class DCNetworkData : public NetworkData
   * objective (see generate_objective()) is \f$ c^{net}_l | F_l | \f$ at an
   * optimum, since \f$ c^{net}_l \ge 0 \f$ (a negative cost is refused). A
   * line whose flow cannot be negative has no \f$ V_l \f$ and no rows (4),
-  * its flow carrying its cost, as there \f$ F_l = | F_l | \f$.
+  * its flow carrying its cost, as there \f$ F_l = | F_l | \f$, and nor has a
+  * line with no cost.
   *
   * \par PTDF formulation
   * If \f$ \mathcal{L}^{S} = \emptyset \f$, the node balance (B) of the class
@@ -1616,8 +1619,9 @@ class DCNetworkData : public NetworkData
  /** Fixes to 0 one voltage angle in each component of the lines with
   * nonzero susceptance, i.e., (13) of generate_abstract_constraints():
   * that of "ReferenceNode" in its component and that of the node of lowest
-  * index in each of the others. Nothing is generated for a pure HVDC
-  * network, which has no angle. It is called by
+  * index in each of the others. A node that is the end of no such line is a
+  * component of its own with no angle, and nothing is generated for it, nor
+  * for a pure HVDC network. It is called by
   * generate_KIRCHHOFF_constraints() and by the derived classes that use
   * the angles. */
 
@@ -1906,17 +1910,46 @@ class DCNetworkData : public NetworkData
  /// returns the vector of auxiliary variables
  /** The returned std::vector< ColVariable >, say V, contains the auxiliary
   * variables \f$ V_l \ge | F_l | \f$ of the lines whose flow can be
-  * negative, i.e., with get_min_power_flow( l ) < 0, in the order of the
-  * lines. There are two possible cases:
+  * negative, i.e., with get_min_power_flow( l ) < 0, and that have a cost,
+  * i.e., with has_auxiliary_variable( l ), in the order of the lines. There
+  * are two possible cases:
   *
   * - if V is empty(), then this variable is not defined;
   *
-  * - otherwise, V[ k ] is the auxiliary variable of the k-th line whose flow
-  *   can be negative. */
+  * - otherwise, V[ k ] is the auxiliary variable of the k-th line with
+  *   has_auxiliary_variable( l ). */
 
  const std::vector< ColVariable > & get_auxiliary_variable( void ) const {
   return( v_auxiliary_variable );
   }
+
+/*--------------------------------------------------------------------------*/
+ /// returns true if line \p l has an auxiliary variable
+ /** A line has one if its flow can be negative, i.e., if
+  * get_min_power_flow( l ) < 0, and it has a nonzero cost: without a cost
+  * there is no term to put \f$ V_l \f$ in, and where the flow cannot be
+  * negative \f$ | F_l | = F_l \f$ carries the cost. Once the Variable are
+  * generated this does not change, as set_network_cost() does not let the
+  * cost of such a line become zero or nonzero. */
+
+ bool has_auxiliary_variable( Index l ) const {
+  const auto & nc = f_NetworkData->get_network_cost();
+  return( ( get_min_power_flow( l ) < 0 ) && ( ! nc.empty() ) &&
+	   ( nc[ l ] != 0. ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the node injection as a function of the flows
+ /** With the balance rows in the father, which happens only in the
+  * KIRCHHOFF formulation [see NetworkBlock::set_balance_in_father()], the
+  * node balance (12) of \p node solved for its node injection, i.e.,
+  * \f$ S_n = \sum_{l : start(l) = n} F_l - \sum_{l : end(l) = n}
+  * \eta_l F_l + D_n \f$; there is one interval and no reactive power. */
+
+ bool get_balance_constraint_coefficients( Index interval , Index node ,
+					   bool reactive ,
+				      std::vector< InjectionTerm > & terms ,
+					   double & constant ) const override;
 
 /*--------------------------------------------------------------------------*/
  /// returns true if there is any design variable associated with some line
@@ -2249,6 +2282,12 @@ class DCNetworkData : public NetworkData
  /// set the network cost values
  /** This function sets the network cost values of this DCNetworkBlock.
   *
+  * Once the abstract Variable have been generated, the cost of a line whose
+  * flow can be negative cannot become zero or nonzero, since such a line
+  * has an auxiliary Variable if and only if it has a cost [see
+  * has_auxiliary_variable()], and no line can be priced if none was when
+  * the Variable were generated: std::logic_error is thrown.
+  *
   * @param values  A span containing the network cost values, at least as long
   *                as \p subset (std::invalid_argument is thrown if it is
   *                shorter).
@@ -2576,6 +2615,40 @@ class DCNetworkData : public NetworkData
   }
 
 /*--------------------------------------------------------------------------*/
+ /// returns the voltage angle of node \p node
+ /** The voltage angle \f$ \theta_n \f$ of the KIRCHHOFF formulation exists
+  * only for a node that is an end of a line with nonzero susceptance: for
+  * any other node, as for any node in the other formulations and in a pure
+  * HVDC network, this returns nullptr. */
+
+ ColVariable * get_voltage_angle( Index node ) {
+  if( ( node >= v_voltage_angle_index.size() ) ||
+      ( v_voltage_angle_index[ node ] == Inf< Index >() ) )
+   return( nullptr );
+  return( &v_voltage_angle[ v_voltage_angle_index[ node ] ] );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// appends to \p vars the flows of the node balance (12) of node \p n
+ /** The terms \f$ F_l \f$ of the lines that start at \p n and
+  * \f$ - \eta_l F_l \f$ of those that end at it, the branches of the
+  * hyperarcs included, which with \f$ - S_n \f$ make the node balance
+  * [see generate_node_balance_constraints()]. */
+
+ void node_balance_flows( Index n , LinearFunction::v_coeff_pair & vars );
+
+/*--------------------------------------------------------------------------*/
+ /// tells whether the father can write the rows of the node injections
+ /** True if, in the formulation \p wf (0 PTDF, 1 CYCLE, 2 KIRCHHOFF), the
+  * node injection of a node enters exactly one row, linearly, which the
+  * father can then write [see NetworkBlock::set_balance_in_father()]: it
+  * is only the KIRCHHOFF formulation, in the other two the node injections
+  * enter every row of the lines. A derived class with rows of its own
+  * redefines it. */
+
+ virtual bool balance_allowed( Index wf ) const { return( wf == 2 ); }
+
+/*--------------------------------------------------------------------------*/
  /// kappa times the capacity of the lines in \p subset
  /** Writes the kappa of the lines as DCNetworkBlock::set_kappa() does,
   * whatever the class of this Block, registered in the methods factory as
@@ -2733,7 +2806,13 @@ class DCNetworkData : public NetworkData
  std::vector< ColVariable > v_cycle_flow;
 
  /// the voltage angle variables (Kirchhoff formulation)
+ /** One for each node that is an end of a line with nonzero susceptance, in
+  * the order of the nodes: see get_voltage_angle(). */
  std::vector< ColVariable > v_voltage_angle;
+
+ /// the index in v_voltage_angle of the angle of each node
+ /** Inf< Index >() for a node that has none. */
+ std::vector< Index > v_voltage_angle_index;
 
  /// the auxiliary network cost variable
  std::vector< ColVariable > v_auxiliary_variable;
@@ -3117,8 +3196,9 @@ class DCNetworkBlockSolution : public NetworkBlockSolution
   *   over the dimension "NumberLines"; AuxiliaryValue[ l ] is the value of
   *   the auxiliary variable \f$ V_l \geq | F_l | \f$ of line l, which carries
   *   the cost of its flow [see DCNetworkBlock::get_auxiliary_variable()], or
-  *   the flow of line l if its flow cannot be negative, the flow then
-  *   carrying its cost.
+  *   the flow of line l if it has no auxiliary variable [see
+  *   DCNetworkBlock::has_auxiliary_variable()], the flow then carrying its
+  *   cost, which may be zero.
   *   The variable is optional, and it is present only together with
   *   "FlowValue" and if some line has a nonzero "NetworkCost".
   *
@@ -3167,7 +3247,7 @@ class DCNetworkBlockSolution : public NetworkBlockSolution
   *   both over the dimension "NumberNetworks" and the dimension
   *   "NumberLines"; AuxiliaryValue[ idx ][ l ] is the value of the
   *   auxiliary variable \f$ V_l \geq | F_l | \f$ of line l of this
-  *   DCNetworkBlock, or the flow of line l if its flow cannot be negative.
+  *   DCNetworkBlock, or the flow of line l if it has no auxiliary variable.
   *   The variable is optional, and it is present only
   *   together with "FlowValue" and if some line has a nonzero
   *   "NetworkCost".
@@ -3223,8 +3303,8 @@ class DCNetworkBlockSolution : public NetworkBlockSolution
                                  *   [see
                                  *   DCNetworkBlock::get_auxiliary_variable()],
                                  *   or the flow of line l if it cannot be
-                                 *   negative; empty if the flows are not held or no
-                                 *   line has a cost */
+                                 *   negative; empty if the flows are not held
+                                 *   or no line has a cost */
 
  std::vector< double > v_cost;  /**< v_cost[ l ] = dual price of the flow
                                  *   limits of line l [see

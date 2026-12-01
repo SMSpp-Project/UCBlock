@@ -4,6 +4,13 @@
 /** @file
  * Implementation of the DCNetworkBlock class.
  *
+ * \author Wim van Ackooij \n
+ *         EDF R&D OSIRIS \n
+ *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -12,18 +19,11 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Wim van Ackooij \n
- *         EDF R&D OSIRIS \n
- *
  * \author Quentin Jacquet \n
  *         EDF R&D OSIRIS \n
  *
- * \author Rafael Durbano Lobato \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu, Wim van Ackooij,
- *                      Quentin Jacquet, Rafael Durbano Lobato
+ * \copyright &copy; by Wim van Ackooij, Rafael Durbano Lobato,
+ *                      Antonio Frangioni, Ali Ghezelsoflu, Quentin Jacquet
  */
 /*--------------------------------------------------------------------------*/
 /*---------------------------- IMPLEMENTATION ------------------------------*/
@@ -191,13 +191,16 @@ void DCNetworkData::deserialize( const netCDF::NcGroup & group )
   }
 
  ::deserialize( group , "MaxPowerFlow" ,
-		{ f_number_lines , time_instants } , v_max_power_flow , true , true );
+		{ f_number_lines , time_instants } , v_max_power_flow , true ,
+		true );
 
  ::deserialize( group , "MinPowerFlow" ,
-		{ f_number_lines , time_instants } , v_min_power_flow , true , true );
+		{ f_number_lines , time_instants } , v_min_power_flow , true ,
+		true );
 
  if( ! ::deserialize( group , "Efficiency" ,
-		      { f_number_branches , time_instants } , v_efficiency , true , true ) ) {
+		      { f_number_branches ,
+			time_instants } , v_efficiency , true , true ) ) {
   using index = boost::multi_array< double , 2 >::index;
   const std::vector< index > size = { f_number_branches , 1 };
   v_efficiency.resize( size );
@@ -488,7 +491,8 @@ SpMat DCNetworkData::get_PTDF( c_Subset & DC_lines , double tikhonov_coeff )
  const auto & end_line = get_end_line();
 
  // Compute any connected components now 
- // If the number of components is not initialized, do the computation. Otherwise rely on what is stored
+ // If the number of components is not initialized, do the computation.
+ // Otherwise rely on what is stored
  if ( get_nb_connected_components() == 0 )
   identify_connected_components();
 
@@ -539,14 +543,18 @@ SpMat DCNetworkData::get_PTDF( c_Subset & DC_lines , double tikhonov_coeff )
 
  /*
  * When only a single connected component is there, the situation is simple
- *  we pick the reference node and form the Identity matrix from which we delete that row
- * When multiple connected components are there, potentially just having a single node altogether (isolated node)
+ *  we pick the reference node and form the Identity matrix from which we
+ *  delete that row
+ * When multiple connected components are there, potentially just having a
+ * single node altogether (isolated node)
  *  then the situation consists of picking a reference node per "AC block"
  *  this too is fairly simple and consists of deleting as many rows as need be 
  *  in fact one per connected component
- * In the latter case we will not (at least for the time being) allow the user to pick a reference node per component 
+ * In the latter case we will not (at least for the time being) allow the user
+ * to pick a reference node per component
  *  and will do this for him. 
- * Should we opt to remove this freedom from the user alltogether then the code can be simplified
+ * Should we opt to remove this freedom from the user alltogether then the code
+ * can be simplified
  */ 
  SpMat I_nref = SpMat( number_nodes , number_nodes - nb_c );
  if( nb_c == 1 ) {
@@ -753,8 +761,9 @@ void DCNetworkBlock::deserialize( const netCDF::NcGroup & group )
   DCND->deserialize( group );
   if( f_NetworkData &&
       ( f_NetworkData->get_number_nodes() != DCND->get_number_nodes() ) )
-   throw( std::logic_error( "DCNetworkBlock::deserialize: NumberNodes "
-    				                    "not matching between NetworkData" ) );
+   throw( std::logic_error(
+     "DCNetworkBlock::deserialize: NumberNodes "
+     "not matching between NetworkData" ) );
   f_NetworkData = DCND;
   f_local_NetworkData = true;
   // a [DC]NetworkData has been provided, so the size of the given vector
@@ -814,15 +823,20 @@ void DCNetworkBlock::generate_abstract_variables( Configuration * stvv )
  if( variables_generated() )  // variables have already been generated
   return;                     // nothing to do
 
- // call the method of the base class to generate node injection variables
- NetworkBlock::generate_abstract_variables( stvv );
-
  // read Configuration to set the formulation
  Index wf = 2;  // 0: PTDF, 1: cycle, 2: Kirchhoff (default)
  if( ( ! stvv ) && f_BlockConfig )
   stvv = f_BlockConfig->f_static_variables_Configuration;
  if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) )
   wf = sci->f_value;
+
+ // the father can write the rows of the node injections only if each of
+ // them enters one row [see set_balance_in_father()]
+ f_balance_in_father = f_balance_asked && ( get_number_nodes() > 1 ) &&
+                       balance_allowed( wf );
+
+ // call the method of the base class to generate node injection variables
+ NetworkBlock::generate_abstract_variables( stvv );
 
  // flow and (if necessary) auxiliary cost variables are always there
  generate_PTDF_variables();
@@ -857,10 +871,11 @@ void DCNetworkBlock::generate_PTDF_variables( void )
 
  if( has_network_cost() ) {
   // the auxiliary Variable V_l >= | F_l |, only where the flow can be
-  // negative: elsewhere | F_l | = F_l and the cost sits on F_l itself
+  // negative and the line has a cost: elsewhere | F_l | = F_l and the cost
+  // sits on F_l itself, or there is none
   Index two_way = 0;
   for( Index l = 0 ; l < number_lines ; ++l )
-   if( get_min_power_flow( l ) < 0 )
+   if( has_auxiliary_variable( l ) )
     ++two_way;
   v_auxiliary_variable.resize( two_way );
   for( auto & var : v_auxiliary_variable )
@@ -905,7 +920,8 @@ void DCNetworkBlock::generate_KIRCHHOFF_variables( void )
 {
  /** The Kirchhoff formulation uses:
   *  - power flow variables F_l for each line (same as PTDF / CYCLE)
-  *  - voltage angle variables theta_n for each node (new)
+  *  - voltage angle variables theta_n for each node that is an end of a
+  *    line with nonzero susceptance (new)
   *
   * For pure HVDC networks (all susceptances zero), no angle variables are
   * needed since the flows are fully controllable. */
@@ -914,9 +930,22 @@ void DCNetworkBlock::generate_KIRCHHOFF_variables( void )
  if( number_nodes <= 1 )
   return;
 
- // voltage angle variables are needed only if there are DC lines
+ // voltage angle variables are needed only if there are DC lines, and only
+ // by the nodes that are an end of one
  if( ! f_NetworkData->is_HVDC() ) {
-  v_voltage_angle.resize( number_nodes );
+  const auto & start_line = f_NetworkData->get_start_line();
+  const auto & end_line = f_NetworkData->get_end_line();
+  v_voltage_angle_index.assign( number_nodes , Inf< Index >() );
+  for( auto l : f_NetworkData->get_DC_lines() )
+   v_voltage_angle_index[ start_line[ l ] ] =
+     v_voltage_angle_index[ end_line[ l ] ] = 0;  // marked
+
+  Index na = 0;
+  for( auto & i : v_voltage_angle_index )
+   if( i != Inf< Index >() )
+    i = na++;
+
+  v_voltage_angle.resize( na );
   for( auto & var : v_voltage_angle )
    var.set_type( ColVariable::kContinuous );
   add_static_variable( v_voltage_angle , "voltage_angle" );
@@ -962,8 +991,9 @@ void DCNetworkBlock::generate_abstract_constraints( Configuration * stcc )
   case( CYCLE ):     generate_CYCLE_constraints( stcc ); break;
   case( KIRCHHOFF ): generate_KIRCHHOFF_constraints( stcc ); break;
   default :
-   throw( std::logic_error( "DCNetworkBlock::generate_abstract_constraints: "
-			                         "unknown formulation type" ) );
+   throw( std::logic_error(
+     "DCNetworkBlock::generate_abstract_constraints: "
+     "unknown formulation type" ) );
   }
 
  // generate common constraints: bounds and cost (if there)
@@ -1023,8 +1053,8 @@ void DCNetworkBlock::generate_CYCLE_constraints( Configuration * stcc ) {
   /* Σ_i T_{li} p_i : only if l is a tree edge */
   if( lines_in_tree.contains( line_id ) ) {
    int sign = -lines_in_tree[ line_id ];
-   // be careful, path FROM node TO root, i.e, in the reverse contrary to the spanning tree
-   // endpoints of the DC tree edge
+   // be careful, path FROM node TO root, i.e, in the reverse contrary to the
+   // spanning tree endpoints of the DC tree edge
    Index u = start_line[ line_id ];
    Index v = end_line[ line_id ];
 
@@ -1146,16 +1176,20 @@ void DCNetworkBlock::generate_CYCLE_constraints( Configuration * stcc ) {
  int i_hvdc_line = 0;
  for( auto & hvdc_l : HVDC_lines ) {
    auto lfunc_1 = new LinearFunction();
-   lfunc_1->add_variable( &v_node_injection[ 0 ][ start_line[ hvdc_l ] ], -1.0 );
+   lfunc_1->add_variable( &v_node_injection[ 0 ][ start_line[ hvdc_l ] ],
+			  -1.0 );
    lfunc_1->add_variable( &v_power_flow[ hvdc_l ], 1.0 );
    v_CYCLE_def_HVDC_const[ i_hvdc_line ].set_function( lfunc_1 );
-   v_CYCLE_def_HVDC_const[ i_hvdc_line ].set_both( -v_ActiveDemand[ start_line[ hvdc_l ] ] );
+   v_CYCLE_def_HVDC_const[ i_hvdc_line ].set_both(
+				     -v_ActiveDemand[ start_line[ hvdc_l ] ] );
 
    auto lfunc_2 = new LinearFunction();
    lfunc_2->add_variable( &v_node_injection[ 0 ][ end_line[ hvdc_l ] ], -1.0 );
    lfunc_2->add_variable( &v_power_flow[ hvdc_l ], -1.0 );
-   v_CYCLE_def_HVDC_const[ nb_hvdc_lines + i_hvdc_line ].set_function( lfunc_2 );
-   v_CYCLE_def_HVDC_const[ nb_hvdc_lines + i_hvdc_line ].set_both( -v_ActiveDemand[ end_line[ hvdc_l ] ] );
+   v_CYCLE_def_HVDC_const[ nb_hvdc_lines + i_hvdc_line ].set_function(
+								     lfunc_2 );
+   v_CYCLE_def_HVDC_const[ nb_hvdc_lines + i_hvdc_line ].set_both(
+				       -v_ActiveDemand[ end_line[ hvdc_l ] ] );
 
    ++i_hvdc_line;
  }
@@ -1200,8 +1234,8 @@ void DCNetworkBlock::generate_KIRCHHOFF_constraints( Configuration * stcc )
   for( auto & line_id : DC_lines ) {
    double B_l = get_line_susceptance( line_id );
    vars.emplace_back( & v_power_flow[ line_id ] , 1.0 );
-   vars.emplace_back( & v_voltage_angle[ start_line[ line_id ] ] , -B_l );
-   vars.emplace_back( & v_voltage_angle[ end_line[ line_id ] ] , B_l );
+   vars.emplace_back( get_voltage_angle( start_line[ line_id ] ) , -B_l );
+   vars.emplace_back( get_voltage_angle( end_line[ line_id ] ) , B_l );
 
    v_KIRCHHOFF_power_flow_def[ idx ].set_both( 0.0 );
    v_KIRCHHOFF_power_flow_def[ idx ].set_function(
@@ -1306,8 +1340,8 @@ void DCNetworkBlock::generate_network_cost_constraints( void )
  v_power_flow_relax_abs.resize( MAFRC_ext()[ 2 ][ two_way ] );
 
  for( Index line_id = 0 , k = 0 ; line_id < number_lines ; ++line_id ) {
-  if( get_min_power_flow( line_id ) >= 0 )
-   continue;  // F_l >= 0, hence | F_l | = F_l
+  if( ! has_auxiliary_variable( line_id ) )
+   continue;  // F_l >= 0, hence | F_l | = F_l, or no cost
   vars.push_back( std::make_pair( &v_power_flow[ line_id ] , -1.0 ) );
   vars.push_back( std::make_pair( &v_auxiliary_variable[ k ] , 1.0 ) );
   v_power_flow_relax_abs[ 0 ][ k ].set_lhs( 0.0 );
@@ -1343,14 +1377,21 @@ void DCNetworkBlock::generate_reference_angle_constraint( void )
  const auto & components = f_NetworkData->get_subgraphs();
  const Index ref = f_NetworkData->get_reference_node();
 
- v_reference_angle_const.resize( components.size() );
- for( Index k = 0 ; k < components.size() ; ++k ) {
-  const auto & comp = components[ k ];
+ // a node that is the end of no line with nonzero susceptance is a component
+ // of its own, and has no angle to fix
+ std::vector< ColVariable * > reference;
+ for( const auto & comp : components ) {
   const Index r = ( std::find( comp.begin() , comp.end() , ref ) !=
 		    comp.end() ) ? ref : comp.front();
+  if( auto theta = get_voltage_angle( r ) )
+   reference.push_back( theta );
+  }
+
+ v_reference_angle_const.resize( reference.size() );
+ for( Index k = 0 ; k < reference.size() ; ++k ) {
   v_reference_angle_const[ k ].set_lhs( 0.0 );
   v_reference_angle_const[ k ].set_rhs( 0.0 );
-  v_reference_angle_const[ k ].set_variable( & v_voltage_angle[ r ] );
+  v_reference_angle_const[ k ].set_variable( reference[ k ] );
   }
 
  add_static_constraint( v_reference_angle_const , "reference_angle" );
@@ -1364,49 +1405,19 @@ void DCNetworkBlock::generate_node_balance_constraints( void )
  // KCL at every node:
  // -S_n + sum_{l: start(l)=n} F_l - sum_{l: end(l)=n} eta_l F_l = -D_n
 
+ // the father writes the rows, with the node injection replaced by the
+ // flows [see get_balance_constraint_coefficients()]
+ if( f_balance_in_father )
+  return;
+
  const auto number_nodes = get_number_nodes();
- const auto & start_line = f_NetworkData->get_start_line();
- const auto & end_line = f_NetworkData->get_end_line();
  LinearFunction::v_coeff_pair vars;
 
  v_KIRCHHOFF_node_balance_const.resize( number_nodes );
 
  for( Index n = 0 ; n < number_nodes ; ++n ) {
   vars.emplace_back( & v_node_injection[ 0 ][ n ] , -1.0 );
-
-  // DC lines (regular arcs, never hyperarcs)
-  if( ! f_NetworkData->is_HVDC() ) {
-   for( auto & l : f_NetworkData->get_DC_lines() ) {
-    if( start_line[ l ] == n )
-     vars.emplace_back( & v_power_flow[ l ] , 1.0 );
-    double eta = get_line_efficiency( l );
-    if( end_line[ l ] == n )
-     vars.emplace_back( & v_power_flow[ l ] , -eta );
-    }
-   }
-
-  // HVDC lines (maybe hyperarcs)
-  if( ! f_NetworkData->is_DC() ) {
-   for( auto & l : f_NetworkData->get_HVDC_lines() ) {
-    if( start_line[ l ] == n )
-     vars.emplace_back( & v_power_flow[ l ] , 1.0 );
-
-    if( ! f_NetworkData->is_hypergraph() ) {
-     double eta = get_line_efficiency( l );
-     if( end_line[ l ] == n )
-      vars.emplace_back( & v_power_flow[ l ] , -eta );
-     }
-    else {
-     for( Index i = 0 ;
-          i < f_NetworkData->get_end_lines()[ l ].size() ; ++i ) {
-      if( f_NetworkData->get_end_lines()[ l ][ i ] == n ) {
-       double eta = get_line_efficiencies( l )[ i ];
-       vars.emplace_back( & v_power_flow[ l ] , -eta );
-       }
-      }
-     }
-    }
-   }
+  node_balance_flows( n , vars );
 
   v_KIRCHHOFF_node_balance_const[ n ].set_both( -v_ActiveDemand[ n ] );
   v_KIRCHHOFF_node_balance_const[ n ].set_function(
@@ -1417,6 +1428,74 @@ void DCNetworkBlock::generate_node_balance_constraints( void )
                         "KIRCHHOFF_node_balance" );
 
  }  // end( DCNetworkBlock::generate_node_balance_constraints )
+
+/*--------------------------------------------------------------------------*/
+
+void DCNetworkBlock::node_balance_flows( Index n ,
+                                         LinearFunction::v_coeff_pair & vars )
+{
+ // the flows of the KCL of node n:
+ // sum_{l: start(l)=n} F_l - sum_{l: end(l)=n} eta_l F_l
+
+ const auto & start_line = f_NetworkData->get_start_line();
+ const auto & end_line = f_NetworkData->get_end_line();
+
+ // DC lines (regular arcs, never hyperarcs)
+ if( ! f_NetworkData->is_HVDC() ) {
+  for( auto & l : f_NetworkData->get_DC_lines() ) {
+   if( start_line[ l ] == n )
+    vars.emplace_back( & v_power_flow[ l ] , 1.0 );
+   double eta = get_line_efficiency( l );
+   if( end_line[ l ] == n )
+    vars.emplace_back( & v_power_flow[ l ] , -eta );
+   }
+  }
+
+ // HVDC lines (maybe hyperarcs)
+ if( ! f_NetworkData->is_DC() ) {
+  for( auto & l : f_NetworkData->get_HVDC_lines() ) {
+   if( start_line[ l ] == n )
+    vars.emplace_back( & v_power_flow[ l ] , 1.0 );
+
+   if( ! f_NetworkData->is_hypergraph() ) {
+    double eta = get_line_efficiency( l );
+    if( end_line[ l ] == n )
+     vars.emplace_back( & v_power_flow[ l ] , -eta );
+    }
+   else {
+    for( Index i = 0 ;
+         i < f_NetworkData->get_end_lines()[ l ].size() ; ++i ) {
+     if( f_NetworkData->get_end_lines()[ l ][ i ] == n ) {
+      double eta = get_line_efficiencies( l )[ i ];
+      vars.emplace_back( & v_power_flow[ l ] , -eta );
+      }
+     }
+    }
+   }
+  }
+
+ }  // end( DCNetworkBlock::node_balance_flows )
+
+/*--------------------------------------------------------------------------*/
+
+bool DCNetworkBlock::get_balance_constraint_coefficients( Index interval ,
+							  Index node ,
+							  bool reactive ,
+				      std::vector< InjectionTerm > & terms ,
+							  double & constant )
+ const
+{
+ if( ( ! f_balance_in_father ) || ( interval > 0 ) || reactive ||
+     ( node >= get_number_nodes() ) )
+  return( false );
+
+ // the KCL -S_n + flows = -D_n, solved for S_n: S_n = flows + D_n
+ terms.clear();
+ const_cast< DCNetworkBlock * >( this )->node_balance_flows( node , terms );
+ constant = v_ActiveDemand.empty() ? 0.0 : v_ActiveDemand[ node ];
+ return( true );
+
+ }  // end( DCNetworkBlock::get_balance_constraint_coefficients )
 
 /*--------------------------------------------------------------------------*/
 
@@ -1650,7 +1729,8 @@ void DCNetworkBlock::generate_bound_constraints( void )
 			     "not supported" ) );
 
    // LOWER:  F_l - kappa * C_v * Pmn * x_l >= 0
-   if( const Index min_row = v_design_min_row[ l ] ; min_row < Inf< Index >() ) {
+   if( const Index min_row = v_design_min_row[ l ] ;
+       min_row < Inf< Index >() ) {
     vars.emplace_back( & v_power_flow[ l ] , 1.0 );
     vars.emplace_back( x , - kappa * f_C_v_scal * Pmn );
     v_power_flow_limit_design_min_const[ min_row ].set_lhs( 0.0 );
@@ -1734,7 +1814,7 @@ void DCNetworkBlock::generate_objective( Configuration * objc )
   vars.resize( nl );
  
   for( Index line_id = 0 , k = 0 ; line_id < nl ; ++line_id )
-   vars[ line_id ] = std::make_pair( get_min_power_flow( line_id ) < 0
+   vars[ line_id ] = std::make_pair( has_auxiliary_variable( line_id )
 				       ? &v_auxiliary_variable[ k++ ]
 				       : &v_power_flow[ line_id ] ,
 				     nc[ line_id ] );
@@ -2105,6 +2185,14 @@ void DCNetworkBlock::change_active_demand_constraints(
  if( get_number_nodes() <= 1 )
   return;
 
+ // the demand is in the rows of the father, which updates them
+ if( f_balance_in_father ) {
+  if( f_balance_changed )
+   for( auto n : modified_nodes )
+    f_balance_changed( 0 , n , false );
+  return;
+  }
+
  switch( ftype ) {
   case( PTDF ):
    // a pure HVDC network has the node balances and no PTDF row
@@ -2121,7 +2209,7 @@ void DCNetworkBlock::change_active_demand_constraints(
    break;
   default:
    throw( std::logic_error(
-    "DCNetworkBlock::change_active_demand_constraints: unknown formulation type"
+   "DCNetworkBlock::change_active_demand_constraints: unknown formulation type"
    ) );
   }
  }  // end( DCNetworkBlock::change_active_demand_constraints )
@@ -2342,17 +2430,27 @@ void DCNetworkBlock::set_network_cost( MF_dbl_sp values ,
   }
 
  // pricing a line the abstract representation was built without has no
- // Variable to hang the cost on: a line whose flow can be negative has no
- // auxiliary Variable, or the objective has no term
- Index two_way = 0;
- for( Index l = 0 ; l < get_number_lines() ; ++l )
-  if( get_min_power_flow( l ) < 0 )
-   ++two_way;
- if( variables_generated() &&
-     ( ( v_auxiliary_variable.size() != two_way ) ||
-       ( objective_generated() &&
-	 ( ! static_cast< LinearFunction * >( objective.get_function() )
-	       ->get_num_active_var() ) ) ) &&
+ // Variable to hang the cost on: a line whose flow can be negative has an
+ // auxiliary Variable if and only if it has a cost, which therefore cannot
+ // become zero or nonzero, and the objective of a network with no priced
+ // line has no term
+ if( variables_generated() ) {
+  auto cost_it = values.begin();
+  for( auto i : subset ) {
+   if( ( i < network_cost.size() ) && ( get_min_power_flow( i ) < 0 ) &&
+       ( ( network_cost[ i ] != 0.0 ) != ( *cost_it != 0.0 ) ) )
+    throw( std::logic_error(
+      "DCNetworkBlock::set_network_cost: the cost of a line whose flow can "
+      "be negative cannot become zero or nonzero once the abstract "
+      "representation has been generated, since it has its auxiliary "
+      "Variable if and only if it has a cost" ) );
+   ++cost_it;
+   }
+  }
+
+ if( variables_generated() && objective_generated() &&
+     ( ! static_cast< LinearFunction * >( objective.get_function() )
+	   ->get_num_active_var() ) &&
      std::any_of( values.begin() , values.begin() + subset.size() ,
                   []( double cst ) { return( cst != 0.0 ); } ) )
   throw( std::logic_error(
@@ -2389,7 +2487,7 @@ void DCNetworkBlock::set_network_cost( MF_dbl_sp values ,
    // elsewhere [see generate_objective()]
    std::vector< ColVariable * > cost_var( get_number_lines() );
    for( Index l = 0 , k = 0 ; l < cost_var.size() ; ++l )
-    cost_var[ l ] = get_min_power_flow( l ) < 0 ? &v_auxiliary_variable[ k++ ]
+    cost_var[ l ] = has_auxiliary_variable( l ) ? &v_auxiliary_variable[ k++ ]
 						: &v_power_flow[ l ];
 
    for( auto i : subset ) {
@@ -2399,8 +2497,9 @@ void DCNetworkBlock::set_network_cost( MF_dbl_sp values ,
     // GroupModification, so that a Solver able to write a whole set of
     // them in one operation does that instead of one call per element
     // [see MILPSolver::process_group_modification()]
-    auto nAM = un_ModBlock( make_par( par2mod( issueAMod ) ,
-                                      open_channel( par2chnl( issueAMod ) ) ) );
+    auto nAM =
+      un_ModBlock( make_par( par2mod( issueAMod ) ,
+                             open_channel( par2chnl( issueAMod ) ) ) );
 
     if( idx == Inf< Index >() )
      throw( std::logic_error(
@@ -2463,17 +2562,24 @@ void DCNetworkBlock::set_network_cost( MF_dbl_sp values ,
  }
 
  // pricing a line the abstract representation was built without has no
- // Variable to hang the cost on: a line whose flow can be negative has no
- // auxiliary Variable, or the objective has no term
- Index two_way = 0;
- for( Index l = 0 ; l < get_number_lines() ; ++l )
-  if( get_min_power_flow( l ) < 0 )
-   ++two_way;
- if( variables_generated() &&
-     ( ( v_auxiliary_variable.size() != two_way ) ||
-       ( objective_generated() &&
-	 ( ! static_cast< LinearFunction * >( objective.get_function() )
-	       ->get_num_active_var() ) ) ) &&
+ // Variable to hang the cost on: a line whose flow can be negative has an
+ // auxiliary Variable if and only if it has a cost, which therefore cannot
+ // become zero or nonzero, and the objective of a network with no priced
+ // line has no term
+ if( variables_generated() )
+  for( Index i = rng.first ; i < rng.second ; ++i )
+   if( ( get_min_power_flow( i ) < 0 ) &&
+       ( ( network_cost[ i ] != 0.0 ) !=
+	 ( *( values.begin() + ( i - rng.first ) ) != 0.0 ) ) )
+    throw( std::logic_error(
+      "DCNetworkBlock::set_network_cost: the cost of a line whose flow can "
+      "be negative cannot become zero or nonzero once the abstract "
+      "representation has been generated, since it has its auxiliary "
+      "Variable if and only if it has a cost" ) );
+
+ if( variables_generated() && objective_generated() &&
+     ( ! static_cast< LinearFunction * >( objective.get_function() )
+	   ->get_num_active_var() ) &&
      std::any_of( values.begin() , values.begin() + sz ,
                   []( double cst ) { return( cst != 0.0 ); } ) )
   throw( std::logic_error(
@@ -2498,7 +2604,7 @@ void DCNetworkBlock::set_network_cost( MF_dbl_sp values ,
    // elsewhere [see generate_objective()]
    std::vector< ColVariable * > cost_var( get_number_lines() );
    for( Index l = 0 , k = 0 ; l < cost_var.size() ; ++l )
-    cost_var[ l ] = get_min_power_flow( l ) < 0 ? &v_auxiliary_variable[ k++ ]
+    cost_var[ l ] = has_auxiliary_variable( l ) ? &v_auxiliary_variable[ k++ ]
 						: &v_power_flow[ l ];
 
    for( Index i = rng.first ; i < rng.second ; ++i ) {
@@ -2508,8 +2614,9 @@ void DCNetworkBlock::set_network_cost( MF_dbl_sp values ,
     // GroupModification, so that a Solver able to write a whole set of
     // them in one operation does that instead of one call per element
     // [see MILPSolver::process_group_modification()]
-    auto nAM = un_ModBlock( make_par( par2mod( issueAMod ) ,
-                                      open_channel( par2chnl( issueAMod ) ) ) );
+    auto nAM =
+      un_ModBlock( make_par( par2mod( issueAMod ) ,
+                             open_channel( par2chnl( issueAMod ) ) ) );
 
     if( idx == Inf< Index >() )
      throw( std::logic_error(
@@ -2744,10 +2851,11 @@ void DCNetworkBlock::change_power_flow_limit_constraints(
    // MinP_i == 0 there, which no kappa can change
 
    // LOWER bound:  F_i - kappa * C_v * MinP_i * x_i >= 0
-   if( const Index min_row = v_design_min_row[ i ] ; min_row < Inf< Index >() ) {
+   if( const Index min_row = v_design_min_row[ i ] ;
+       min_row < Inf< Index >() ) {
     double lower_coeff_x = -kappa * f_C_v_scal * get_min_power_flow( i );
     auto * lf_low = static_cast< LinearFunction * >(
-		 v_power_flow_limit_design_min_const[ min_row ].get_function() );
+	       v_power_flow_limit_design_min_const[ min_row ].get_function() );
     lf_low->modify_coefficient( 1 , lower_coeff_x , nAM );
     }
 
@@ -2879,7 +2987,7 @@ void DCNetworkBlockSolution::read( const Block * block )
   // the auxiliary variables V_l >= | F_l | carry the cost of the flows, and
   // a Solution without them would give back the flows with whatever value
   // they had before, hence another cost; they are held one for each line,
-  // a line whose flow cannot be negative having its flow, which carries
+  // a line with no auxiliary variable having its flow, which carries
   // its cost, whenever the network has a cost, so that the Solution does
   // not depend on which lines have one, which may change with the instant
   const auto & V = DCNB->get_auxiliary_variable();
@@ -2888,7 +2996,7 @@ void DCNetworkBlockSolution::read( const Block * block )
   else {
    v_aux.resize( f_number_lines );
    for( Index l = 0 , k = 0 ; l < f_number_lines ; ++l )
-    v_aux[ l ] = ( DCNB->get_min_power_flow( l ) < 0 ) ? V[ k++ ].get_value()
+    v_aux[ l ] = ( DCNB->has_auxiliary_variable( l ) ) ? V[ k++ ].get_value()
 						       : v_flow[ l ];
    }
   }
@@ -2928,7 +3036,7 @@ void DCNetworkBlockSolution::write( Block * block )
   std::vector< double > av;
   if( v_aux.size() == f_number_lines )
    for( Index l = 0 ; l < f_number_lines ; ++l )
-    if( DCNB->get_min_power_flow( l ) < 0 )
+    if( DCNB->has_auxiliary_variable( l ) )
      av.push_back( v_aux[ l ] );
   if( ( v_aux.size() != f_number_lines ) ||
       ( DCNB->get_auxiliary_variable().size() != av.size() ) )

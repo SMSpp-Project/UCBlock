@@ -4,6 +4,10 @@
 /** @file
  * Implementation of the BatteryUnitBlock class.
  *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -12,16 +16,12 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Rafael Durbano Lobato \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
  * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu,
- *                      Rafael Durbano Lobato, Donato Meoli
+ * \copyright &copy; by Rafael Durbano Lobato, Antonio Frangioni,
+ *                      Ali Ghezelsoflu, Donato Meoli
  */
 /*--------------------------------------------------------------------------*/
 /*---------------------------- IMPLEMENTATION ------------------------------*/
@@ -139,8 +139,8 @@ void BatteryUnitBlock::deserialize( const netCDF::NcGroup & group )
                       true , true , v_change_intervals ) ) {
   v_MinPower.resize( v_MaxPower.size() );
   std::copy( v_MaxPower.begin() , v_MaxPower.end() , v_MinPower.begin() );
-  std::transform( v_MinPower.cbegin() , v_MinPower.cend() , v_MinPower.begin() ,
-                  []( double p ) { return( -p ); } );
+  std::transform( v_MinPower.cbegin() , v_MinPower.cend() ,
+		  v_MinPower.begin() , []( double p ) { return( -p ); } );
  }
 
  // the converter fence of a battery with no design Variable exists only if
@@ -194,18 +194,24 @@ void BatteryUnitBlock::deserialize( const netCDF::NcGroup & group )
  ::deserialize( group , "ReferenceSchedule" , f_time_horizon , v_RefSchedule ,
                 true , true , v_change_intervals );
 
- if( ::deserialize( group , f_BattInvestmentCost , "BatteryInvestmentCost" ) ) {
+ if( ::deserialize( group , f_BattInvestmentCost ,
+		    "BatteryInvestmentCost" ) ) {
 
-  ::deserialize( group , f_BattMinCapacityDesign , "BatteryMinCapacityDesign" );
+  ::deserialize( group , f_BattMinCapacityDesign ,
+		 "BatteryMinCapacityDesign" );
 
-  ::deserialize( group , f_BattMaxCapacityDesign , "BatteryMaxCapacityDesign" );
+  ::deserialize( group , f_BattMaxCapacityDesign ,
+		 "BatteryMaxCapacityDesign" );
  }
 
- if( ::deserialize( group , f_ConvInvestmentCost , "ConverterInvestmentCost" ) ) {
+ if( ::deserialize( group , f_ConvInvestmentCost ,
+		    "ConverterInvestmentCost" ) ) {
 
-  ::deserialize( group , f_ConvMinCapacityDesign , "ConverterMinCapacityDesign" );
+  ::deserialize( group , f_ConvMinCapacityDesign ,
+		 "ConverterMinCapacityDesign" );
 
-  ::deserialize( group , f_ConvMaxCapacityDesign , "ConverterMaxCapacityDesign" );
+  ::deserialize( group , f_ConvMaxCapacityDesign ,
+		 "ConverterMaxCapacityDesign" );
  }
 
  // variables for AC elements
@@ -267,12 +273,13 @@ void BatteryUnitBlock::check_data_consistency( void ) const
 
  if( ( ( f_BattInvestmentCost != 0 ) || ( f_ConvInvestmentCost != 0 ) ) &&
      ( f_InitialStorage > 0 ) )
-  throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: the "
-                           "presence of the investment cost of the battery "
-                           "allows the model to switch into the strategic "
-                           "scenario mode, but the presence of also a positive "
-                           "initial storage, typical of the operative "
-                           "scenario, is incompatible." ) );
+  throw( std::logic_error(
+    "BatteryUnitBlock::check_data_consistency: the "
+    "presence of the investment cost of the battery "
+    "allows the model to switch into the strategic "
+    "scenario mode, but the presence of also a positive "
+    "initial storage, typical of the operative "
+    "scenario, is incompatible." ) );
 
  // Min/Max battery capacity design
 
@@ -286,25 +293,29 @@ void BatteryUnitBlock::check_data_consistency( void ) const
    throw( std::logic_error(
     "BatteryMinCapacityDesign must be <= BatteryMaxCapacityDesign." ) );
 
-  if( ( std::abs( f_BattMaxCapacityDesign ) == 1 ) && ( f_BattMinCapacityDesign > 1 ) )
+  if( ( std::abs( f_BattMaxCapacityDesign ) == 1 ) &&
+      ( f_BattMinCapacityDesign > 1 ) )
    throw( std::logic_error(
-    "BatteryMinCapacityDesign must be <= 1 when |BatteryMaxCapacityDesign| = 1." ) );
+    "BatteryMinCapacityDesign must be <= 1 when "
+    "|BatteryMaxCapacityDesign| = 1." ) );
  }
 
  // integer design in { 0 , ... , | BatteryMaxCapacityDesign | }
  if( ( f_BattMaxCapacityDesign < 0 ) &&
      ( f_BattMinCapacityDesign > -f_BattMaxCapacityDesign ) )
-  throw( std::logic_error( "BatteryMinCapacityDesign must be <= "
-                           "|BatteryMaxCapacityDesign| when "
-                           "BatteryMaxCapacityDesign < 0 (integer design)." ) );
+  throw( std::logic_error(
+    "BatteryMinCapacityDesign must be <= "
+    "|BatteryMaxCapacityDesign| when "
+    "BatteryMaxCapacityDesign < 0 (integer design)." ) );
 
  // Scale and design granularity are two equivalent ways to model multiple
  // identical modules; combining them with both > 1 over-counts the fleet.
  if( ( get_scale() != 1 ) && ( std::abs( f_BattMaxCapacityDesign ) > 1 ) )
-  throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: "
-                           "cannot combine Scale != 1 with "
-                           "|BatteryMaxCapacityDesign| > 1; they represent "
-                           "the same multi-module fleet and would double-count." ) );
+  throw( std::logic_error(
+    "BatteryUnitBlock::check_data_consistency: "
+    "cannot combine Scale != 1 with "
+    "|BatteryMaxCapacityDesign| > 1; they represent "
+    "the same multi-module fleet and would double-count." ) );
 
  // Min/Max converter capacity design
 
@@ -318,7 +329,8 @@ void BatteryUnitBlock::check_data_consistency( void ) const
    throw( std::logic_error(
    "ConverterMinCapacityDesign must be <= ConverterMaxCapacityDesign." ) );
 
-  if( ( std::abs( f_ConvMaxCapacityDesign ) == 1 ) && ( f_ConvMinCapacityDesign > 1 ) )
+  if( ( std::abs( f_ConvMaxCapacityDesign ) == 1 ) &&
+      ( f_ConvMinCapacityDesign > 1 ) )
    throw( std::logic_error( "ConverterMinCapacityDesign must be <= 1 when "
                             "|ConverterMaxCapacityDesign| = 1." ) );
  }
@@ -333,10 +345,11 @@ void BatteryUnitBlock::check_data_consistency( void ) const
 
  // Same Scale-vs-design exclusion as the battery (see note above).
  if( ( get_scale() != 1 ) && ( std::abs( f_ConvMaxCapacityDesign ) > 1 ) )
-  throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: "
-                           "cannot combine Scale != 1 with "
-                           "|ConverterMaxCapacityDesign| > 1; they represent "
-                           "the same multi-module fleet and would double-count." ) );
+  throw( std::logic_error(
+    "BatteryUnitBlock::check_data_consistency: "
+    "cannot combine Scale != 1 with "
+    "|ConverterMaxCapacityDesign| > 1; they represent "
+    "the same multi-module fleet and would double-count." ) );
 
  // Minimum and maximum power
 
@@ -345,11 +358,12 @@ void BatteryUnitBlock::check_data_consistency( void ) const
 
  for( Index t = 0 ; t < f_time_horizon ; ++t )
   if( v_MinPower[ t ] > v_MaxPower[ t ] )
-   throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: minimum "
-                            "power for time " + std::to_string( t ) + " is " +
-                            std::to_string( v_MinPower[ t ] ) + ", which is "
-                            "greater than the maximum power, which is " +
-                            std::to_string( v_MaxPower[ t ] ) + "." ) );
+   throw( std::logic_error(
+     "BatteryUnitBlock::check_data_consistency: minimum "
+     "power for time " + std::to_string( t ) + " is " +
+     std::to_string( v_MinPower[ t ] ) + ", which is "
+     "greater than the maximum power, which is " +
+     std::to_string( v_MaxPower[ t ] ) + "." ) );
 
  // with intake and outtake kept apart the intake is bounded by - MinPower,
  // so a positive minimum power leaves no feasible intake at all
@@ -371,9 +385,10 @@ void BatteryUnitBlock::check_data_consistency( void ) const
 
  for( Index t = 0 ; t < f_time_horizon ; ++t )
   if( ( v_MinStorage[ t ] > v_MaxStorage[ t ] ) )
-   throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: maximum "
-                            "and minimum storage levels must be such that "
-                            "maximum_storage >= minimum_storage." ) );
+   throw( std::logic_error(
+     "BatteryUnitBlock::check_data_consistency: maximum "
+     "and minimum storage levels must be such that "
+     "maximum_storage >= minimum_storage." ) );
 
  // Inefficiency of storing, extracting and standing energy
 
@@ -381,22 +396,24 @@ void BatteryUnitBlock::check_data_consistency( void ) const
   assert( v_StoringBatteryRho.size() == f_time_horizon );
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    if( v_StoringBatteryRho[ t ] < 0. )
-    throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: invalid "
-                             "efficiency of storing energy for time step " +
-                             std::to_string( t ) + ": " +
-                             std::to_string( v_StoringBatteryRho[ t ] ) +
-                             ". It must not be lower than 0." ) );
+    throw( std::logic_error(
+      "BatteryUnitBlock::check_data_consistency: invalid "
+      "efficiency of storing energy for time step " +
+      std::to_string( t ) + ": " +
+      std::to_string( v_StoringBatteryRho[ t ] ) +
+      ". It must not be lower than 0." ) );
  }
 
  if( ! v_ExtractingBatteryRho.empty() ) {
   assert( v_ExtractingBatteryRho.size() == f_time_horizon );
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    if( v_ExtractingBatteryRho[ t ] < 0. )
-    throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: invalid "
-                             "inefficiency of extracting energy for time step " +
-                             std::to_string( t ) + ": " +
-                             std::to_string( v_ExtractingBatteryRho[ t ] ) +
-                             ". It must not be lower than 0." ) );
+    throw( std::logic_error(
+      "BatteryUnitBlock::check_data_consistency: invalid "
+      "inefficiency of extracting energy for time step " +
+      std::to_string( t ) + ": " +
+      std::to_string( v_ExtractingBatteryRho[ t ] ) +
+      ". It must not be lower than 0." ) );
  }
 
  // Roundtrip efficiency: the energy retrieved over a charge-discharge cycle
@@ -408,36 +425,40 @@ void BatteryUnitBlock::check_data_consistency( void ) const
  // step represents several elementary periods, an individual rho may exceed 1:
  // only the roundtrip ratio is constrained.
 
- if( ( ! v_StoringBatteryRho.empty() ) || ( ! v_ExtractingBatteryRho.empty() ) )
+ if( ( ! v_StoringBatteryRho.empty() ) ||
+     ( ! v_ExtractingBatteryRho.empty() ) )
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
    const double storing = v_StoringBatteryRho.empty()
                           ? 1. : v_StoringBatteryRho[ t ];
    const double extracting = v_ExtractingBatteryRho.empty()
                              ? 1. : v_ExtractingBatteryRho[ t ];
    if( storing > extracting )
-    throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: invalid "
-                             "roundtrip efficiency of battery for time step " +
-                             std::to_string( t ) + ": StoringBatteryRho (" +
-                             std::to_string( storing ) +
-                             ") must not be greater than ExtractingBatteryRho ("
-                             + std::to_string( extracting ) + ")." ) );
+    throw( std::logic_error(
+      "BatteryUnitBlock::check_data_consistency: invalid "
+      "roundtrip efficiency of battery for time step " +
+      std::to_string( t ) + ": StoringBatteryRho (" +
+      std::to_string( storing ) +
+      ") must not be greater than ExtractingBatteryRho ("
+      + std::to_string( extracting ) + ")." ) );
   }
 
  if( ! v_StandingBatteryRho.empty() ) {
   assert( v_StandingBatteryRho.size() == f_time_horizon );
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    if( v_StandingBatteryRho[ t ] > 1. ) 
-    throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: invalid"
-                             " inefficiency of standing energy for time "
-                             "step " + std::to_string( t ) + ": " +
-                             std::to_string( v_StandingBatteryRho[ t ] ) +
-                             ". It must not be greater than 1." ) );
+    throw( std::logic_error(
+      "BatteryUnitBlock::check_data_consistency: invalid"
+      " inefficiency of standing energy for time "
+      "step " + std::to_string( t ) + ": " +
+      std::to_string( v_StandingBatteryRho[ t ] ) +
+      ". It must not be greater than 1." ) );
    else if( v_StandingBatteryRho[ t ] < 0. )
-    throw( std::logic_error( "BatteryUnitBlock::check_data_consistency: invalid"
-                             " inefficiency of standing energy for time "
-                             "step " + std::to_string( t ) + ": " +
-                             std::to_string( v_StandingBatteryRho[ t ] ) +
-                             ". It must not be lower than 0." ) );
+    throw( std::logic_error(
+      "BatteryUnitBlock::check_data_consistency: invalid"
+      " inefficiency of standing energy for time "
+      "step " + std::to_string( t ) + ": " +
+      std::to_string( v_StandingBatteryRho[ t ] ) +
+      ". It must not be lower than 0." ) );
  }
 
  // Delta ramp-up
@@ -543,14 +564,14 @@ void BatteryUnitBlock::generate_abstract_variables( Configuration * stvv )
  // efficiencies.
  //
  // The test is the direct comparison storing < extracting rather than the
- // ratio storing / extracting < 1: the two are equivalent (for extracting > 0),
- // but the direct form needs no division and gracefully handles the degenerate
- // extracting == 0. It is also scale-invariant w.r.t. the temporal resolution:
- // when a step aggregates several elementary periods both coefficients carry
- // the same period-duration factor (storing_rho = eta_c * tau, extracting_rho =
- // tau / eta_d), so an individual rho may exceed 1 while the ratio that drives
- // the loss, storing / extracting = eta_c * eta_d, stays independent of tau and
- // the inequality keeps detecting the loss correctly.
+ // ratio storing / extracting < 1: the two are equivalent (for extracting >
+ // 0), but the direct form needs no division and gracefully handles the
+ // degenerate extracting == 0. It is also scale-invariant w.r.t. the temporal
+ // resolution: when a step aggregates several elementary periods both
+ // coefficients carry the same period-duration factor (storing_rho = eta_c *
+ // tau, extracting_rho = tau / eta_d), so an individual rho may exceed 1 while
+ // the ratio that drives the loss, storing / extracting = eta_c * eta_d, stays
+ // independent of tau and the inequality keeps detecting the loss correctly.
 
  bool generate_binary_variables = false;
 
@@ -733,7 +754,8 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
     // battery in discharge
     intake_outtake_bounds_Const[ 1 ][ t ].set_rhs(
      kappa_bound( f_kappa * f_MaxCRateDischarge , v_MaxPower[ t ] ) );
-    intake_outtake_bounds_Const[ 1 ][ t ].set_variable( &v_outtake_level[ t ] );
+    intake_outtake_bounds_Const[ 1 ][ t ].set_variable(
+      &v_outtake_level[ t ] );
     }
    }
   else {
@@ -814,7 +836,19 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
    }
 
   // Active power bounds constraints- - - - - - - - - - - - - - - - - - - - -
+  // a unit whose power has no finite bound at any instant, as a store of
+  // PyPSA, gets no rows: they would bound nothing, and a Solver keeps a free
+  // row with a slack of its own
 
+  bool finite_power = false;
+  for( Index t = 0 ; t < f_time_horizon ; ++t )
+   if( ( ! std::isinf( get_min_power( t ) ) ) ||
+       ( ! std::isinf( get_max_power( t ) ) ) ) {
+    finite_power = true;
+    break;
+    }
+
+  if( finite_power ) {
   active_power_bounds_Const.resize(
    boost::multi_array< FRowConstraint , 2 >::extent_gen()
    [ 2 ][ f_time_horizon ] );  // 2 dims, i.e., the lower and upper bounds
@@ -863,6 +897,7 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
 
   add_static_constraint( active_power_bounds_Const , "ActivePower_Battery" );
   }
+  }
  else {
   // battery design variable- - - - - - - - - - - - - - - - - - - - - - - - -
   //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -879,13 +914,19 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
   // the converter power is multiplied by the converter design, or, with no
   // converter design and no "ConverterMaxPower", by the battery design,
   // each module having a converter of its own [see conv_scale_var()]
+  // the rows (5d) and (1d)-(2d) that those of the converter imply at every
+  // instant are not generated [see get_implied_design_rows()]
   ColVariable * const conv_x = conv_scale_var();
   const Index conv_rows = conv_x ? 2 : 0;
   const double conv_kappa = get_converter_kappa();
+  f_implied_rows = implied_design_rows();
+  const bool row_ch = ! ( f_implied_rows & 1u );
+  const bool row_dis = ! ( f_implied_rows & 2u );
+  const Index r2 = io_design_row( 2 );  // the first row of the converter
 
   intake_outtake_upper_bounds_design_Const.resize(
    boost::multi_array< FRowConstraint , 2 >::extent_gen()
-   [ split ? 3 : ( 2 + conv_rows ) ][ f_time_horizon ] );
+   [ io_design_row( split ? 3 : ( 2 + conv_rows ) ) ][ f_time_horizon ] );
 
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
    // Upper bound of the intake level design constraints:
@@ -899,19 +940,20 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
 
    // set the maximum dispatch of converter not to exceed the C-rate of the
    // battery in charge
-   if( split )
-    vars.push_back( std::make_pair( & v_intake_level[ t ] , 1.0 ) );
-   else
-    vars.push_back( std::make_pair( & v_active_power[ t ] , -1.0 ) );
+   if( row_ch ) {
+    if( split )
+     vars.push_back( std::make_pair( & v_intake_level[ t ] , 1.0 ) );
+    else
+     vars.push_back( std::make_pair( & v_active_power[ t ] , -1.0 ) );
 
-   vars.push_back( std::make_pair( & batt_design ,
-           - kappa_coeff( f_kappa * f_MaxCRateCharge , v_MinPower[ t ] ) ) );
+    vars.push_back( std::make_pair( & batt_design ,
+            - kappa_coeff( f_kappa * f_MaxCRateCharge , v_MinPower[ t ] ) ) );
 
-   intake_outtake_upper_bounds_design_Const[ 0 ][ t ].set_lhs( -Inf< double >() );
-   intake_outtake_upper_bounds_design_Const[ 0 ][ t ].set_rhs(
-                  std::isinf( v_MinPower[ t ] ) ? Inf< double >() : 0.0 );
-   intake_outtake_upper_bounds_design_Const[ 0 ][ t ].set_function(
-                                    new LinearFunction( std::move( vars ) ) );
+    auto & row = intake_outtake_upper_bounds_design_Const[ 0 ][ t ];
+    row.set_lhs( -Inf< double >() );
+    row.set_rhs( std::isinf( v_MinPower[ t ] ) ? Inf< double >() : 0.0 );
+    row.set_function( new LinearFunction( std::move( vars ) ) );
+    }
 
    // Upper bound of the outtake level design constraints:
    //
@@ -924,19 +966,21 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
 
    // set the maximum dispatch of converter not to exceed the C-rate of the
    // battery in discharge
-   if( split )
-    vars.push_back( std::make_pair( & v_outtake_level[ t ] , 1.0 ) );
-   else
-    vars.push_back( std::make_pair( & v_active_power[ t ] , 1.0 ) );
+   if( row_dis ) {
+    if( split )
+     vars.push_back( std::make_pair( & v_outtake_level[ t ] , 1.0 ) );
+    else
+     vars.push_back( std::make_pair( & v_active_power[ t ] , 1.0 ) );
 
-   vars.push_back( std::make_pair( & batt_design ,
-           kappa_coeff( f_kappa * f_MaxCRateDischarge , v_MaxPower[ t ] ) ) );
+    vars.push_back( std::make_pair( & batt_design ,
+            kappa_coeff( f_kappa * f_MaxCRateDischarge , v_MaxPower[ t ] ) ) );
 
-   intake_outtake_upper_bounds_design_Const[ 1 ][ t ].set_lhs( -Inf< double >() );
-   intake_outtake_upper_bounds_design_Const[ 1 ][ t ].set_rhs(
-                  std::isinf( v_MaxPower[ t ] ) ? Inf< double >() : 0.0 );
-   intake_outtake_upper_bounds_design_Const[ 1 ][ t ].set_function(
-                                    new LinearFunction( std::move( vars ) ) );
+    auto & row = intake_outtake_upper_bounds_design_Const[ io_design_row( 1 )
+                                                          ][ t ];
+    row.set_lhs( -Inf< double >() );
+    row.set_rhs( std::isinf( v_MaxPower[ t ] ) ? Inf< double >() : 0.0 );
+    row.set_function( new LinearFunction( std::move( vars ) ) );
+    }
 
    // Upper bound of the intake + outtake level design constraints:
    //
@@ -959,10 +1003,10 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
      vars.push_back( std::make_pair( & v_outtake_level[ t ] , 1 ) );
      vars.push_back( std::make_pair( conv_x , -conv_kappa * conv_power ) );
 
-     intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_lhs(
+     intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_lhs(
                                                            -Inf< double >() );
-     intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_rhs( 0 );
-     intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_function(
+     intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_rhs( 0 );
+     intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_function(
       new LinearFunction( std::move( vars ) ) );
      }
     else
@@ -972,21 +1016,21 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
       vars.push_back( std::make_pair( &v_intake_level[ t ] , 1 ) );
       vars.push_back( std::make_pair( &v_outtake_level[ t ] , 1 ) );
 
-      intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_lhs(
+      intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_lhs(
                                                           -Inf< double >() );
-      intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_rhs(
+      intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_rhs(
                                                  conv_kappa * conv_power );
-      intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_function(
+      intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_function(
                                    new LinearFunction( std::move( vars ) ) );
       }
      else {
       // Case 3: no converter limit -> a free row with no term
       // Avoid generating "il + ol <= 0" which would switch off the battery
-      intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_lhs(
+      intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_lhs(
                                                          -Inf< double >() );
-      intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_rhs(
+      intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_rhs(
                                                           Inf< double >() );
-      intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_function(
+      intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_function(
                                   new LinearFunction( std::move( vars ) ) );
       }
     }
@@ -1002,22 +1046,22 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
      if( binding )
       vars.push_back( std::make_pair( conv_x , -conv_kappa * conv_power ) );
 
-     intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_lhs(
+     intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_lhs(
                                                           -Inf< double >() );
-     intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_rhs(
+     intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_rhs(
                                      binding ? 0. : Inf< double >() );
-     intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_function(
+     intake_outtake_upper_bounds_design_Const[ r2 ][ t ].set_function(
                                    new LinearFunction( std::move( vars ) ) );
 
      vars.push_back( std::make_pair( & v_active_power[ t ] , -1.0 ) );
      if( binding )
       vars.push_back( std::make_pair( conv_x , -conv_kappa * conv_power ) );
 
-     intake_outtake_upper_bounds_design_Const[ 3 ][ t ].set_lhs(
+     intake_outtake_upper_bounds_design_Const[ r2 + 1 ][ t ].set_lhs(
                                                           -Inf< double >() );
-     intake_outtake_upper_bounds_design_Const[ 3 ][ t ].set_rhs(
+     intake_outtake_upper_bounds_design_Const[ r2 + 1 ][ t ].set_rhs(
                                      binding ? 0. : Inf< double >() );
-     intake_outtake_upper_bounds_design_Const[ 3 ][ t ].set_function(
+     intake_outtake_upper_bounds_design_Const[ r2 + 1 ][ t ].set_function(
                                    new LinearFunction( std::move( vars ) ) );
      }
    }
@@ -1059,70 +1103,84 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
 
   // Active power bounds design constraints - - - - - - - - - - - - - - - - -
 
-  active_power_bounds_design_Const.resize(
-   boost::multi_array< FRowConstraint , 2 >::extent_gen()
-   [ 2 ][ f_time_horizon ] );  // 2 dims, i.e., the lower and upper bounds
+  // the lower and the upper bound, those not implied by the rows of the
+  // converter [see get_implied_design_rows()]
+  const bool row_lo = ! ( f_implied_rows & 4u );
+  const bool row_up = ! ( f_implied_rows & 8u );
+  const Index n_power = power_design_row( 2 );
 
-  for( Index t = 0 ; t < f_time_horizon ; ++t ) {
-   // Lower bound of the active power design constraints:
-   //
-   //      v_minimum_power x_b <= v_active_power
-   // => 0 <= v_active_power - v_minimum_power x_b
+  if( n_power > 0 ) {
+   active_power_bounds_design_Const.resize(
+    boost::multi_array< FRowConstraint , 2 >::extent_gen()
+    [ n_power ][ f_time_horizon ] );
 
-   vars.push_back( std::make_pair( &v_active_power[ t ] , 1.0 ) );
+   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+    if( row_lo ) {
+     // Lower bound of the active power design constraints:
+     //
+     //      v_minimum_power x_b <= v_active_power
+     // => 0 <= v_active_power - v_minimum_power x_b
 
-   if( reserve_vars & 1u )  // if UCBlock has primary demand variables
-    if( ! v_MaxPrimaryPower.empty() )
-     // if this unit produces any primary reserve
-      vars.push_back( std::make_pair( &v_primary_spinning_reserve[ t ] ,
-                                      -1.0 ) );
+     vars.push_back( std::make_pair( &v_active_power[ t ] , 1.0 ) );
 
-   if( reserve_vars & 2u )  // if UCBlock has secondary demand variables
-    if( ! v_MaxSecondaryPower.empty() )
-     // if unit produces any secondary reserve
-      vars.push_back( std::make_pair( &v_secondary_spinning_reserve[ t ] ,
-                                      -1.0 ) );
+     if( reserve_vars & 1u )  // if UCBlock has primary demand variables
+      if( ! v_MaxPrimaryPower.empty() )
+       // if this unit produces any primary reserve
+        vars.push_back( std::make_pair( &v_primary_spinning_reserve[ t ] ,
+                                        -1.0 ) );
 
-   vars.push_back( std::make_pair( &batt_design ,
-                                  kappa_coeff( f_kappa , v_MinPower[ t ] ) ) );
+     if( reserve_vars & 2u )  // if UCBlock has secondary demand variables
+      if( ! v_MaxSecondaryPower.empty() )
+       // if unit produces any secondary reserve
+        vars.push_back( std::make_pair( &v_secondary_spinning_reserve[ t ] ,
+                                        -1.0 ) );
 
-   active_power_bounds_design_Const[ 0 ][ t ].set_lhs(
-                 std::isinf( v_MinPower[ t ] ) ? -Inf< double >() : 0.0 );
-   active_power_bounds_design_Const[ 0 ][ t ].set_rhs( Inf< double >() );
-   active_power_bounds_design_Const[ 0 ][ t ].set_function(
-    new LinearFunction( std::move( vars ) ) );
+     vars.push_back( std::make_pair( &batt_design ,
+                                     kappa_coeff( f_kappa ,
+                                                  v_MinPower[ t ] ) ) );
 
-   // Upper bound of the active power design constraints:
-   //
-   //      v_active_power <= v_maximum_power x_b
-   // => v_active_power - v_maximum_power x_b <= 0
+     active_power_bounds_design_Const[ 0 ][ t ].set_lhs(
+                   std::isinf( v_MinPower[ t ] ) ? -Inf< double >() : 0.0 );
+     active_power_bounds_design_Const[ 0 ][ t ].set_rhs( Inf< double >() );
+     active_power_bounds_design_Const[ 0 ][ t ].set_function(
+      new LinearFunction( std::move( vars ) ) );
+     }
 
-   vars.push_back( std::make_pair( & v_active_power[ t ] , 1.0 ) );
+    if( row_up ) {
+     // Upper bound of the active power design constraints:
+     //
+     //      v_active_power <= v_maximum_power x_b
+     // => v_active_power - v_maximum_power x_b <= 0
 
-   if( reserve_vars & 1u )  // if UCBlock has primary demand variables
-    if( ! v_MaxPrimaryPower.empty() )
-     // if this unit produces any primary reserve
-      vars.push_back( std::make_pair( & v_primary_spinning_reserve[ t ] ,
-                                      1.0 ) );
+     vars.push_back( std::make_pair( & v_active_power[ t ] , 1.0 ) );
 
-   if( reserve_vars & 2u )  // if UCBlock has secondary demand variable
-    if( ! v_MaxSecondaryPower.empty() )
-     // if this unit produces any secondary reserve
-      vars.push_back( std::make_pair( & v_secondary_spinning_reserve[ t ] ,
-                                      1.0 ) );
+     if( reserve_vars & 1u )  // if UCBlock has primary demand variables
+      if( ! v_MaxPrimaryPower.empty() )
+       // if this unit produces any primary reserve
+        vars.push_back( std::make_pair( & v_primary_spinning_reserve[ t ] ,
+                                        1.0 ) );
 
-   vars.push_back( std::make_pair( &batt_design ,
-                                  kappa_coeff( f_kappa , v_MaxPower[ t ] ) ) );
+     if( reserve_vars & 2u )  // if UCBlock has secondary demand variable
+      if( ! v_MaxSecondaryPower.empty() )
+       // if this unit produces any secondary reserve
+        vars.push_back( std::make_pair( & v_secondary_spinning_reserve[ t ] ,
+                                        1.0 ) );
 
-   active_power_bounds_design_Const[ 1 ][ t ].set_lhs( -Inf< double >() );
-   active_power_bounds_design_Const[ 1 ][ t ].set_rhs(
-                  std::isinf( v_MaxPower[ t ] ) ? Inf< double >() : 0.0 );
-   active_power_bounds_design_Const[ 1 ][ t ].set_function(
-                                 new LinearFunction( std::move( vars ) ) );
-   }
+     vars.push_back( std::make_pair( &batt_design ,
+                                     kappa_coeff( f_kappa ,
+                                                  v_MaxPower[ t ] ) ) );
 
-  add_static_constraint( active_power_bounds_design_Const ,
-                         "ActivePower_Design_Battery" );
+     auto & row =
+      active_power_bounds_design_Const[ power_design_row( 1 ) ][ t ];
+     row.set_lhs( -Inf< double >() );
+     row.set_rhs( std::isinf( v_MaxPower[ t ] ) ? Inf< double >() : 0.0 );
+     row.set_function( new LinearFunction( std::move( vars ) ) );
+     }
+    }
+
+   add_static_constraint( active_power_bounds_design_Const ,
+                          "ActivePower_Design_Battery" );
+  }
 
   // Battery design bounds. f_BattMaxCapacityDesign < 0 selects integer
   // design with bound |f_BattMaxCapacityDesign|; >= 0 selects continuous
@@ -1293,7 +1351,8 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
   standing_coeff = 1.0;
   if( ! v_StandingBatteryRho.empty() )
     standing_coeff = v_StandingBatteryRho[ t ];
-  vars.push_back( std::make_pair( &v_storage_level[ t - 1 ] , -standing_coeff ) );
+  vars.push_back( std::make_pair( &v_storage_level[ t - 1 ] ,
+				  -standing_coeff ) );
 
   intake_coeff = -1.0;
   if( ! v_StoringBatteryRho.empty() )
@@ -1457,7 +1516,8 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
      vars.push_back( std::make_pair( & v_primary_spinning_reserve[ t ] ,
 				     1.0 ) );
      vars.push_back( std::make_pair( & batt_design ,
-			    kappa_coeff( f_kappa , v_MaxPrimaryPower[ t ] ) ) );
+			    kappa_coeff( f_kappa ,
+					 v_MaxPrimaryPower[ t ] ) ) );
      primary_upper_bound_design_Const[ t ].set_lhs( -Inf< double >() );
      primary_upper_bound_design_Const[ t ].set_rhs(
       std::isinf( v_MaxPrimaryPower[ t ] ) ? Inf< double >() : 0.0 );
@@ -1496,7 +1556,8 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
      vars.push_back( std::make_pair( & v_secondary_spinning_reserve[ t ] ,
 				     1.0 ) );
      vars.push_back( std::make_pair( & batt_design ,
-			  kappa_coeff( f_kappa , v_MaxSecondaryPower[ t ] ) ) );
+			  kappa_coeff( f_kappa ,
+				       v_MaxSecondaryPower[ t ] ) ) );
      secondary_upper_bound_design_Const[ t ].set_lhs( -Inf< double >() );
      secondary_upper_bound_design_Const[ t ].set_rhs(
       std::isinf( v_MaxSecondaryPower[ t ] ) ? Inf< double >() : 0.0 );
@@ -1541,7 +1602,8 @@ void BatteryUnitBlock::generate_abstract_constraints( Configuration * stcc )
    lfunc_2->add_variable( & v_active_power[ t ], -1.0 );
    lfunc_2->add_variable( & v_abs_ref_schedule[ t ], -1.0 );
    Reference_Schedule_Const[ f_time_horizon + t ].set_lhs( -Inf< double >() );
-   Reference_Schedule_Const[ f_time_horizon + t ].set_rhs( -v_RefSchedule[ t ] );
+   Reference_Schedule_Const[ f_time_horizon +
+			     t ].set_rhs( -v_RefSchedule[ t ] );
    Reference_Schedule_Const[ f_time_horizon + t ].set_function( lfunc_2 );
    }
 
@@ -1658,7 +1720,8 @@ bool BatteryUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
    tol = tc->f_value;
    return( true );
   }
-  if( auto tc = dynamic_cast< SimpleConfiguration< std::pair< double , int > > * >( c ) ) {
+  if( auto tc = dynamic_cast<
+		 SimpleConfiguration< std::pair< double , int > > * >( c ) ) {
    tol = tc->f_value.first;
    rel_viol = tc->f_value.second;
    return( true );
@@ -1686,10 +1749,13 @@ bool BatteryUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
   && RowConstraint::is_feasible( batt_design_bound_Const , tol , rel_viol )
   && RowConstraint::is_feasible( conv_design_bound_Const , tol , rel_viol )
   && RowConstraint::is_feasible( active_power_bounds_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( intake_outtake_upper_bounds_design_Const , tol , rel_viol )
+  && RowConstraint::is_feasible( intake_outtake_upper_bounds_design_Const ,
+				 tol , rel_viol )
   && RowConstraint::is_feasible( converter_bounds_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( active_power_bounds_design_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( storage_level_bounds_design_Const , tol , rel_viol )
+  && RowConstraint::is_feasible( active_power_bounds_design_Const , tol ,
+				 rel_viol )
+  && RowConstraint::is_feasible( storage_level_bounds_design_Const , tol ,
+				 rel_viol )
   && RowConstraint::is_feasible( intake_outtake_binary_Const , tol , rel_viol )
   && RowConstraint::is_feasible( power_intake_outtake_Const , tol , rel_viol )
   && RowConstraint::is_feasible( ramp_up_Const , tol , rel_viol )
@@ -1704,7 +1770,8 @@ bool BatteryUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
   && RowConstraint::is_feasible( secondary_upper_bound_design_Const , tol ,
 				 rel_viol )
   && RowConstraint::is_feasible( Reference_Schedule_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( ReactivePower_Bound_Const , tol , rel_viol ) );
+  && RowConstraint::is_feasible( ReactivePower_Bound_Const , tol ,
+				 rel_viol ) );
 
 } // end( BatteryUnitBlock::is_feasible )
 
@@ -1719,7 +1786,8 @@ void BatteryUnitBlock::serialize( netCDF::NcGroup & group ) const {
  // Serialize scalar variables
 
  ::serialize( group , "InitialPower" , netCDF::NcDouble() , f_InitialPower );
- ::serialize( group , "InitialStorage" , netCDF::NcDouble() , f_InitialStorage );
+ ::serialize( group , "InitialStorage" , netCDF::NcDouble() ,
+	      f_InitialStorage );
  ::serialize( group , "Kappa" , netCDF::NcDouble() , f_kappa );
  if( ! converter_follows_kappa() )
   ::serialize( group , "ConverterKappa" , netCDF::NcDouble() ,
@@ -1937,7 +2005,8 @@ void BatteryUnitBlock::set_initial_storage( MF_dbl_sp values ,
                                             c_ModParam issuePMod ,
                                             c_ModParam issueAMod )
 {
- rng.second = std::min( rng.second , static_cast< decltype( rng.second ) >( 1 ) );
+ rng.second = std::min( rng.second ,
+			static_cast< decltype( rng.second ) >( 1 ) );
  if( ! ( ( rng.first <= 0 ) && ( 0 < rng.second ) ) )
   return;  // 0 does not belong to the range; return
 
@@ -2033,7 +2102,8 @@ void BatteryUnitBlock::set_initial_power( MF_dbl_sp values ,
                                           c_ModParam issuePMod ,
                                           c_ModParam issueAMod )
 {
- rng.second = std::min( rng.second , static_cast< decltype( rng.second ) >( 1 ) );
+ rng.second = std::min( rng.second ,
+			static_cast< decltype( rng.second ) >( 1 ) );
  if( ! ( ( rng.first <= 0 ) && ( 0 < rng.second ) ) )
   return;  // 0 does not belong to the range; return
 
@@ -2235,37 +2305,26 @@ void BatteryUnitBlock::update_kappa_in_cnstrs( ModParam issueAMod )
    // else the bound is the converter fence [see update_conv_kappa_rows()]
   }
 
+ // the rows (5d) that are generated [see get_implied_design_rows()]
+ auto design_coeff = [ & ]( FRowConstraint & row , double coeff ) {
+  auto f = static_cast< LinearFunction * >( row.get_function() );
+  const auto idx = f->is_active( &batt_design );
+  if( idx == Inf< Index >() )
+   throw( std::logic_error( "BatteryUnitBlock::update_kappa_in_cnstrs: "
+                            "expected Variable not found in the rows of "
+                            "the battery design" ) );
+  f->modify_coefficient( idx , coeff , nAM );
+  };
+
  if( ! intake_outtake_upper_bounds_design_Const.empty() )
-
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
-
-   auto f0 = static_cast< LinearFunction * >(
-    intake_outtake_upper_bounds_design_Const[ 0 ][ t ].get_function() );
-
-   const auto batt_design_idx0 = f0->is_active( &batt_design );
-
-   if( batt_design_idx0 == Inf< Index >() )
-    throw( std::logic_error( "BatteryUnitBlock::update_kappa_in_cnstrs: "
-                             "expected Variable not found in "
-                             "intake_outtake_upper_bounds_design_Const." ) );
-
-   f0->modify_coefficient( batt_design_idx0 ,
-             - kappa_coeff( f_kappa * f_MaxCRateCharge , v_MinPower[ t ] ) ,
-                           nAM );
-
-   auto f1 = static_cast< LinearFunction * >(
-    intake_outtake_upper_bounds_design_Const[ 1 ][ t ].get_function() );
-
-   const auto batt_design_idx1 = f1->is_active( &batt_design );
-
-   if( batt_design_idx1 == Inf< Index >() )
-    throw( std::logic_error( "BatteryUnitBlock::update_kappa_in_cnstrs: "
-                             "expected Variable not found in "
-                             "intake_outtake_upper_bounds_design_Const." ) );
-
-   f1->modify_coefficient( batt_design_idx1 ,
-             kappa_coeff( f_kappa * f_MaxCRateDischarge , v_MaxPower[ t ] ) ,
-                           nAM );
+   if( ! ( f_implied_rows & 1u ) )
+    design_coeff( intake_outtake_upper_bounds_design_Const[ 0 ][ t ] ,
+           - kappa_coeff( f_kappa * f_MaxCRateCharge , v_MinPower[ t ] ) );
+   if( ! ( f_implied_rows & 2u ) )
+    design_coeff( intake_outtake_upper_bounds_design_Const[
+                                                    io_design_row( 1 ) ][ t ] ,
+           kappa_coeff( f_kappa * f_MaxCRateDischarge , v_MaxPower[ t ] ) );
    }
 
  // the converter follows kappa unless it has a kappa of its own
@@ -2282,36 +2341,15 @@ void BatteryUnitBlock::update_kappa_in_cnstrs( ModParam issueAMod )
   }
 
  else if( ! active_power_bounds_design_Const.empty() )
-
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
-   auto f0 = static_cast< LinearFunction * >(
-    active_power_bounds_design_Const[ 0 ][ t ].get_function() );
-
-   const auto batt_design_idx0 = f0->is_active( &batt_design );
-
-   if( batt_design_idx0 == Inf< Index >() )
-    throw( std::logic_error( "BatteryUnitBlock::update_kappa_in_cnstrs: "
-                             "expected Variable not found in "
-                             "active_power_bounds_design_Const." ) );
-
-   f0->modify_coefficient( batt_design_idx0 ,
-                           kappa_coeff( f_kappa , v_MinPower[ t ] ) ,
-                           nAM );
-
-   auto f1 = static_cast< LinearFunction * >(
-    active_power_bounds_design_Const[ 1 ][ t ].get_function() );
-
-   const auto batt_design_idx1 = f1->is_active( &batt_design );
-
-   if( batt_design_idx1 == Inf< Index >() )
-    throw( std::logic_error( "BatteryUnitBlock::update_kappa_in_cnstrs: "
-                             "expected Variable not found in "
-                             "active_power_bounds_design_Const." ) );
-
-   f1->modify_coefficient( batt_design_idx1 ,
-                           kappa_coeff( f_kappa , v_MaxPower[ t ] ) ,
-                           nAM );
-  }
+   if( ! ( f_implied_rows & 4u ) )
+    design_coeff( active_power_bounds_design_Const[ 0 ][ t ] ,
+                  kappa_coeff( f_kappa , v_MinPower[ t ] ) );
+   if( ! ( f_implied_rows & 8u ) )
+    design_coeff( active_power_bounds_design_Const[ power_design_row( 1 ) ]
+                                                  [ t ] ,
+                  kappa_coeff( f_kappa , v_MaxPower[ t ] ) );
+   }
 
  if( ! storage_level_bounds_Const.empty() )
 
@@ -2432,6 +2470,47 @@ void BatteryUnitBlock::update_kappa_in_cnstrs( ModParam issueAMod )
 
 /*--------------------------------------------------------------------------*/
 
+unsigned char BatteryUnitBlock::implied_design_rows( void ) const
+{
+ // the rows of the converter are k P^cv_t x_b, with the battery design and
+ // the kappa of the battery, only with no converter design and no
+ // "ConverterMaxPower" and a converter that follows kappa
+ if( ( f_BattInvestmentCost == 0 ) || ( f_ConvInvestmentCost != 0 ) ||
+     f_conv_max_power_given || ( ! converter_follows_kappa() ) )
+  return( 0 );
+
+ const bool reserve = ( ( reserve_vars & 1u ) &&
+                        ( ! v_MaxPrimaryPower.empty() ) ) ||
+                      ( ( reserve_vars & 2u ) &&
+                        ( ! v_MaxSecondaryPower.empty() ) );
+
+ // a row is implied at t if its bound is infinite, or if the converter
+ // binds at t with a coefficient of x_b not larger than that of the row
+ auto implied = [ this ]( Index t , double bound ) {
+  return( std::isinf( bound ) ||
+          ( converter_binds( t ) && ( v_ConvMaxPower[ t ] <= bound ) ) );
+  };
+
+ unsigned char rows = reserve ? 3 : 15;
+ for( Index t = 0 ; ( t < f_time_horizon ) && rows ; ++t ) {
+  const double mn = - v_MinPower[ t ];
+  const double mx = v_MaxPower[ t ];
+  if( ! implied( t , f_MaxCRateCharge * mn ) )
+   rows &= ~1u;
+  if( ! implied( t , f_MaxCRateDischarge * mx ) )
+   rows &= ~2u;
+  if( ! implied( t , mn ) )
+   rows &= ~4u;
+  if( ! implied( t , mx ) )
+   rows &= ~8u;
+  }
+
+ return( rows );
+
+ }  // end( BatteryUnitBlock::implied_design_rows )
+
+/*--------------------------------------------------------------------------*/
+
 void BatteryUnitBlock::update_conv_kappa_rows( ModParam nAM )
 {
  const double conv_kappa = get_converter_kappa();
@@ -2461,7 +2540,8 @@ void BatteryUnitBlock::update_conv_kappa_rows( ModParam nAM )
     // of the battery if the converter has none [see conv_scale_var()])
     const Index rows = split ? 1 : 2;
 
-    for( Index row = 2 ; row < 2 + rows ; ++row ) {
+    for( Index row = io_design_row( 2 ) ; row < io_design_row( 2 ) + rows ;
+         ++row ) {
      auto f2 = static_cast< LinearFunction * >(
       intake_outtake_upper_bounds_design_Const[ row ][ t ].get_function() );
 
@@ -2478,8 +2558,8 @@ void BatteryUnitBlock::update_conv_kappa_rows( ModParam nAM )
     }
    else
     if( split )
-     intake_outtake_upper_bounds_design_Const[ 2 ][ t ].set_rhs(
-      conv_kappa * v_ConvMaxPower[ t ] , nAM );
+     intake_outtake_upper_bounds_design_Const[ io_design_row( 2 ) ][ t ]
+      .set_rhs( conv_kappa * v_ConvMaxPower[ t ] , nAM );
    }
 
  // the converter fence of a battery with no design Variable: the converter
@@ -2610,6 +2690,13 @@ void BatteryUnitBlock::set_converter_kappa( MF_dbl_sp values ,
   throw( std::logic_error( "BatteryUnitBlock::set_converter_kappa: the "
    "battery has no converter rows, which exist only if \"ConverterMaxPower\" "
    "or \"ConverterKappa\" is in the data, or a design variable exists" ) );
+
+ // the rows of the design that the converter implies are not there, and a
+ // kappa of its own may no longer imply them [see get_implied_design_rows()]
+ if( constraints_generated() && f_implied_rows )
+  throw( std::logic_error( "BatteryUnitBlock::set_converter_kappa: the rows "
+   "of the battery design implied by those of the converter have not been "
+   "generated, and a kappa of the converter of its own may not imply them" ) );
 
  if( not_dry_run( issuePMod ) ) {
   f_conv_kappa = value;  // from now on the converter has a kappa of its own
@@ -2856,8 +2943,14 @@ double BatteryUnitBlock::get_kappa_linearization( void ) const {
    * side its sign points at. Elsewhere the terms are summed: with a reserve
    * the rows fence p - r and p + r, which can hold together. */
 
-  const auto lambda_min = std::abs( min_power_constraints[ t ].get_dual() );
-  const auto lambda_max = std::abs( max_power_constraints[ t ].get_dual() );
+  // no rows where the power has no finite bound [see
+  // generate_abstract_constraints()]: no multiplier, hence no term
+  const auto lambda_min = min_power_constraints
+			    ? std::abs( min_power_constraints[ t ].get_dual() )
+			    : 0.0;
+  const auto lambda_max = max_power_constraints
+			    ? std::abs( max_power_constraints[ t ].get_dual() )
+			    : 0.0;
 
   linearization += ( f_kappa == 0 )
    ? safe( term( lambda_min , min_power ) , term( - lambda_max , max_power ) )

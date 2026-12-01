@@ -4,6 +4,10 @@
 /** @file
  * Implementation of the UCBlock class.
  *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -12,7 +16,7 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Rafael Durbano Lobato \n
+ * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
@@ -20,13 +24,9 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Donato Meoli \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu,
- *                      Rafael Durbano Lobato, Kostas Tavlaridis-Gyparakis,
- *                      Donato Meoli
+ * \copyright &copy; by Rafael Durbano Lobato, Antonio Frangioni,
+ *                      Ali Ghezelsoflu, Donato Meoli,
+ *                      Kostas Tavlaridis-Gyparakis
  */
 /*--------------------------------------------------------------------------*/
 /*---------------------------- IMPLEMENTATION ------------------------------*/
@@ -51,6 +51,7 @@
 #include <map>
 #include <memory>
 #include <numeric>
+#include <typeinfo>
 
 #include "UCBlock.h"
 
@@ -115,6 +116,25 @@ static inline NetworkBlock * NB( Block * b ) {
 
 static inline LinearFunction * LF( Function * f ) {
  return( static_cast< LinearFunction * >( f ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The name of a carrier as written in the file: the names of the constants
+ * of UnitBlock ("kElectricity", "kHeat", "kGas", "kHydrogen") stand for
+ * their values, any other name is taken as it is. */
+
+static std::string carrier_name( const std::string & name )
+{
+ static const std::array< std::pair< const char * , const char * > , 4 >
+  standard = { { { "kElectricity" , UnitBlock::kElectricity } ,
+		 { "kHeat" , UnitBlock::kHeat } ,
+		 { "kGas" , UnitBlock::kGas } ,
+		 { "kHydrogen" , UnitBlock::kHydrogen } } };
+
+ for( const auto & [ constant , value ] : standard )
+  if( name == constant )
+   return( value );
+ return( name );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -197,7 +217,7 @@ static bool weighted_feasible( const UCBlock & ucb , FRowConstraint & row ,
 {
  if( row.is_relaxed() )
   return( true );
- const auto lf = dynamic_cast< const LinearFunction * >( row.get_function() );
+ const auto lf = memo_cast< const LinearFunction * >( row.get_function() );
  if( ! lf )
   return( RowConstraint::is_feasible( row , tol , rel ) );
 
@@ -847,10 +867,43 @@ void UCBlock::deserialize_carriers( const netCDF::NcGroup & group )
   throw( std::invalid_argument( "UCBlock::deserialize: NumberCarriers is 0"
 				) );
 
- if( ( ! ::deserialize( group , "CarrierName" , nc , v_carrier_name ) ) &&
-     ( nc > 1 ) )
-  throw( std::invalid_argument( "UCBlock::deserialize: CarrierName "
-				"mandatory if NumberCarriers > 1" ) );
+ const bool has_names = ::deserialize( group , "CarrierName" , nc ,
+					 v_carrier_name );
+ for( auto & name : v_carrier_name )
+  name = carrier_name( name );
+
+ // the sub-groups are listed once: NcGroup::getGroup() lists them all at
+ // each call
+ const auto sub_groups = nc > 1 ? group.getGroups()
+                                : std::multimap< std::string ,
+                                                 netCDF::NcGroup >();
+
+ // the type of carrier c > 0 is "CarrierType" in its group, which must
+ // agree with CarrierName[ c ] if both are there; without CarrierName, the
+ // carrier 0 is UnitBlock::kElectricity
+ if( ( nc > 1 ) && ( ! has_names ) )
+  v_carrier_name.assign( nc , std::string() );
+ for( Index c = 1 ; c < nc ; ++c ) {
+  std::string type;
+  auto it = sub_groups.find( "Carrier_" + std::to_string( c ) );
+  if( ( it != sub_groups.end() ) &&
+      ::deserialize( it->second , type , "CarrierType" ) ) {
+   type = carrier_name( type );
+   if( has_names && ( type != v_carrier_name[ c ] ) )
+    throw( std::invalid_argument( "UCBlock::deserialize: CarrierType " +
+				  type + " of Carrier_" + std::to_string( c )
+				  + " differs from CarrierName " +
+				  v_carrier_name[ c ] ) );
+   v_carrier_name[ c ] = type;
+   }
+  else
+   if( ! has_names )
+    throw( std::invalid_argument( "UCBlock::deserialize: CarrierType of "
+				  "Carrier_" + std::to_string( c ) +
+				  " mandatory without CarrierName" ) );
+  }
+ if( ( nc > 1 ) && ( ! has_names ) )
+  v_carrier_name[ 0 ] = UnitBlock::kElectricity;
 
  // the names are distinct, and the electricity can only be the carrier 0
  for( Index c = 0 ; c < v_carrier_name.size() ; ++c ) {
@@ -869,9 +922,6 @@ void UCBlock::deserialize_carriers( const netCDF::NcGroup & group )
 
  v_carrier.resize( nc );
 
- // the sub-groups are listed once: NcGroup::getGroup() lists them all at
- // each call
- const auto sub_groups = group.getGroups();
  for( Index c = 1 ; c < nc ; ++c ) {
   auto & cd = v_carrier[ c ];
   cd.network_block_classname = "DCNetworkBlock";
@@ -1002,7 +1052,8 @@ void UCBlock::build_carrier_networks( void )
     if( ! nb )
      throw( std::invalid_argument( "UCBlock::deserialize: " +
 				   cd.network_block_classname + " of Carrier_"
-				   + std::to_string( c ) + " not a NetworkBlock"
+				   + std::to_string( c ) +
+				   " not a NetworkBlock"
 				   ) );
     cd.v_network_blocks[ n ] = nb;
     nb->set_NetworkData( cd.f_NetworkData );
@@ -1343,9 +1394,21 @@ void UCBlock::balance_terms( Index c , Index t , Index node , bool reactive ,
    i = ii;
    }
 
-  auto injection = reactive ? nbi->get_reactive_node_injection( i )
-                            : nbi->get_node_injection( i );
-  terms.push_back( { &injection[ node ] , -1 , 0 , Inf< Index >() } );
+  // with the balance rows in UCBlock, what the node injection stands for
+  // in the network [see generate_abstract_variables()]
+  std::vector< NetworkBlock::InjectionTerm > net;
+  double h;
+  if( nbi->get_balance_constraint_coefficients( i , node , reactive , net ,
+						h ) ) {
+   for( const auto & [ var , g ] : net )
+    terms.push_back( { var , -g , 0 , Inf< Index >() } );
+   rhs += h;
+   }
+  else {
+   auto injection = reactive ? nbi->get_reactive_node_injection( i )
+                             : nbi->get_node_injection( i );
+   terms.push_back( { &injection[ node ] , -1 , 0 , Inf< Index >() } );
+   }
   }
  else  // one node: the demand is the right-hand side
   if( c == 0 )
@@ -1461,6 +1524,55 @@ std::vector< std::string > UCBlock::expected_vars( void ) const {
 
  return( ret );
  }
+
+/*--------------------------------------------------------------------------*/
+
+void UCBlock::generate_abstract_variables( Configuration * stvv )
+{
+ if( ( ! stvv ) && f_BlockConfig )
+  stvv = f_BlockConfig->f_static_variables_Configuration;
+
+ // the balance rows of the networks in UCBlock, if asked: each NetworkBlock
+ // calls back when the constant of one of its node injections changes
+ if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) )
+  if( sci->f_value & 1 )
+   for( Index c = 0 ; c < get_number_carriers() ; ++c ) {
+    const auto & networks = c ? v_carrier[ c ].v_network_blocks
+                              : v_network_blocks;
+    for( Index n = 0 ; n < networks.size() ; ++n )
+     networks[ n ]->set_balance_in_father(
+      [ this , c , n ]( Index i , Index node , bool reactive ) {
+       update_balance_row( c , n , i , node , reactive );
+       } );
+    }
+
+ Block::generate_abstract_variables( stvv );
+
+ }  // end( UCBlock::generate_abstract_variables )
+
+/*--------------------------------------------------------------------------*/
+
+void UCBlock::update_balance_row( Index c , Index n , Index i , Index node ,
+				  bool reactive )
+{
+ if( ! constraints_generated() )
+  return;  // the rows will be written with the new constant
+
+ const auto & of_instant = c ? v_carrier[ c ].v_network_of_instant
+                             : v_network_of_instant;
+ auto & rows = c ? v_carrier_balance_Const[ c ]
+                 : ( reactive ? v_reactive_node_injection_Const
+                              : v_node_injection_Const );
+
+ std::vector< BalanceTerm > terms;
+ double rhs;
+ for( Index t = 0 ; t < of_instant.size() ; ++t )
+  if( ( of_instant[ t ].first == n ) && ( of_instant[ t ].second == i ) ) {
+   balance_terms( c , t , node , reactive , terms , rhs );
+   rows[ t ][ node ].set_both( rhs , eNoBlck );
+   }
+
+ }  // end( UCBlock::update_balance_row )
 
 /*--------------------------------------------------------------------------*/
 
@@ -1898,6 +2010,40 @@ bool UCBlock::is_feasible( bool useabstract , Configuration * fsbc )
 }  // end( UClUnitBlock::is_feasible )
 
 /*--------------------------------------------------------------------------*/
+/*------------------------- METHODS FOR R3 BLOCKS --------------------------*/
+/*--------------------------------------------------------------------------*/
+
+Block * UCBlock::get_R3_Block( Configuration * r3bc , Block * base ,
+                               Block * father )
+{
+ if( r3bc )
+  return( Block::get_R3_Block( r3bc , base , father ) );
+ return( UnitBlock::copy_R3_Block( this , base , father ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UCBlock::map_back_solution( Block * R3B , Configuration * r3bc ,
+                                 Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  UnitBlock::copy_R3_solution( R3B , this , solc );
+ else
+  Block::map_back_solution( R3B , r3bc , solc );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UCBlock::map_forward_solution( Block * R3B , Configuration * r3bc ,
+                                    Configuration * solc )
+{
+ if( ( ! r3bc ) && R3B && ( typeid( * R3B ) == typeid( * this ) ) )
+  UnitBlock::copy_R3_solution( this , R3B , solc );
+ else
+  Block::map_forward_solution( R3B , r3bc , solc );
+ }
+
+/*--------------------------------------------------------------------------*/
 /*----------------------- Methods for handling Solution --------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -1955,7 +2101,7 @@ Solution * UCBlock::get_Solution( Configuration *solc , bool emptys )
    sol->v_carrier_duals.resize( get_number_carriers() );
    for( Index c = 1 ; c < get_number_carriers() ; ++c )
     sol->v_carrier_duals[ c ].resize(
-		mad2::extent_gen()[ get_time_horizon() ][ get_number_nodes( c ) ] );
+	   mad2::extent_gen()[ get_time_horizon() ][ get_number_nodes( c ) ] );
    }
   }
 
@@ -2004,7 +2150,10 @@ void UCBlock::serialize( netCDF::NcGroup & group ) const
  if( ! v_carrier_name.empty() ) {
   auto NumberCarriers = group.addDim( "NumberCarriers" ,
 				      get_number_carriers() );
-  ::serialize( group , "CarrierName" , NumberCarriers , v_carrier_name );
+  // the type of each carrier c > 0 is the "CarrierType" of its group, and
+  // CarrierName is only needed for another name of the carrier 0
+  if( v_carrier_name[ 0 ] != UnitBlock::kElectricity )
+   ::serialize( group , "CarrierName" , NumberCarriers , v_carrier_name );
   }
 
  ::serialize( group , "ActivePowerDemand" , netCDF::NcDouble() ,
@@ -2123,6 +2272,8 @@ void UCBlock::serialize( netCDF::NcGroup & group ) const
   const auto & cd = v_carrier[ c ];
   auto cg = group.addGroup( "Carrier_" + std::to_string( c ) );
 
+  ::serialize( cg , "CarrierType" , netCDF::NcString() , v_carrier_name[ c ] );
+
   netCDF::NcDim CNumberNodes;
   if( cd.f_NetworkData ) {
    cd.f_NetworkData->serialize( cg );
@@ -2143,7 +2294,7 @@ void UCBlock::serialize( netCDF::NcGroup & group ) const
   const auto nn = get_number_nodes( c );
   if( ! cd.v_network_blocks.empty() ) {
    boost::multi_array< double , 2 > demand( boost::extents[ nn ]
-					                    [ f_time_horizon ] );
+							  [ f_time_horizon ] );
    for( Index t = 0 ; t < f_time_horizon ; ++t ) {
     const auto [ nw , i ] = cd.v_network_of_instant[ t ];
     const auto d = cd.v_network_blocks[ nw ]->get_active_demand( i );
@@ -2203,20 +2354,20 @@ void UCBlock::add_Modification( sp_Mod mod , ChnlName chnl )
 
  std::function< void( const Modification * ) > collect =
   [ & ]( const Modification * m ) {
-   if( const auto grp = dynamic_cast< const GroupModification * >( m ) ) {
+   if( const auto grp = memo_cast< const GroupModification * >( m ) ) {
     for( const auto & submod : grp->sub_Modifications() )
      collect( submod.get() );
     return;
     }
 
-   if( const auto tmod = dynamic_cast< const UnitBlockMod * >( m ) ) {
+   if( const auto tmod = memo_cast< const UnitBlockMod * >( m ) ) {
     /* A change of the inertia power of a HydroUnitBlock changes the
      * coefficients of its active power in the inertia rows; the
      * HydroUnitBlock may be a unit of this UCBlock or one of the
      * HydroUnitBlock of a HydroSystemUnitBlock unit. */
     const bool inertia =
      ( tmod->type() == HydroUnitBlockMod::eSetInerP ) &&
-     dynamic_cast< const HydroUnitBlockMod * >( m );
+     memo_cast< const HydroUnitBlockMod * >( m );
     // the bounds of the node injections depend on the power range of the
     // units, whatever their class [see UnitBlockMod::changes_power_range()]
     if( tmod->changes_power_range() )
@@ -2720,7 +2871,7 @@ bool UCBlock::has_design( void ) const
 static const Block * solved_root( const Block * b )
 {
  for( auto f = b->get_f_Block() ;
-      f && ( ! dynamic_cast< const Function * >( f ) ) ;
+      f && ( ! memo_cast< const Function * >( f ) ) ;
       f = f->get_f_Block() )
   b = f;
  return( b );
@@ -2756,7 +2907,7 @@ double UCBlock::get_replicate_linearization( Index unit ) const
   * [see solved_root()]. */
 
  const auto objective =
-  dynamic_cast< FRealObjective * >( block->get_objective() );
+  memo_cast< FRealObjective * >( block->get_objective() );
  if( ! objective )
   throw( std::logic_error( "UCBlock::get_replicate_linearization: unit " +
                            std::to_string( unit ) + " has no FRealObjective, "
@@ -2960,7 +3111,8 @@ void UCBlock::set_network_active_demand( MF_dbl_sp values ,
  // the NetworkBlock covering each instant, and the interval of the instant
  // in it (f_number_networks if none does)
  std::vector< std::pair< Index , Index > > where(
-				    f_time_horizon , { f_number_networks , 0 } );
+				    f_time_horizon ,
+				    { f_number_networks , 0 } );
  for( Index n = 0 , t = 0 ; n < f_number_networks ; ++n ) {
   auto nb = v_network_blocks[ n ];
   if( ! nb )
@@ -3730,9 +3882,10 @@ static NetworkBlockSolution * network_solution( const netCDF::NcGroup & g ,
 // read in sols the NetworkBlockSolution in the group "NetworkBlock" of a
 // group, stacked or compressed, where says where it is in the exceptions
 
-static void deserialize_networks( const netCDF::NcGroup & nb ,
-				  std::vector< NetworkBlockSolution * > & sols ,
-				  const std::string & where )
+static void deserialize_networks(
+		   const netCDF::NcGroup & nb ,
+		   std::vector< NetworkBlockSolution * > & sols ,
+		   const std::string & where )
 {
  if( ! stacked_size( nb ) ) {  // compressed format
   NetworkBlockSolution::deserialize( nb , sols );

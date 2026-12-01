@@ -7,9 +7,6 @@
  * defines the standard SOCP relaxation corresponding to the "AC model"
  * of the transmission network in the Unit Commitment problem.
  *
- * \author Quentin Jacquet \n
- *         EDF R&D OSIRIS \n
- *
  * \author Wim van Ackooij \n
  *         EDF R&D OSIRIS \n
  *
@@ -17,11 +14,14 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
+ * \author Quentin Jacquet \n
+ *         EDF R&D OSIRIS \n
+ *
  * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \copyright &copy; by Antonio Frangioni, Quentin Jacquet, Wim van Ackooij,
+ * \copyright &copy; by Wim van Ackooij, Antonio Frangioni, Quentin Jacquet,
  *            Donato Meoli
  */
 /*--------------------------------------------------------------------------*/
@@ -37,6 +37,8 @@
 /*--------------------------------------------------------------------------*/
 
 #include "DCNetworkBlock.h"
+
+#include <unordered_map>
 
 /*--------------------------------------------------------------------------*/
 /*--------------------------- NAMESPACE ------------------------------------*/
@@ -938,8 +940,11 @@ class ACNetworkData : public DCNetworkData
   * strengthen the SOCP relaxation (the z / c / beta / s families), adding to
   * v_SOCP_cuts only those violated by more than the tolerance read from \p
   * dycc (a SimpleConfiguration< double >, or the .first of a
-  * SimpleConfiguration< pair< double , int > >; default 1e-6). Does nothing
-  * unless the strengthened relaxation is active (b_strongSOCP). */
+  * SimpleConfiguration< pair< double , int > >; default 1e-6) and not in
+  * v_SOCP_cuts already, since an inequality that is there may still be
+  * violated by more than the tolerance at the solution of a Solver that
+  * imposes it up to its own one. Does nothing unless the strengthened
+  * relaxation is active (b_strongSOCP). */
 
  void generate_dynamic_constraints( Configuration * dycc = nullptr ) override;
 
@@ -1001,6 +1006,22 @@ class ACNetworkData : public DCNetworkData
   get_reactive_node_injection_bounds( void ) const {
   return( reactive_node_injection_bounds_const );
   }
+
+/*--------------------------------------------------------------------------*/
+ /// the node injection as a function of the Variable of the network
+ /** With the balance rows in the father [see
+  * NetworkBlock::set_balance_in_father()], the active (if \p reactive is
+  * false) or reactive balance of \p node solved for its node injection:
+  * the balance \f$ - C s_p - (Y_p / C) W_{pp} + \sum F = - C d_p \f$,
+  * with \f$ C \f$ the scaling factor of the rows and \f$ Y_p \f$ the
+  * conductance (or the susceptance) of the node, gives
+  * \f$ s_p = - (Y_p / C^2) W_{pp} + \sum F / C + d_p \f$; there is one
+  * interval. */
+
+ bool get_balance_constraint_coefficients( Index interval , Index node ,
+					   bool reactive ,
+				      std::vector< InjectionTerm > & terms ,
+					   double & constant ) const override;
 
 /** @} ---------------------------------------------------------------------*/
 /*---------- METHODS FOR READING THE Variable OF THE ACNetworkBlock --------*/
@@ -1188,6 +1209,24 @@ class ACNetworkData : public DCNetworkData
   }
 
 /*--------------------------------------------------------------------------*/
+ /// the father can always write the balances, one per node and part
+ /** The active and the reactive balance of a node are the only rows of its
+  * two node injections, whatever the formulation [see
+  * DCNetworkBlock::balance_allowed()]. */
+
+ bool balance_allowed( Index wf ) const override { return( true ); }
+
+/*--------------------------------------------------------------------------*/
+ /// appends to \p vars the terms of the balance of node \p p but s
+ /** The terms of the active (if \p reactive is false) or reactive balance
+  * of node \p p other than its node injection: the shunt admittance times
+  * \f$ W_{pp} \f$ and the flows of the lines at \p p in the two
+  * directions [see generate_abstract_constraints()]. */
+
+ void injection_balance_terms( Index p , bool reactive ,
+			       LinearFunction::v_coeff_pair & vars );
+
+/*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED FIELDS OF THE CLASS -----------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -1346,6 +1385,14 @@ class ACNetworkData : public DCNetworkData
   * v_alpha, v_beta, v_voltage, v_theta, v_sum_product_voltages and
   * v_diff_product_voltages. */
  std::list< FRowConstraint > v_SOCP_cuts;
+
+ /// the inequality of each cut in v_SOCP_cuts, by its address
+ /** The inequality of a cut is 14 times the position of its line in
+  * v_qc_lines plus its position among the 14 inequalities of the line, in
+  * the order of generate_dynamic_constraints(); a cut no longer in
+  * v_SOCP_cuts (e.g., removed by a Solver) is dropped at the next
+  * separation, which can then add it again. */
+ std::unordered_map< const FRowConstraint * , Index > m_SOCP_cut_key;
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- PRIVATE PART OF THE CLASS ------------------------*/

@@ -4,15 +4,22 @@
 /** @file
  * Header file for the ThermalUnitDPSolver class, that solves the
  * ThermalUnitBlock, comprised its spinning-reserve variables, using a
- * Dynamic Programming algorithm.
+ * Dynamic Programming algorithm, that of
  *
- * \author Claudio Gentile \n
- *         Istituto di Analisi di Sistemi e Informatica "Antonio Ruberti" \n
- *         Consiglio Nazionale delle Ricerche \n
+ *   A. Frangioni and C. Gentile, "Solving Nonlinear Single-Unit Commitment
+ *   Problems with Ramping Constraints", Operations Research 54(4), 767-775,
+ *   2006,
+ *
+ * extended to the spinning reserves, the reactive power and the design
+ * variable.
  *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
+ *
+ * \author Claudio Gentile \n
+ *         Istituto di Analisi di Sistemi e Informatica "Antonio Ruberti" \n
+ *         Consiglio Nazionale delle Ricerche \n
  *
  * \author Niccolo' Iardella \n
  *         Dipartimento di Informatica \n
@@ -22,7 +29,7 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \copyright &copy; by Claudio Gentile, Antonio Frangioni, Niccolo' Iardella,
+ * \copyright &copy; by Antonio Frangioni, Claudio Gentile, Niccolo' Iardella,
  *                      Donato Meoli
  */
 /*--------------------------------------------------------------------------*/
