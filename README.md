@@ -220,6 +220,10 @@ conduct, and the process for submitting merge requests to us.
 
 ### Previous Lead Authors and Contributors
 
+- **Tiziano Bacci**  
+  Istituto di Analisi dei Sistemi ed Informatica "A. Ruberti"  
+  Consiglio Nazionale delle Ricerche
+
 - **Rafael Durbano Lobato**  
   Dipartimento di Informatica  
   Università di Pisa
@@ -228,13 +232,9 @@ conduct, and the process for submitting merge requests to us.
   Dipartimento di Informatica  
   Università di Pisa
 
-- **Niccolo' Iardella**  
+- **Niccolò Iardella**  
   Dipartimento di Informatica  
   Università di Pisa
-
-- **Tiziano Bacci**  
-  Istituto di Analisi dei Sistemi ed Informatica "A. Ruberti"  
-  Consiglio Nazionale delle Ricerche
 
 
 ## License
