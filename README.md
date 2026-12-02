@@ -205,10 +205,6 @@ conduct, and the process for submitting merge requests to us.
 
 ### Current Lead Authors
 
-- **Rafael Durbano Lobato**  
-  Dipartimento di Informatica  
-  Università di Pisa
-
 - **Davide Fioriti**  
   Dipartimento di Ingegneria dell'Energia, dei Sistemi, del Territorio
   e delle Costruzioni  
@@ -222,7 +218,11 @@ conduct, and the process for submitting merge requests to us.
   Dipartimento di Informatica  
   Università di Pisa
 
-### Previous Contributors
+### Previous Lead Authors and Contributors
+
+- **Rafael Durbano Lobato**  
+  Dipartimento di Informatica  
+  Università di Pisa
 
 - **Ali Ghezelsoflu**  
   Dipartimento di Informatica  
