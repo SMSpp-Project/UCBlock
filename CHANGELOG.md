@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the data (version 2026-12-02) hold the PyPSA-Eur network of the
+  stochastic batteries of tests as scenario trees (`pypsa-data/mssb`), as
+  `SDDPBlock`s of 1 and 4 stages at the capacities of its two-stage optimum
+  (`pypsa-data/sddp`), and the case d12_s21 of Man0euVRE as a tree of 3
+  outer realizations, with and without the `InvestmentBlock` outside it
+  (`pypsa-data/man0euvre`); the archive `man0euvre` holds d12_s52 and
+  d12_s105 as trees of 21 outer realizations, in the same two forms
+
 - `ThermalUnitDPSolver` has the parameter `intBoundPrune` (default 0, the
   whole graph as before): with 1 the graph is searched in topological order
   as in a branch-and-bound, a node is not expanded, i.e., its economic
