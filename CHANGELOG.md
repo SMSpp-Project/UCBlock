@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the data (version 2026-12-02b) hold also the cases of Man0euVRE as
+  `SDDPBlock`s of pypsa2smspp at the capacities of their two-stage optimum,
+  with one stage and with 12 (`man0euvre_<case>_sddp1` and
+  `man0euvre_<case>_sddp12`, each a directory with the `UCBlock`s of its
+  stages), d12_s21 in `pypsa-data/man0euvre` and d12_s52 and d12_s105 in
+  the archive `man0euvre`, and three scenarios of d12 as `UCBlock`s with
+  the expansion in their units and lines (`man0euvre_d12_<scenario>_uc.nc`);
+  the files of 2026-12-02 are unchanged
+
 - the data (version 2026-12-02) hold the PyPSA-Eur network of the
   stochastic batteries of tests as scenario trees (`pypsa-data/mssb`), as
   `SDDPBlock`s of 1 and 4 stages at the capacities of its two-stage optimum
