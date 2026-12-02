@@ -19418,6 +19418,24 @@ static void test_balance_in_father( void )
   same = close( full.injections[ i ] , father.injections[ i ] );
  check( same , what + ": the node injections of the Solution are not those "
 	"of the full model" );
+
+ // the BlockConfig asks for it, and the Variable of the network are
+ // generated before those of UCBlock, as a Solver attached to the network
+ // does: the network still leaves its balance rows to UCBlock
+ {
+  std::unique_ptr< UCBlock > uc( dynamic_cast< UCBlock * >(
+						 Block::new_Block( g ) ) );
+  BlockConfig bc;
+  bc.f_static_variables_Configuration = new SimpleConfiguration< int >( 1 );
+  bc.apply( uc.get() );
+  auto net = uc->get_network_block( 0 );
+  net->generate_abstract_variables();
+  uc->generate_abstract_variables();
+  uc->generate_abstract_constraints();
+  check( net->balance_in_father() && ( ! net->get_node_injection( 0 ) ) ,
+	 what + ", network generated first: the network keeps its node "
+	 "injections" );
+  }
  }
 
 /*--------------------------------------------------------------------------*/

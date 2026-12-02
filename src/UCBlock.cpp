@@ -1532,6 +1532,29 @@ void UCBlock::generate_abstract_variables( Configuration * stvv )
  if( ( ! stvv ) && f_BlockConfig )
   stvv = f_BlockConfig->f_static_variables_Configuration;
 
+ ask_balance_in_father( stvv );
+
+ Block::generate_abstract_variables( stvv );
+
+ }  // end( UCBlock::generate_abstract_variables )
+
+/*--------------------------------------------------------------------------*/
+
+void UCBlock::set_BlockConfig( BlockConfig * newBC , bool deleteold )
+{
+ Block::set_BlockConfig( newBC , deleteold );
+
+ // the networks are told now, since a Solver attached to one of them can
+ // have it generate its Variable before UCBlock generates its own
+ if( f_BlockConfig )
+  ask_balance_in_father( f_BlockConfig->f_static_variables_Configuration );
+
+ }  // end( UCBlock::set_BlockConfig )
+
+/*--------------------------------------------------------------------------*/
+
+void UCBlock::ask_balance_in_father( Configuration * stvv )
+{
  // the balance rows of the networks in UCBlock, if asked: each NetworkBlock
  // calls back when the constant of one of its node injections changes
  if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) )
@@ -1546,9 +1569,7 @@ void UCBlock::generate_abstract_variables( Configuration * stvv )
        } );
     }
 
- Block::generate_abstract_variables( stvv );
-
- }  // end( UCBlock::generate_abstract_variables )
+ }  // end( UCBlock::ask_balance_in_father )
 
 /*--------------------------------------------------------------------------*/
 

@@ -153,6 +153,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the balance rows of the networks asked by bit 0 of the
+  `SimpleConfiguration< int >` of the static `Variable`s are in `UCBlock`
+  whatever the order of the `Solver`s: `UCBlock::set_BlockConfig()` asks
+  the `NetworkBlock`s already, since one whose `Variable`s were generated
+  before being asked (by the inner `Solver` of a `LagrangianDualSolver`
+  attached first) kept its node injections and its own balance rows
+
 - `UCBlock::static_initialization()` registers the methods only at its first
   call, as `Block::static_initialization()` recommends, the method being
   called again for each derived class that does not redefine it

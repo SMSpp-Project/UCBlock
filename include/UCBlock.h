@@ -694,10 +694,23 @@ class UCBlock : public Block
   * i.e., they are the balances of the network themselves. This saves a
   * column and a row per node and time instant, and the rows that a
   * LagrangianDualSolver relaxes stay those of UCBlock. By default nothing
-  * of this happens. */
+  * of this happens. The NetworkBlock are asked already when the BlockConfig
+  * is set [see set_BlockConfig()], since one whose Variable are generated
+  * before being asked keeps its node injections and its own balance rows,
+  * and this happens whenever a Solver attached to it (e.g., the one of a
+  * LagBFunction of a LagrangianDualSolver) generates them first. */
 
  void generate_abstract_variables( Configuration * stvv = nullptr )
   override;
+
+/*--------------------------------------------------------------------------*/
+ /// sets the BlockConfig, asking the networks for their balance rows
+ /** Calls Block::set_BlockConfig(), then asks each NetworkBlock to leave its
+  * balance rows to UCBlock if the f_static_variables_Configuration of the
+  * resulting BlockConfig says so [see generate_abstract_variables()]. */
+
+ void set_BlockConfig( BlockConfig * newBC = nullptr ,
+                       bool deleteold = true ) override;
 
 /*--------------------------------------------------------------------------*/
  /// generates the static constraints of the UCBlock
@@ -2813,6 +2826,11 @@ class UCBlock : public Block
 
  void update_balance_row( Index c , Index n , Index i , Index node ,
 			  bool reactive );
+
+ /// asks each NetworkBlock to leave its balance rows to UCBlock, if bit 0
+ /// of \p stvv (a SimpleConfiguration< int >) is set
+
+ void ask_balance_in_father( Configuration * stvv );
 
  void update_node_injection_constraints( Index time , Index node_index ,
                                          double demand );
