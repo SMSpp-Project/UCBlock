@@ -2,9 +2,12 @@
 
 [![Pipeline](https://gitlab.com/smspp/ucblock/badges/develop/pipeline.svg)](https://gitlab.com/smspp/ucblock/-/pipelines?ref=develop)
 [![Release](https://gitlab.com/smspp/ucblock/-/badges/release.svg)](https://gitlab.com/smspp/ucblock/-/releases)
-[![Documentation](https://img.shields.io/badge/docs-Doxygen-blue)](https://smspp.gitlab.io/smspp-project/)
+[![Doxygen](https://img.shields.io/badge/docs-Doxygen-blue)](https://smspp.gitlab.io/smspp-project/)
+[![Sphinx](https://img.shields.io/badge/docs-Sphinx-blue)](https://smspp.gitlab.io/smspp-project/sphinx/api/UCBlock/index.html)
+[![Manual](https://img.shields.io/badge/docs-Manual-blue)](https://smspp.gitlab.io/smspp-project/manual/)
 [![C++ Standard](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
+[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](https://github.com/SMSpp-Project/smspp-project/actions/workflows/platforms.yml)
 
 A SMS++ module for modeling Unit Commitment (UC) problems in electrical power
 production.
@@ -202,10 +205,6 @@ conduct, and the process for submitting merge requests to us.
 
 ### Current Lead Authors
 
-- **Rafael Durbano Lobato**  
-  Dipartimento di Informatica  
-  Università di Pisa
-
 - **Davide Fioriti**  
   Dipartimento di Ingegneria dell'Energia, dei Sistemi, del Territorio
   e delle Costruzioni  
@@ -219,19 +218,23 @@ conduct, and the process for submitting merge requests to us.
   Dipartimento di Informatica  
   Università di Pisa
 
-### Previous Contributors
+### Previous Lead Authors and Contributors
+
+- **Tiziano Bacci**  
+  Istituto di Analisi dei Sistemi ed Informatica "A. Ruberti"  
+  Consiglio Nazionale delle Ricerche
+
+- **Rafael Durbano Lobato**  
+  Dipartimento di Informatica  
+  Università di Pisa
 
 - **Ali Ghezelsoflu**  
   Dipartimento di Informatica  
   Università di Pisa
 
-- **Niccolo' Iardella**  
+- **Niccolò Iardella**  
   Dipartimento di Informatica  
   Università di Pisa
-
-- **Tiziano Bacci**  
-  Istituto di Analisi dei Sistemi ed Informatica "A. Ruberti"  
-  Consiglio Nazionale delle Ricerche
 
 
 ## License
