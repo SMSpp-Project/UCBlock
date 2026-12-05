@@ -631,12 +631,18 @@ bool ThermalUnitExtDPSolver::guts_of_process_modifications( const p_Mod mod )
     return( false );
 
    case( ThermalUnitBlockMod::eSetPrSpResCost ):
-    primary_reserve_cost = b->get_primary_spinning_reserve_cost();
+    // a unit without the reserve has neither its rows nor its cost, as
+    // when the data are loaded [see load_common_parameters()]
+    if( b->has_primary_reserve() )
+     primary_reserve_cost = b->get_primary_spinning_reserve_cost();
     stage = start;
     return( false );
 
    case( ThermalUnitBlockMod::eSetSecSpResCost ):
-    secondary_reserve_cost = b->get_secondary_spinning_reserve_cost();
+    // a unit without the reserve has neither its rows nor its cost, as
+    // when the data are loaded [see load_common_parameters()]
+    if( b->has_secondary_reserve() )
+     secondary_reserve_cost = b->get_secondary_spinning_reserve_cost();
     stage = start;
     return( false );
 
@@ -806,8 +812,11 @@ void ThermalUnitExtDPSolver::not_larger( const PQFun & F , const PQFun & G ,
   const double db = F[ i ].beta - G[ j ].beta;
   const double dc = F[ i ].gamma - G[ j ].gamma;
   auto D = [ & ]( double x ) { return( ( da * x + db ) * x + dc ); };
-  const double tol = 1e-9 * std::max( 1.0 , std::abs( eval_piece( F[ i ] ,
-                                                                   p ) ) );
+  // a tolerance much below the gap of any reference: F carries the cost of
+  // the whole prefix, and what a state loses where it is trimmed adds up
+  // along the horizon
+  const double tol = 1e-12 * std::max( 1.0 , std::abs( eval_piece( F[ i ] ,
+                                                                    p ) ) );
   // the candidate sign changes: the roots of D inside ( p , q )
   double cut[ 4 ] = { p , 0 , 0 , q };
   int nc = 1;
@@ -827,9 +836,18 @@ void ThermalUnitExtDPSolver::not_larger( const PQFun & F , const PQFun & G ,
     if( ( r > p ) && ( r < q ) ) cut[ nc++ ] = r;
     }
   cut[ nc ] = q;
-  for( int k = 0 ; k < nc ; ++k )
-   if( D( 0.5 * ( cut[ k ] + cut[ k + 1 ] ) ) >= - tol )
+  // D has one sign between consecutive cuts, but it may be close to 0 only
+  // at one point of a segment (e.g., at the vertex of a parabola that stays
+  // below 0): the segment is not larger where the minimum of D over it, at
+  // its ends or at the vertex inside it, is
+  const double xv = ( da > 1e-14 ) ? - db / ( 2 * da ) : p;
+  for( int k = 0 ; k < nc ; ++k ) {
+   double m = std::min( D( cut[ k ] ) , D( cut[ k + 1 ] ) );
+   if( ( da > 1e-14 ) && ( xv > cut[ k ] ) && ( xv < cut[ k + 1 ] ) )
+    m = std::min( m , D( xv ) );
+   if( m >= - tol )
     add( cut[ k ] , cut[ k + 1 ] );
+   }
   p = q;
   if( F[ i ].right <= p + 1e-12 ) ++i;
   if( G[ j ].right <= p + 1e-12 ) ++j;
@@ -1288,14 +1306,21 @@ void ThermalUnitExtDPSolver::run_DP( void )
      continue;
     // what remains of [ li , ri ]: its first part stays in i, the others
     // become new states at the end of the list (they will be checked too)
+    // a part narrower than 1e-9 is dropped only where j is defined (and not
+    // larger than i up to that sliver): beyond the domain of j it may be
+    // the only output from which a move lands on a bound exactly, and it is
+    // kept down to 1e-12, the precision of the moves
+    const auto narrow = [ & ]( double l , double r ) {
+     return( ( ( r <= oa + 1e-12 ) || ( l >= ob - 1e-12 ) ) ? 1e-12 : 1e-9 );
+     };
     m_rest.clear();
     double from = li;
     for( const auto & iv : m_cover ) {
-     if( iv.first > from + 1e-9 )
+     if( iv.first > from + narrow( from , iv.first ) )
       m_rest.emplace_back( from , iv.first );
      from = std::max( from , iv.second );
      }
-    if( ri > from + 1e-9 )
+    if( ri > from + narrow( from , ri ) )
      m_rest.emplace_back( from , ri );
     if( m_rest.empty() ) {       // dominated on the whole domain
      keep[ i ] = 0;
@@ -1613,14 +1638,16 @@ void ThermalUnitExtDPSolver::run_DP( void )
  f_stats.built += f_F[ 0 ].size();
  off_ub( 0 );
  bound( 0 , f_F[ 0 ] , f_tau[ 0 ] , f_on[ 0 ] , f_link[ 0 ] );
+
+ // v_shutdown[0]: only meaningful if there is at least one more instant
+ // in the horizon after t = 0 (so that being off at t = 1 is possible);
+ // it is read before the domination, as at every t [see below]
+ if( n > 1 )
+  compute_v_shutdown( 0 , bound_down[ 1 ] );
+
  prune( f_F[ 0 ] , f_tau[ 0 ] , f_on[ 0 ] , f_link[ 0 ] );
  count_kept( f_F[ 0 ] );
  hold_ub( 0 , f_F[ 0 ] , f_link[ 0 ] );
-
- // v_shutdown[0]: only meaningful if there is at least one more instant
- // in the horizon after t = 0 (so that being off at t = 1 is possible)
- if( n > 1 )
-  compute_v_shutdown( 0 , bound_down[ 1 ] );
 
 #if TUEDPS_PROFILE
  // CLEAN-REFERENCE on-run (TUEDPS_CLEANREF): propagate a pure all-on run
@@ -1997,13 +2024,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    }
 
-  // domination pruning of the new list
+  // pruning of the new list by the bounds
   f_stats.built += m_new_F.size();
   off_ub( t );
   bound( t , m_new_F , m_new_tau , m_new_on , m_new_link );
-  prune( m_new_F , m_new_tau , m_new_on , m_new_link );
-  count_kept( m_new_F );
-  hold_ub( t , m_new_F , m_new_link );
 
   // hand the per-step lists over to f_F[t] (emptied at reset); the build
   // buffers are left empty and regrow on the next step
@@ -2011,6 +2035,23 @@ void ThermalUnitExtDPSolver::run_DP( void )
   f_tau [ t ] = std::move( m_new_tau );
   f_on  [ t ] = std::move( m_new_on );
   f_link[ t ] = std::move( m_new_link );
+
+  // v_shutdown[t] is meaningful only if there is at least one more
+  // instant in the horizon after t, since an in-horizon off period
+  // triggered by shutdown at end of t starts at t + 1. It is read before
+  // the domination: closing the run at t caps its reserve band at
+  // bound_down[ t + 1 ], which changes the value of each state by a
+  // different amount, hence a state dominated at t (e.g., a run of one
+  // period by a longer one with a wider band) may be the cheapest to shut
+  // down. The bounds above do not have this problem, as the cap can only
+  // increase the value
+  if( t < n - 1 )
+   compute_v_shutdown( t , bound_down[ t + 1 ] );
+
+  // domination pruning of the new list
+  prune( f_F[ t ] , f_tau[ t ] , f_on[ t ] , f_link[ t ] );
+  count_kept( f_F[ t ] );
+  hold_ub( t , f_F[ t ] , f_link[ t ] );
 
 #if TUEDPS_PROFILE
   // GROWTH TRACE (env TUEDPS_TRACE): for the max-|F| state at selected
@@ -2050,12 +2091,6 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    }
 #endif
-  // v_shutdown[t] is meaningful only if there is at least one more
-  // instant in the horizon after t, since an in-horizon off period
-  // triggered by shutdown at end of t starts at t + 1
-  if( t < n - 1 )
-   compute_v_shutdown( t , bound_down[ t + 1 ] );
-
 #if TUEDPS_PROFILE
   // per-t objective trajectory (diff mpQP vs param)
   if( TUEDPS_ENV( "TUEDPS_TTRACE" ) ) {

@@ -90,10 +90,17 @@ void NuclearUnitExtDPSolver::load_parameters( void )
  if( f_max_mod_length > 1 ) {
   double W = 0 , r = TUEDPINF;
   const auto bands = b->get_power_bands();
+  // without bands a monotone sequence of full ramps may go from the highest
+  // maximum power to the lowest minimum power, whatever instants they are of
+  double hmax = 0 , lmin = TUEDPINF;
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   hmax = std::max( hmax , double( max_power[ t ] ) );
+   lmin = std::min( lmin , double( min_power[ t ] ) );
+   }
   for( Index t = 0 ; t < time_horizon ; ++t ) {
    const double lo = min_power[ t ] , hi = max_power[ t ];
    if( bands.size() < 2 )
-    W = std::max( W , hi - lo );
+    W = std::max( W , hmax - lmin );
    else
     W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
                     hi - bands[ 1 ] } );

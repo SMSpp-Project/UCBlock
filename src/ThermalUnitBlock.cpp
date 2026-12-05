@@ -2645,7 +2645,11 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
    // Bound constraints 5 (dynamic) - - - - - - - - - - - - - - - - - - - - -
  if( ( ! v_DeltaRampUp.empty() ) )
    for( Index t = init_t ; t < f_time_horizon ; ++t )
-    if( ( f_MinUpTime - 2 ) < v_T_RU[ t ] ) {
+    // the row needs a minimum up time of at least 2 [see the T formulation
+    // in the class comment]; the comparison is made in int, since
+    // f_MinUpTime - 2 is unsigned and wraps around for a minimum up time of 1
+    if( ( int( f_MinUpTime ) >= 2 ) &&
+        ( int( f_MinUpTime ) - 2 < v_T_RU[ t ] ) ) {
 
      vars.push_back( std::make_pair( &v_commitment[ t ] ,
                                      get_operational_max_power( t ) ) );

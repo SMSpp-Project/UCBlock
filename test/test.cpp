@@ -8927,6 +8927,85 @@ static void check_all_DP_value( ThermalUnitBlock * tub , double expected ,
  }
 
 /*--------------------------------------------------------------------------*/
+/* Two cases of the dynamic programming Solvers of a thermal unit. A unit on
+ * before the horizon whose ramp-down from InitialPower cannot reach its
+ * maximum power at 0 (70 - 10 > 50), and which cannot shut down at 0 either
+ * (70 > 40), has no feasible schedule, which both Solvers must say (the
+ * base one used to clamp the inverted domain and go on). And a run of one
+ * period that a longer run dominates at its period, thanks to the wider
+ * reserve band of the latter, but is the cheaper of the two to shut down,
+ * since the shut-down limit caps both bands alike: the value of the
+ * shut-down must be read before the domination (it used to be read after,
+ * and the run of one period was lost); on a thermal unit and on a nuclear
+ * one, against the :MILPSolver. */
+
+static void test_thermal_DP_domain_and_shutdown( void )
+{
+ // the inverted domain at 0- - - - - - - - - - - - - - - - - - - - - - - - -
+ {
+  TUData d;
+  d.T = 3;
+  d.minP = 10;
+  d.maxP = 50;
+  d.ru = 10;
+  d.rd = 10;
+  d.su = 40;
+  d.sd = 40;
+  d.initP = 70;
+  d.initUD = 5;
+  d.lin = { -1 , -1 , -1 };
+  auto tub = new_TU( d );
+  for( const auto & s : THERMAL_DP ) {
+   auto slv = Solver::new_Solver( s );
+   tub->register_Solver( slv );
+   const auto status = slv->compute();
+   check( status == Solver::kInfeasible , "inverted domain at 0, " + s +
+          ": status " + std::to_string( status ) + " instead of " +
+          std::to_string( Solver::kInfeasible ) );
+   tub->unregister_Solver( slv , true );
+   }
+  delete tub;
+  }
+
+ // the shut-down of a run of one period dominated at its period- - - - - -
+ const auto sname = milp_solver();
+ if( sname.empty() )
+  return;
+ for( bool nuclear : { false , true } ) {
+  TUData d;
+  d.T = 3;
+  d.minP = 0;
+  d.maxP = 100;
+  d.ru = 100;
+  d.rd = 100;
+  d.su = 20;
+  d.sd = 20;
+  d.initUD = -5;
+  d.lin = { 0 , -2 , 10 };
+  d.cnst = { 5 , 0 , 0 };
+  d.suc = { 10 , 10 , 10 };
+  d.prho = { 0.99 , 0.99 , 0.99 };
+  d.prc = { 0 , -1 , 0 };
+  if( nuclear ) {
+   d.nuclear = true;
+   d.mru = 100;
+   d.mrd = 100;
+   }
+  auto tub = new_TU( d );
+  tub->set_reserve_vars( 1 );
+  generate_all_wf( tub , ThermalUnitBlock::TForm );
+  const auto what = std::string( "shut-down after the domination, " ) +
+                    ( nuclear ? "nuclear" : "thermal" );
+  const auto v = milp_value( tub , sname );
+  if( std::isnan( v ) )
+   check( false , what + ": " + sname + " finds nothing" );
+  else
+   check_all_DP_wf( tub , v , what , ThermalUnitBlock::TForm );
+  delete tub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The cost of the reserves of a ThermalUnitBlock is 0 when the data do not
  * give it, PrimaryRho and SecondaryRho being only the fractions: a reserve
  * whose cost is 0 is in the Objective only if the Configuration of the
@@ -19482,6 +19561,7 @@ int main( int argc , char ** argv )
   test_thermal_reserve_cost();
   test_thermal_reserve_t0();
   test_thermal_DP_two_rewarded_reserves();
+  test_thermal_DP_domain_and_shutdown();
   test_thermal_DP_availability();
   test_thermal_power_limits_change();
   test_thermal_reactive_bounds();

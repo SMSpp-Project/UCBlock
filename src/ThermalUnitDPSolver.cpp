@@ -1527,13 +1527,19 @@ bool ThermalUnitDPSolver::guts_of_process_modifications( const p_Mod mod )
      return( false );
 
     case( ThermalUnitBlockMod::eSetPrSpResCost ):
-     primary_reserve_cost = b->get_primary_spinning_reserve_cost();
+     // a unit without the reserve has neither its rows nor its cost, as
+     // when the data are loaded [see load_common_parameters()]
+     if( b->has_primary_reserve() )
+      primary_reserve_cost = b->get_primary_spinning_reserve_cost();
      if( stage > graph_OK )
       stage = graph_OK;  // reserve price feeds the per-period ED
      return( false );
 
     case( ThermalUnitBlockMod::eSetSecSpResCost ):
-     secondary_reserve_cost = b->get_secondary_spinning_reserve_cost();
+     // a unit without the reserve has neither its rows nor its cost, as
+     // when the data are loaded [see load_common_parameters()]
+     if( b->has_secondary_reserve() )
+      secondary_reserve_cost = b->get_secondary_spinning_reserve_cost();
      if( stage > graph_OK )
       stage = graph_OK;
      return( false );
@@ -1686,6 +1692,17 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
  else {
   m[ 0 ] = min_power[ k ];
   m[ 1 ] = std::min( bound_on[ k ] , max_power[ k ] );  // \bar{l}_k
+  }
+
+ // no power at h is compatible with the ramp out of the initial power, or
+ // with the start-up limit (the domain comes out inverted, say p^0 minus
+ // the ramp-down above the maximum power): no run started at h is feasible
+ if( m[ 0 ] > m[ 1 ] + f_solver->eps ) {
+  for( Index kk = k ; kk < time_horizon ; ++kk ) {
+   unc_p[ kk ] = con_p[ kk ] = min_power[ kk ];
+   costs[ kk ] = TUDPINF;
+   }
+  return;
   }
 
  #if ( COMPUTE_DUALS )
@@ -2093,6 +2110,16 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
  else {                                // genuine start-up: [lp, min(bl,up)]
   lo0 = min_power[ h ];
   hi0 = std::min( bound_on[ h ] , max_power[ h ] );
+  }
+
+ // an inverted domain at h: no run started at h is feasible [see
+ // compute_costs()]
+ if( lo0 > hi0 + S->eps ) {
+  for( Index kk = h ; kk < T ; ++kk ) {
+   unc_p[ kk ] = con_p[ kk ] = min_power[ kk ];
+   costs[ kk ] = TUDPINF;
+   }
+  return;
   }
 
  PQFun z;

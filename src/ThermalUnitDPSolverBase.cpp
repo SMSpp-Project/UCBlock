@@ -118,7 +118,15 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
  // the move from InitialPower, which may be above every MaxPower (e.g., a
  // unit unavailable over the whole horizon), is not limited either
  no_ramp = std::max( no_ramp , b->get_initial_power() );
+ // the output at a start-up is at most the start-up limit and the
+ // operational maximum power, as in the rows of ThermalUnitBlock: the
+ // minimum is taken here once, so that the domain, the reserve band and its
+ // recovery all use the same cap (ThermalUnitBlock refuses a start-up limit
+ // above the maximum power, but it is not this Solver's business to rely
+ // on that)
  bound_on = b->get_start_up_limit();
+ for( Index t = 0 ; ( t < bound_on.size() ) && ( t < time_horizon ) ; ++t )
+  bound_on[ t ] = std::min( double( bound_on[ t ] ) , max_power[ t ] );
  bound_down = b->get_shut_down_limit();
 
  // "FixToMaximum": the rows p_t >= P^mx_t make the output of an on unit
@@ -1850,7 +1858,17 @@ void ThermalUnitDPSolverBase::sliding_min_corr(
     const double a = ab.first , b = ab.second , m = 0.5 * ( a + b );
     const double va = Gmin( a ).first , vb = Gmin( b ).first ,
                  vm = Gmin( m ).first;
-    if( ( va >= TUEDPINF ) || ( vb >= TUEDPINF ) ) continue;
+    // an end that no move reaches: the interval is not dropped whole, as
+    // the reachable part of it would be lost, but halved until what is left
+    // out is narrower than the sliver the trimming drops anyway
+    if( ( va >= TUEDPINF ) || ( vb >= TUEDPINF ) ) {
+     if( ( b - a > 1e-9 ) && ( ( va < TUEDPINF ) || ( vb < TUEDPINF ) ||
+                               ( vm < TUEDPINF ) ) ) {
+      stk.push_back( { m , b } );
+      stk.push_back( { a , m } );
+      }
+     continue;
+     }
     const double lin = va + ( vb - va ) * ( m - a ) / ( b - a );
     if( ( b - a < 1e-5 ) ||
         ( ( vm < TUEDPINF ) && ( std::abs( vm - lin ) <= tol ) ) ) {

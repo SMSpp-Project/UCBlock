@@ -170,6 +170,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver`: the pointwise
+  trimming of a state keeps the parts of its domain where it is better by
+  any amount, the test taking the minimum of the difference over each
+  segment instead of its value at the midpoint (which removed a state better
+  by far at the ends of a segment where the other was nearly tangent from
+  above), with a tolerance of 1e-12 instead of 1e-9 relative to the
+  cumulative cost; and it keeps a sliver of the domain where the dominating
+  state is not defined down to 1e-12 instead of 1e-9
+
+- `NuclearUnitExtDPSolver` judges whether the maximum length of a modulation
+  binds on a unit without bands from the highest maximum power and the
+  lowest minimum power of the horizon, instead of from the widest range of
+  a single instant, which with time-varying bounds let a modulation take
+  more full-ramp steps than the rule allows
+
+- `ThermalUnitDPSolver`: a unit on before the horizon whose ramp from
+  `InitialPower` leaves no output within its bounds at 0, or a start-up
+  limit below the minimum power, makes the runs that start there
+  infeasible, instead of the inverted domain being clamped and the sweep
+  going on (data that the formulations refuse, but that a dynamic programme
+  alone was given)
+
+- `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver`: the value of the
+  shut-down at an instant is read before the domination of the states of
+  that instant, since the shut-down limit caps the reserve band of each
+  state by a different amount, and a run of one period dominated by a
+  longer run with a wider band could be the cheapest to shut down
+
+- the covering subdivision of the residual-ramp transition of the dynamic
+  programmes halves an interval with an end that no move reaches, instead
+  of dropping it with its reachable part
+
+- the dynamic programmes cap the start-up limit at the operational maximum
+  power, as the rows do, and do not take the cost of a spinning reserve
+  that the unit does not have from a Modification, which made every on
+  node go through the slower residual-ramp transition
+
+- the T formulation states in int the condition of its Bound 5 on the
+  minimum up time, which was computed in unsigned and wrapped around for a
+  minimum up time of 1 (the row was and is not generated then)
+
 - the balance rows of the networks asked by bit 0 of the
   `SimpleConfiguration< int >` of the static `Variable`s are in `UCBlock`
   whatever the order of the `Solver`s: `UCBlock::set_BlockConfig()` asks
