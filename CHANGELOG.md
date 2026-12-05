@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `NuclearUnitDPSolver`, a Solver of `NuclearUnitBlock` by the dynamic
+  program over the on- and off-intervals of `ThermalUnitDPSolver`, whose
+  nodes are the pairs of an instant and an off-label of the operating rules
+  and whose on-intervals are priced by sweeps that carry the labels, the
+  moves and the domination of `NuclearUnitExtDPSolver`; the sweeps run in
+  parallel over FastFlow with `intMaxThread` and `intParMinN`, as in
+  `ThermalUnitDPSolver`, and the optimal value is that of
+  `NuclearUnitExtDPSolver`. The pieces of the recursion of
+  `ThermalUnitExtDPSolver` (the restarts, the moves, the shut-downs, the
+  domination, the off side and the backward walk) are protected methods
+  that both solvers use, and `run_DP()` and `build_solution()` are virtual
+
 - the data (version 2026-12-02b) hold also the cases of Man0euVRE as
   `SDDPBlock`s of pypsa2smspp at the capacities of their two-stage optimum,
   with one stage and with 12 (`man0euvre_<case>_sddp1` and

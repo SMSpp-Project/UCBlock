@@ -254,6 +254,8 @@
 
 #include "ThermalUnitBlock.h"
 
+#include <functional>
+
 /*--------------------------------------------------------------------------*/
 /*----------------------------- NAMESPACE ----------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -332,7 +334,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   };
 
  /// the counters of the last run of the dynamic program
- const DPStats & get_dp_stats( void ) const { return( f_stats ); }
+ const DPStats & get_dp_stats( void ) const { return( m_scr.stats ); }
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
@@ -542,10 +544,124 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 /*--------------------------------------------------------------------------*/
 
  /// run the forward recursion (1)-(5) of the file comment
- void run_DP( void );
+ /** virtual so that a derived solver can organize the same transitions
+  * differently [see NuclearUnitDPSolver]. */
+ virtual void run_DP( void );
 
  /// recover the optimal schedule by walking the recursion backwards
- void build_solution( void );
+ virtual void build_solution( void );
+
+/*--------------------------------------------------------------------------*/
+/*---------------------- THE PIECES OF THE RECURSION -----------------------*/
+/*--------------------------------------------------------------------------*/
+/** @name The pieces of the recursion
+ *
+ * The parts of run_DP() and of build_solution() that a derived solver may
+ * combine in another order. The lists of on-states are given as the four
+ * parallel vectors of f_F[ t ], f_tau[ t ], f_on[ t ] and f_link[ t ], and
+ * the methods that take a DPScratch touch no other mutable data of the
+ * object, so that they can run in parallel on different lists, each thread
+ * with its own DPScratch (and DPScratch::glob false).
+ *  @{ */
+
+ /// the scratch of the on-side of the recursion, and its counters
+ struct DPScratch {
+  std::vector< OnMove > moves;  ///< the moves out of a state
+  PQFun Fwin;                   ///< the minimum shared by moves of a window
+  /// the labels a restart may land in, with their ranges
+  std::vector< std::pair< Index , std::pair< double , double > > > starts;
+  /// the parts of a domain in the trimming
+  std::vector< std::pair< double , double > > cover , rest;
+  /// the distinct labels of a list, the label of each state, the states a
+  /// state is compared with, the states of each label and whether a label
+  /// dominates another one
+  std::vector< Index > labs;
+  std::vector< std::size_t > lid , cand;
+  std::vector< std::vector< std::size_t > > members;
+  std::vector< signed char > ldom;
+  bool glob{ true };  ///< whether the run-wide m_ldom_g may be used
+  DPStats stats;      ///< the counters
+  };
+
+ /// what close_states() reports for each state that may close: the
+ /// off-label after the shut-down, the value with the shut-down cost, the
+ /// run-length, the output and the link of the closing state
+ using CloseFn = std::function< void( Index , double , Index , double ,
+                                      const OnLink & ) >;
+
+ /// the data of a run that do not depend on the states, and the lists of
+ /// the states and of the off side emptied
+ void prepare_run( void );
+
+ /// the on-states at 0 of the unit on before the horizon
+ void seed_initial( std::vector< PQFun > & v_F , std::vector< Index > & v_tau ,
+                    std::vector< OnSlot > & v_on ,
+                    std::vector< OnLink > & v_link , DPScratch & s );
+
+ /// the restart at \p t with label \p lab over the range \p rng out of the
+ /// off-label \p e, at the cost \p c so far
+ void seed_restart( Index t , Index lab , std::pair< double , double > rng ,
+                    double c , Index e , std::vector< PQFun > & v_F ,
+                    std::vector< Index > & v_tau ,
+                    std::vector< OnSlot > & v_on ,
+                    std::vector< OnLink > & v_link );
+
+ /// appends to the n* lists the moves into \p t of the p* lists at t - 1
+ void extend_states( Index t , const std::vector< PQFun > & pF ,
+                     const std::vector< Index > & pTau ,
+                     const std::vector< OnLink > & pLink ,
+                     std::vector< PQFun > & nF , std::vector< Index > & nTau ,
+                     std::vector< OnSlot > & nOn ,
+                     std::vector< OnLink > & nLink , DPScratch & s );
+
+ /// (3) of the file comment for the c* list at \p t, out of the p* list at
+ /// t - 1 when the shut-down cap \p sd_hi bites, reported to \p close
+ void close_states( Index t , double sd_hi , const std::vector< PQFun > & cF ,
+                    const std::vector< Index > & cTau ,
+                    const std::vector< OnLink > & cLink ,
+                    const std::vector< PQFun > & pF ,
+                    const std::vector< Index > & pTau ,
+                    const std::vector< OnLink > & pLink , DPScratch & s ,
+                    const CloseFn & close );
+
+ /// the domination pruning of a list [see the file comment]
+ void prune_states( std::vector< PQFun > & v_F , std::vector< Index > & v_tau ,
+                    std::vector< OnSlot > & v_on ,
+                    std::vector< OnLink > & v_link , DPScratch & s );
+
+ /// adds a kept list to the counters
+ void count_kept( const std::vector< PQFun > & v_F , DPScratch & s );
+
+ /// the off side at 0, \p e0 being the initial label as an off-label
+ void off_seed( Index e0 );
+
+ /// (4)-(5) of the file comment at \p t >= 1
+ void off_step( Index t , Index e0 );
+
+ /// f_best_cost out of the best value \p best of the schedules, with the
+ /// reactive power and the design
+ void finish_value( double best );
+
+ /// writes the on-run that ends at \p t in ( \p tau , \p p , \p lk ) into
+ /// the schedule, and returns its first instant and its off-label
+ std::pair< Index , Index > walk_on( Index t , Index tau , double p ,
+                                     OnLink lk , double acap0 );
+
+ /// the shut-down cap of the closing period \p h, -1 if it does not bite
+ double shutdown_cap( Index h ) const;
+
+ /// true if the unit on before the horizon is still starting up at 0
+ bool init_starting( void ) const {
+  return( has_ramp_up && ( initial_power < min_power[ 0 ] - 1e-9 ) );
+  }
+
+ /// true if the unit on before the horizon is still shutting down at 0
+ bool init_stopping( void ) const {
+  return( ( time_horizon > 0 ) &&
+          ( initial_power > bound_down[ 0 ] + 1e-9 ) );
+  }
+
+/** @} ---------------------------------------------------------------------*/
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- THE LABELS OF THE STATES -----------------------*/
@@ -718,7 +834,14 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  bool f_solved;               ///< true iff f_best_cost encodes a feasible
                               ///< schedule (finite cost); set by run_DP()
  double f_best_cost;          ///< optimal objective value after run_DP()
- DPStats f_stats;             ///< the counters of the last run_DP()
+ DPScratch m_scr;             ///< the scratch and the counters of run_DP()
+
+ /// the reserve terms of each instant under the cap \f$ P^{mx}_t \f$ and
+ /// \f$ P^{su}_t \f$, that of 0 of the on-run from before the horizon and
+ /// the increment of the reactive power while on [see prepare_run()]
+ std::vector< PQFun > m_eff_disc , m_eff_disc_su;
+ PQFun m_disc0;
+ std::vector< double > m_reactive_delta;
 
  // -- ON-side value functions ------------------------------------------ //
 
@@ -745,7 +868,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< Index >  m_new_tau;
  std::vector< OnSlot > m_new_on;
  std::vector< OnLink > m_new_link;
- std::vector< OnMove > m_moves;
 
  /// the schedule of the last run, its commitment and the tags of its moves,
  /// and whether it is still feasible: only the costs have changed since
@@ -753,20 +875,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< bool >   f_prev_U;
  std::vector< int >    f_prev_move;
  bool                  f_prev_ok{ false };
- PQFun                 m_Fwin;   ///< the minimum shared by moves of a window
 
- /// the labels a restart may land in, with their ranges [see start_labels()]
- mutable std::vector< std::pair< Index , std::pair< double , double > > >
-  m_start_labs;   ///< scratch for on_moves()
- /// scratch of the domination with trimming
- std::vector< std::pair< double , double > > m_cover , m_rest;
- /// scratch of the domination: the distinct labels of a list, the label of
- /// each state, the states of each label, whether a label dominates another
- /// one and the states a state is compared with
- std::vector< Index > m_labs;
- std::vector< std::size_t > m_lid , m_cand;
- std::vector< std::vector< std::size_t > > m_members;
- std::vector< signed char > m_ldom;
  /// whether a label dominates another one, by their codes, for all the runs
  /// until the parameters are loaded again (empty with too many labels)
  std::vector< signed char > m_ldom_g;

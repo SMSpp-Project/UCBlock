@@ -34,6 +34,7 @@ module;
 #include "ECNetworkBlock.h"
 #include "HydroSystemUnitBlock.h"
 #include "IntermittentUnitBlock.h"
+#include "NuclearUnitDPSolver.h"
 #include "NuclearUnitExtDPSolver.h"
 #include "OTSNetworkBlock.h"
 #include "SlackUnitBlock.h"
@@ -118,6 +119,9 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::NuclearUnitBlockRngdMod;
  using SMSpp_di_unipi_it::NuclearUnitBlockSbstMod;
  using SMSpp_di_unipi_it::NuclearUnitBlockSolution;
+
+ // NuclearUnitDPSolver.h
+ using SMSpp_di_unipi_it::NuclearUnitDPSolver;
 
  // NuclearUnitExtDPSolver.h
  using SMSpp_di_unipi_it::NuclearUnitExtDPSolver;

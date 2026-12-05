@@ -59,6 +59,7 @@ UCBckOBJ = $(UCBckOdir)/ACNetworkBlock.o \
 	$(UCBckOdir)/ThermalUnitDPSolver.o \
 	$(UCBckOdir)/ThermalUnitExtDPSolver.o \
 	$(UCBckOdir)/NuclearUnitExtDPSolver.o \
+	$(UCBckOdir)/NuclearUnitDPSolver.o \
 	$(UCBckOdir)/UCBlock.o \
 	$(UCBckOdir)/UnitBlock.o
 
@@ -81,6 +82,7 @@ UCBckH = $(UCBckINCdir)/BatteryUnitBlock.h \
 	$(UCBckINCdir)/ThermalUnitDPSolver.h \
 	$(UCBckINCdir)/ThermalUnitExtDPSolver.h \
 	$(UCBckINCdir)/NuclearUnitExtDPSolver.h \
+	$(UCBckINCdir)/NuclearUnitDPSolver.h \
 	$(UCBckINCdir)/UCBlock.h \
 	$(UCBckINCdir)/UnitBlock.h
 
@@ -210,6 +212,17 @@ $(UCBckOdir)/NuclearUnitExtDPSolver.o: \
         $(UCBckINCdir)/NuclearUnitBlock.h \
         $(UCBckINCdir)/ThermalUnitBlock.h $(SMS++OBJ)
 	$(CC) -c $(UCBckSRCdir)/NuclearUnitExtDPSolver.cpp -o $@ \
+	$(SMS++INC) $(UCBckINC) $(SW)
+
+$(UCBckOdir)/NuclearUnitDPSolver.o: \
+	$(UCBckSRCdir)/NuclearUnitDPSolver.cpp \
+        $(UCBckINCdir)/NuclearUnitDPSolver.h \
+        $(UCBckINCdir)/NuclearUnitExtDPSolver.h \
+        $(UCBckINCdir)/ThermalUnitExtDPSolver.h \
+        $(UCBckINCdir)/ThermalUnitDPSolver.h \
+        $(UCBckINCdir)/NuclearUnitBlock.h \
+        $(UCBckINCdir)/ThermalUnitBlock.h $(SMS++OBJ)
+	$(CC) -c $(UCBckSRCdir)/NuclearUnitDPSolver.cpp -o $@ \
 	$(SMS++INC) $(UCBckINC) $(SW)
 
 $(UCBckOdir)/UCBlock.o: $(UCBckSRCdir)/UCBlock.cpp \

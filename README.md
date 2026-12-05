@@ -42,8 +42,8 @@ network of a carrier may have lines with a design, as that of the
 electricity. Other kinds of units
 and networks can easily be added, and specialised solution methods for certain
 units (e.g., `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` for
-`ThermalUnitBlock`, `NuclearUnitExtDPSolver` for `NuclearUnitBlock`) can be
-developed.
+`ThermalUnitBlock`, `NuclearUnitExtDPSolver` and `NuclearUnitDPSolver` for
+`NuclearUnitBlock`) can be developed.
 
 
 ## Getting started
