@@ -1555,10 +1555,11 @@ void UCBlock::set_BlockConfig( BlockConfig * newBC , bool deleteold )
 
 void UCBlock::ask_balance_in_father( Configuration * stvv )
 {
- // the balance rows of the networks in UCBlock, if asked: each NetworkBlock
- // calls back when the constant of one of its node injections changes
- if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) )
-  if( sci->f_value & 1 )
+ // the balance rows of the networks in UCBlock, unless bit 0 of a given
+ // SimpleConfiguration< int > is 0: each NetworkBlock calls back when the
+ // constant of one of its node injections changes
+ auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv );
+ if( ( ! sci ) || ( sci->f_value & 1 ) )
    for( Index c = 0 ; c < get_number_carriers() ; ++c ) {
     const auto & networks = c ? v_carrier[ c ].v_network_blocks
                               : v_network_blocks;

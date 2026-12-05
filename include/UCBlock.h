@@ -683,8 +683,8 @@ class UCBlock : public Block
  /// generate the static Variable of UCBlock and of its sub-Block
  /** The static Variable are those of the sub-Block, which this method has
   * them generate. Before that, if \p stvv (or else the
-  * f_static_variables_Configuration of the BlockConfig) is a
-  * SimpleConfiguration< int > whose bit 0 is set, it asks each NetworkBlock
+  * f_static_variables_Configuration of the BlockConfig) is not a
+  * SimpleConfiguration< int > whose bit 0 is 0, it asks each NetworkBlock
   * to leave to UCBlock the rows in which its node injections enter [see
   * NetworkBlock::set_balance_in_father()]: a NetworkBlock whose formulation
   * allows it (e.g., DCNetworkBlock in the KIRCHHOFF formulation) then has
@@ -693,8 +693,10 @@ class UCBlock : public Block
   * the network [see NetworkBlock::get_balance_constraint_coefficients()],
   * i.e., they are the balances of the network themselves. This saves a
   * column and a row per node and time instant, and the rows that a
-  * LagrangianDualSolver relaxes stay those of UCBlock. By default nothing
-  * of this happens. The NetworkBlock are asked already when the BlockConfig
+  * LagrangianDualSolver relaxes stay those of UCBlock; there, the
+  * subproblem of a network has no balance rows, and its flows have to be
+  * bounded by their own bounds. This is the default, and bit 0 at 0 keeps
+  * the balance rows in the networks. The NetworkBlock are asked already when the BlockConfig
   * is set [see set_BlockConfig()], since one whose Variable are generated
   * before being asked keeps its node injections and its own balance rows,
   * and this happens whenever a Solver attached to it (e.g., the one of a
@@ -2827,8 +2829,8 @@ class UCBlock : public Block
  void update_balance_row( Index c , Index n , Index i , Index node ,
 			  bool reactive );
 
- /// asks each NetworkBlock to leave its balance rows to UCBlock, if bit 0
- /// of \p stvv (a SimpleConfiguration< int >) is set
+ /// asks each NetworkBlock to leave its balance rows to UCBlock, unless
+ /// \p stvv is a SimpleConfiguration< int > whose bit 0 is 0
 
  void ask_balance_in_father( Configuration * stvv );
 

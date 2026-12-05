@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- the balance rows of the networks are in UCBlock by default, i.e., when
+  the f_static_variables_Configuration of its BlockConfig is not a
+  SimpleConfiguration< int > whose bit 0 is 0: a NetworkBlock whose
+  formulation allows it has then no node injections, and one row and one
+  column less per node and time instant
+
 ### Added
 
 - the data (version 2026-12-02b) hold also the cases of Man0euVRE as
