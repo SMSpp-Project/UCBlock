@@ -168,6 +168,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   system, instead of in a child process made by `fork()` where there is
   one; a crash of a case stops the test, which ctest reports
 
+### Removed
+
+- the profiling build of `ThermalUnitExtDPSolver` and of the transition with
+  reserve of `ThermalUnitDPSolverBase` (the macro `TUEDPS_PROFILE`, the
+  `TUEDPS_*` switches it read from the environment and its counters), with
+  the two constructions of the transition that only those switches reached,
+  the parametric sweep on six forms and the subdivision from seed points;
+  what the solvers compute in a normal build is unchanged
+
 ### Fixed
 
 - `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver`: the pointwise

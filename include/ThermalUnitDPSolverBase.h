@@ -628,7 +628,7 @@ class ThermalUnitDPSolverBase : public Solver
 
  // -- reusable scratch for the PQ machinery --------------------------- //
  // static thread_local so the per-source sweeps of the parallel base
- // solver (parDP) can call sliding_min()/sliding_min_corr() concurrently
+ // solver (TUparDP) can call sliding_min()/sliding_min_corr() concurrently
  // without racing on shared scratch; for the single-threaded run-length
  // solver the semantics are identical (one thread, storage merely recycled)
  static thread_local std::vector< PQFun > m_pqpool;  ///< spare PQFun storage
@@ -641,29 +641,6 @@ class ThermalUnitDPSolverBase : public Solver
 /*--------------------------------------------------------------------------*/
 
 };  // end( namespace SMSpp_di_unipi_it )
-
-/*--------------------------------------------------------------------------*/
-/*----------------- diagnostic profiling counters --------------------------*/
-/*--------------------------------------------------------------------------*/
-// Only compiled when TUEDPS_PROFILE > 0 (dev instrumentation, 0 in
-// production). These counters are shared by the reserve machinery /
-// sliding_min_corr() (ThermalUnitDPSolverBase.cpp) and compute()'s
-// cumulative PROF print (ThermalUnitExtDPSolver.cpp), so they need a single
-// storage across the two translation units; inline variables give exactly
-// one definition. Each of those two .cpp #defines TUEDPS_PROFILE *before*
-// including this header, so this block is compiled only there, and only
-// when profiling is on.
-
-#if defined( TUEDPS_PROFILE ) && TUEDPS_PROFILE
-namespace SMSpp_di_unipi_it
-{
- inline unsigned long g_smc = 0 , g_gmin = 0 , g_node = 0 ,
-                      g_Fsum = 0 , g_Fmax = 0 , g_pieces = 0 ,
-                      g_gmin_bite = 0 , g_smc_bite = 0 , g_fast = 0 ,
-                      g_param_calls = 0 , g_param_bad = 0 , g_param_pcs = 0;
- inline double g_param_maxdev = 0 , g_param_ormaxdev = 0 , g_gmin_maxdev = 0;
-}
-#endif
 
 #endif  /* ThermalUnitDPSolverBase.h included */
 
