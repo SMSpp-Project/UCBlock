@@ -784,18 +784,18 @@ void ThermalUnitDPSolver::compute_EDPs( void )
   };
 
 #if TUDPS_PARALLEL
- // resolve the number of workers from intMaxThread (0 = all cores) and go
- // parallel only if it is worth more than one worker and the horizon is large
- // enough for the thread overhead to pay off
- const long nw = f_max_thread > 0 ? long( f_max_thread )
-                : std::max< long >( 1 , std::thread::hardware_concurrency() );
+ // the workers are intMaxThread, at most the cores (0 or 1 = serial, as for
+ // every Solver), and the path is parallel only if there are more than one
+ // and the horizon is long enough for the thread overhead to pay off
+ const long ncores = std::max< long >( 1 ,
+                                      std::thread::hardware_concurrency() );
+ const long nw = std::min< long >( std::max( f_max_thread , 1 ) , ncores );
  if( ( nw > 1 ) && ( long( time_horizon ) >= long( f_par_min_n ) ) ) {
   // the ParallelFor (hence its worker threads) is created once per solver
   // instance and reused: re-creating it per call would spawn/join threads
   // every time and tank performance. blocking workers (default) sleep idle
   if( ! f_pf )
-   f_pf = std::make_unique< ff::ParallelFor >(
-           std::max< long >( 1 , std::thread::hardware_concurrency() ) );
+   f_pf = std::make_unique< ff::ParallelFor >( ncores );
   // one cost scratch per worker, reused across calls and iterations
   if( long( f_tcost.size() ) < nw )
    f_tcost.resize( nw );

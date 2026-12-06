@@ -173,9 +173,10 @@
  * would not be convex. A state is only compared with the states whose label
  * dominates its own and whose domain meets its own, which are the only ones
  * that can remove a part of it. The surviving states are typically few, and
- * therefore the method often runs in a time close to linear in \f$ T \f$;
- * however, in the worst case their number grows linearly with \f$ t \f$
- * (times the number of labels).
+ * therefore the time usually grows much slower than in the worst case (as
+ * about \f$ T^{1.7} \f$ on single units of 96 to 2976 periods, against
+ * about \f$ T^2 \f$ for ThermalUnitDPSolver); however, in the worst case
+ * their number grows linearly with \f$ t \f$ (times the number of labels).
  *
  * <b>Bounding.</b> Before the domination, the states are also pruned by
  * bounds, as in a branch-and-bound. Let
