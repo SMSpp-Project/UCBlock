@@ -98,13 +98,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `ThermalUnitDPSolver` reads `intMaxThread` as every Solver does: 0, the
-  default, or 1 keep the economic dispatches on the calling thread, and k > 1
-  runs them on k FastFlow workers, at most the number of cores; before, 0
-  meant all the cores, and hence with the defaults the horizons of at least
-  `intParMinN` (768) periods were solved on all of them. A configuration that
-  wants the parallel dispatches now sets `intMaxThread` to the number of
-  workers
+- the default of `intMaxThread` of `ThermalUnitDPSolver` is 1, as for every
+  Solver, i.e., the economic dispatches stay on the calling thread, where
+  it was 0, i.e., all the cores, and hence with the defaults the horizons of
+  at least `intParMinN` (768) periods were solved on all of them; 0 still
+  asks all the cores, and k > 1 runs them on k FastFlow workers, at most
+  the number of cores
 
 - `ThermalUnitBlock::set_path_solution()` tells whether an arc is in the
   path of the schedule from its ends in O(1), rather than searching the list

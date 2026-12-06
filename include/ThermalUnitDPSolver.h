@@ -56,15 +56,15 @@
 /* If TUDPS_PARALLEL > 0, the (independent) per-ON-node Economic Dispatch
  * solves in compute_EDPs() can be run in parallel with FastFlow; the actual
  * number of workers is controlled at run time by the intMaxThread parameter
- * (0, the default, or 1 = serial, as for every Solver; k > 1 = k workers, at
- * most the number of cores). Set to 0 in build setups where FastFlow is not
- * available. */
+ * (1, the default, = serial; k > 1 = k workers, at most the number of cores;
+ * 0 = one per core, see ThinComputeInterface::max_thread()). Set to 0 in
+ * build setups where FastFlow is not available. */
 
 #ifndef TUDPS_PAR_MIN_N
  #define TUDPS_PAR_MIN_N 768
 #endif
 /* Default time horizon below which compute_EDPs() stays serial even with
- * intMaxThread > 1: the thread-dispatch overhead is not amortised on short
+ * intMaxThread != 1: the thread-dispatch overhead is not amortised on short
  * horizons (benchmarks on 8 cores put the serial/parallel break-even around
  * 600 time steps, so this is set conservatively above it). It is only the
  * default of the run-time intParMinN parameter (see below); set intParMinN in
@@ -226,7 +226,7 @@ namespace SMSpp_di_unipi_it
  * variable is not positive (or if a fixing forces it); the value is then
  * multiplied by the scale factor. Note that the economic dispatches of the
  * different on nodes are independent, and hence they are solved in parallel
- * when intMaxThread > 1 and the horizon is long enough [see intParMinN].
+ * when intMaxThread != 1 and the horizon is long enough [see intParMinN].
  *
  * <b>Complexity.</b> The graph has \f$ O( T ) \f$ nodes and \f$ O( T^2 )
  * \f$ arcs, and the shortest path costs \f$ O( T^2 ) \f$. Without the
@@ -912,7 +912,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
                                             ///< it acts as an ON node
  Index ed_pool_th{ 0 };            ///< time horizon the ED pool was built for
 
- int f_max_thread{ 0 };  ///< intMaxThread: 0 or 1 = serial, k = k workers
+ int f_max_thread{ 1 };  ///< intMaxThread: 1 = serial, 0 = all the cores
  int f_par_min_n{ TUDPS_PAR_MIN_N };  ///< intParMinN: min horizon for parallel
  int f_bound_prune{ 0 };              ///< intBoundPrune: the search by bounds
 
