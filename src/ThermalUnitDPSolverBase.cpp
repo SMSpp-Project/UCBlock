@@ -51,6 +51,8 @@ thread_local std::vector< ThermalUnitDPSolverBase::PQFun >
  ThermalUnitDPSolverBase::m_pqpool;
 thread_local ThermalUnitDPSolverBase::PQFun
  ThermalUnitDPSolverBase::m_raw;
+thread_local ThermalUnitDPSolverBase::PQFun
+ ThermalUnitDPSolverBase::m_Fwin;
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- SHARED DATA LOADING ----------------------------*/
@@ -2809,6 +2811,115 @@ double ThermalUnitDPSolverBase::reserve_corr_argmin(
  return( bestq );
 
  }  // end( ThermalUnitDPSolverBase::reserve_corr_argmin )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::fill_reactive_delta( void )
+{
+ // the commitment-gated reactive box [Qmin_off,Qmax_off] widens to
+ // [Qmin_off+Qmin_on,Qmax_off+Qmax_on] when the unit is on, so being on
+ // earns, over the off-state reward folded into Q_star (computed on the off
+ // box), an extra Delta_t = r_on_t - r_off_t per on-period, a constant added
+ // to the fixed cost of every on-period. reactive_delta is always sized to
+ // the horizon (zero when the box is not gated or the unit carries no
+ // reactive power), so the DP can add it unconditionally
+ reactive_delta.assign( time_horizon , 0.0 );
+ if( reactive_linear_term.empty() ||
+     ( reactive_min_on.empty() && reactive_max_on.empty() ) )
+  return;
+ for( Index t = 0 ; t < time_horizon ; ++t ) {
+  const double c = reactive_linear_term[ t ];
+  const double lo_off = reactive_min[ t ] , hi_off = reactive_max[ t ];
+  const double lo_on = lo_off +
+   ( reactive_min_on.empty() ? 0.0 : reactive_min_on[ t ] );
+  const double hi_on = hi_off +
+   ( reactive_max_on.empty() ? 0.0 : reactive_max_on[ t ] );
+  reactive_delta[ t ] = std::min( c * lo_on , c * hi_on ) -
+                        std::min( c * lo_off , c * hi_off );
+  }
+ }
+
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitDPSolverBase::move_step( const PQFun & F , Index t ,
+                                         const OnMove & mv , double lo ,
+                                         double hi , double acap ,
+                                         PQFun & out )
+{
+ out.clear();
+ sliding_min_corr( F , delta_ramp_up[ t ] , delta_ramp_down[ t ] ,
+                   std::max( lo , mv.lo ) , std::min( hi , mv.hi ) , t ,
+                   out , acap , mv.win_up , mv.win_down );
+ if( out.empty() )
+  return( false );
+ add_quadratic( out , quad_term[ t ] , linear_term[ t ] ,
+                const_term[ t ] + reactive_delta[ t ] + mv.cost );
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::move_steps( const PQFun & F , Index t ,
+                                          const std::vector< OnMove > & mv ,
+                                          double lo , double hi , double acap ,
+                                          std::vector< PQFun > & out )
+{
+ const auto same_win = [ & ]( std::size_t x , std::size_t y ) {
+  return( ( mv[ x ].win_up == mv[ y ].win_up ) &&
+          ( mv[ x ].win_down == mv[ y ].win_down ) );
+  };
+
+ out.resize( mv.size() );
+ for( std::size_t k = 0 ; k < mv.size() ; ++k ) {
+  PQFun & G = out[ k ];
+  G = pool_take();
+  const bool grp_prev = ( k > 0 ) && same_win( k - 1 , k );
+  const bool grp_next = ( k + 1 < mv.size() ) && same_win( k , k + 1 );
+  if( ! ( grp_prev || grp_next ) ) {
+   move_step( F , t , mv[ k ] , lo , hi , acap , G );
+   continue;
+   }
+  // the first move of a group computes the minimum over the hull of the
+  // ranges of the group, which each move of it restricts to its own
+  if( ! grp_prev ) {
+   double hlo = mv[ k ].lo , hhi = mv[ k ].hi;
+   for( std::size_t k2 = k + 1 ; ( k2 < mv.size() ) && same_win( k , k2 ) ;
+        ++k2 ) {
+    hlo = std::min( hlo , mv[ k2 ].lo );
+    hhi = std::max( hhi , mv[ k2 ].hi );
+    }
+   m_Fwin.clear();
+   sliding_min_corr( F , delta_ramp_up[ t ] , delta_ramp_down[ t ] ,
+                     std::max( lo , hlo ) , std::min( hi , hhi ) , t ,
+                     m_Fwin , acap , mv[ k ].win_up , mv[ k ].win_down );
+   }
+  const double l = std::max( lo , mv[ k ].lo );
+  const double r = std::min( hi , mv[ k ].hi );
+  for( const auto & pc : m_Fwin ) {
+   const double pl = std::max( pc.left , l );
+   const double pr = std::min( pc.right , r );
+   if( ( pl < pr - 1e-15 ) || ( G.empty() && ( pl <= pr + 1e-12 ) ) )
+    G.push_back( { pc.alfa , pc.beta , pc.gamma , pl , std::max( pl , pr ) } );
+   }
+  if( ! G.empty() )
+   add_quadratic( G , quad_term[ t ] , linear_term[ t ] ,
+                  const_term[ t ] + reactive_delta[ t ] + mv[ k ].cost );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+// The single move of a thermal unit: the window of the scheduled move is the
+// ramp of the step, which for the step t-1 -> t is indexed by t (the step
+// from the initial state into t = 0 by 0).
+
+void ThermalUnitDPSolverBase::on_moves( Index t , Index lab ,
+                                        std::vector< OnMove > & mv ) const
+{
+ mv.push_back( { 0 , delta_ramp_up[ t ] , delta_ramp_down[ t ] , 0.0 ,
+                 - TUEDPINF , TUEDPINF , 0 } );
+ }
 
 /*--------------------------------------------------------------------------*/
 /*--------------- End File ThermalUnitDPSolverBase.cpp ---------------------*/

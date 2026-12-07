@@ -446,42 +446,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   double argmin_p;
  };
 
-/*--------------------------------------------------------------------------*/
- /// one on->on move out of an on-state, as returned by on_moves()
- /** The step from \f$ t - 1 \f$ to \f$ t \f$ of a unit that stays on:
-  *
-  * - lab : the label of the on-state the move lands in;
-  *
-  * - win_up, win_down : the window \f$ \omega^+_j \f$, \f$ \omega^-_j \f$ of
-  *   the scheduled move, \f$ -\omega^-_j \leq p^{ac}_t - p^{ac}_{t-1} \leq
-  *   \omega^+_j \f$; the ramp terms of the reserve band are always those of
-  *   the ramp of the step, so that a window narrower than the ramp limits the
-  *   move without limiting the reserve;
-  *
-  * - cost : a constant cost of the move;
-  *
-  * - lo, hi : the range \f$ [ p^{lo}_j , p^{hi}_j ] \f$ the power \f$ p^{ac}_t
-  *   \f$ is restricted to, on top of \f$ [ P^{mn}_t , P^{mx}_t ] \f$;
-  *
-  * - tag : an integer that the DP records, for each on instant of the
-  *   optimal schedule, as the move taken to reach it [see U_move], and
-  *   that a derived solver uses to recover the Variable it has on top of
-  *   those of the ThermalUnitBlock.
-  *
-  * A window may exclude 0 (the move must then go upwards, or downwards),
-  * and it may be a single point, \f$ -\omega^-_j = \omega^+_j \f$: the move is
-  * then
-  * exactly \f$ \omega^+_j \f$, i.e., the value function is translated. */
-
- struct OnMove {
-  Index lab;
-  double win_up;
-  double win_down;
-  double cost;
-  double lo;
-  double hi;
-  int tag;
- };
 
 /*--------------------------------------------------------------------------*/
  /// how an on-state has been reached, for the backward pass
@@ -549,135 +513,14 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  void build_solution( void );
 
 /*--------------------------------------------------------------------------*/
-/*------------------------- THE LABELS OF THE STATES -----------------------*/
+/*----------------------- THE BOUND OF THE COMPLETION ----------------------*/
 /*--------------------------------------------------------------------------*/
-/** @name The labels of the states
+/** @name The bound of the completion
  *
- * Each state of the DP carries, on top of the run-length \f$ \tau \f$ of
- * an on-state, a label: a small integer recording the extra history a
- * derived unit needs to enforce its own temporal constraints. A thermal
- * unit needs none, and all its states have label 0; a nuclear unit labels
- * its states by its mode, by how long it is still locked out from
- * modulating, by the band of its output and by the counters of the day
- * [see NuclearUnitExtDPSolver]. The DP itself is the same for every unit: it
- * only asks the methods below which labels exist, which moves leave an
- * on-state, how a label evolves across the off-states and which label is
- * at least as good as another one. Every move is a sliding minimum over its
- * own window, so the value functions stay convex piecewise quadratic, and
- * the states with different labels are never merged: each keeps its own
- * function, and the domination pruning discards the redundant ones.
- *
- * The label of an on-state at \f$ t \f$ is the one after the decision
- * taken at \f$ t \f$, i.e., the one entering \f$ t + 1 \f$; the same holds
- * for the label of an off-state.
+ * The labels of the states and the moves out of them [see
+ * ThermalUnitDPSolverBase] are those of every DP of a ThermalUnitBlock; the
+ * methods below are those that the bounding of this DP adds to them.
  *  @{ */
-
- /// the label that forbids a shut-down or a restart
- /** Returned by shut_label() when the unit cannot shut down after being on
-  * with that label (e.g., in the middle of a modulation), and by
-  * start_label() when it cannot restart with that off-label (e.g., when the
-  * start-ups of the day are exhausted). */
- static constexpr Index NO_LABEL = Index( -1 );
-
- /// number of distinct labels of the on-states
- virtual Index on_labels( void ) const { return( 1 ); }
-
- /// number of distinct labels of the off-states
- virtual Index off_labels( void ) const { return( 1 ); }
-
- /// label of the state entering the time instant 0
- /** It is the label of the (on- or off-) state of the unit at the end of
-  * the instant -1, the initial condition. */
- virtual Index init_label( void ) const { return( 0 ); }
-
- /// the moves out of an on-state with label \p lab at \p t - 1
- /** Appends to \p mv the moves the unit can take from an on-state with
-  * label \p lab at \p t - 1 to an on-state at \p t (for \p t == 0 the
-  * predecessor is the initial state, whose label is init_label()). The
-  * default is the single move of a thermal unit, whose window is the ramp
-  * \f$ [ -\Delta^-_t , \Delta^+_t ] \f$ of the step. */
- virtual void on_moves( Index t , Index lab ,
-                        std::vector< OnMove > & mv ) const;
-
- /// label of the off-state of a unit shutting down after being on at \p t
- /** \p lab is the label of the on-state at \p t, the result the label of
-  * the off-state at \p t + 1, or NO_LABEL if the shut-down is forbidden. */
- virtual Index shut_label( Index t , Index lab ) const { return( 0 ); }
-
- /// label of an off-state after \p k idle instants
- /** \p e is the label of the off-state entering \p t, the result the label
-  * after the \p k idle instants \p t , ... , \p t + \p k - 1, i.e., the
-  * one entering \p t + \p k. */
- virtual Index idle_label( Index t , Index e , Index k ) const {
-  return( 0 );
-  }
-
- /// label of the on-state of a unit restarting at \p t
- /** \p e is the label of the off-state entering \p t; NO_LABEL if the
-  * restart is forbidden. */
- virtual Index start_label( Index t , Index e ) const { return( 0 ); }
-
-/*--------------------------------------------------------------------------*/
- /// the labels of the on-states of a unit restarting at \p t
- /** Fills \p ls with the on-states that a unit restarting at \p t out of the
-  * off-state with label \p e may land in: each entry is a label and the
-  * range of the landing power that goes with it, and the ranges of two
-  * entries only meet at their endpoints. The default is the single label of
-  * start_label() over the whole range, which is what a unit whose rules do
-  * not depend on the power it restarts at needs; a rule that does, such as
-  * one whose labels say in which band of its range the output is, returns
-  * one entry per band. */
-
- virtual void start_labels( Index t , Index e ,
-                            std::vector< std::pair< Index ,
-                                     std::pair< double , double > > > & ls )
-  const {
-  ls.clear();
-  const Index lab = start_label( t , e );
-  if( lab != NO_LABEL )
-   ls.push_back( { lab , { - TUEDPINF , TUEDPINF } } );
-  }
-
- /// true if label \p a is at least as good as label \p b for the future
- /** An on-state with label \p a can then take at least all the moves, the
-  * start-ups after a shut-down and the shut-downs an on-state with label
-  * \p b can, now and later, landing in labels that are again at least as
-  * good, which is what allows the former to prune the latter when its value
-  * function is pointwise not larger [see the file comment]. */
- virtual bool label_dominates( Index a , Index b ) const { return( true ); }
-
- /// true if the domination may also trim the domain of a state
- /** If true, an on-state loses the part of its domain where another one,
-  * whose label and run-length allow it to prune it, is not larger (the
-  * domination argument being pointwise in the power), which may split it
-  * into two states. This matters when the domains of the value functions
-  * are narrow and shifted with respect to each other, e.g., with moves at
-  * the full ramp; for a thermal unit, whose value functions span the whole
-  * reachable range, it is false. */
- virtual bool trim_domination( void ) const { return( false ); }
-
- /// a lower bound on the cost of the moves into instant \p t
- /** Not larger than the cost of any move out of any label into \p t; the
-  * bounding of the states [see the file comment] adds it when it is
-  * negative. The default 0 is right for the moves of a thermal unit, whose
-  * cost is 0, and for any derived unit whose moves cost at least 0. */
- virtual double min_move_cost( Index t ) const { return( 0 ); }
-
- /// true if an on-state with label \p lab at \p t can keep its output
- /** True if a unit in an on-state with label \p lab at \p t can stay on at
-  * the same output at all the instants after \p t, as far as its rules go
-  * (the bounds of the output, the commitment fixed off and the costs are
-  * checked by the DP): the bounding takes the cost of this schedule as an
-  * upper bound of the optimal value [see the file comment]. The default is
-  * true, the window of the single move of a thermal unit containing 0. */
- virtual bool can_hold( Index t , Index lab ) const { return( true ); }
-
- /// the constant cost of the move with tag \p tag into instant \p t
- /** The cost that on_moves() gives, at the current data, to the move with
-  * tag \p tag into \p t: the bounding uses it to price the schedule of the
-  * previous run with the current costs [see the file comment]. The default
-  * 0 is that of the single move of a thermal unit. */
- virtual double tag_cost( Index t , int tag ) const { return( 0 ); }
 
  /// prepares the bound of completion_bound(), at the start of a run
  /** Called by run_DP() before the first instant with, for each instant,
@@ -754,7 +597,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< bool >   f_prev_U;
  std::vector< int >    f_prev_move;
  bool                  f_prev_ok{ false };
- PQFun                 m_Fwin;   ///< the minimum shared by moves of a window
+ std::vector< PQFun >  m_stepF;  ///< the value functions of move_steps()
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >
@@ -812,17 +655,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< int > f_any_pred;
  std::vector< Index > f_any_lab;
 
- // ---- output ---------------------------------------------------------- //
-
- /// power profile of the optimal schedule, as filled by build_solution()
- std::vector< double > P;
- /// commitment profile of the optimal schedule, as filled by build_solution()
- std::vector< bool >   U;
- /// for each on instant of the optimal schedule, the label of the on-state
- /// and the tag of the move taken to reach it (-1 for a restart), as filled
- /// by build_solution(); meaningless where the unit is off
- std::vector< Index > U_lab;
- std::vector< int >   U_move;
 
  SMSpp_insert_in_factory_h;
 

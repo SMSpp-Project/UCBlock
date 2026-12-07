@@ -769,16 +769,6 @@ void ThermalUnitExtDPSolver::dump_states_at( Index t , double p ) const
 /*------------------------- THE LABELS OF THE STATES -----------------------*/
 /*--------------------------------------------------------------------------*/
 
-// The single move of a thermal unit: the window of the scheduled move is the
-// ramp of the step, which for the step t-1 -> t is indexed by t (the step
-// from the initial state into t = 0 by 0).
-
-void ThermalUnitExtDPSolver::on_moves( Index t , Index lab ,
-                                      std::vector< OnMove > & mv ) const
-{
- mv.push_back( { 0 , delta_ramp_up[ t ] , delta_ramp_down[ t ] , 0.0 ,
-                 - TUEDPINF , TUEDPINF , 0 } );
- }
 
 /*--------------------------------------------------------------------------*/
 
@@ -992,26 +982,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
                        ( ! eff_disc[ 0 ].empty() ) ) ?
                      initial_reserve_discount( max_power[ 0 ] ) : PQFun();
 
- // reactive on-increment: when the reactive box is commitment-gated
- // ([Qmin_off,Qmax_off] widened by [Qmin_on,Qmax_on] while on), being on
- // earns, on top of the off-state reward accumulated into Q_star
- // (computed on the off box, unchanged), an extra
- // Delta_t = r_on_t - r_off_t per on-period. It is a constant, folded
- // into const_term at each on-period site below. Zero (empty vectors)
- // recovers the plain separable reactive constant.
- std::vector< double > reactive_delta( n , 0.0 );
- if( ( ! reactive_linear_term.empty() ) &&
-     ( ( ! reactive_min_on.empty() ) || ( ! reactive_max_on.empty() ) ) )
-  for( Index t = 0 ; t < n ; ++t ) {
-   const double c = reactive_linear_term[ t ];
-   const double lo_off = reactive_min[ t ] , hi_off = reactive_max[ t ];
-   const double lo_on = lo_off +
-    ( reactive_min_on.empty() ? 0.0 : reactive_min_on[ t ] );
-   const double hi_on = hi_off +
-    ( reactive_max_on.empty() ? 0.0 : reactive_max_on[ t ] );
-   reactive_delta[ t ] = std::min( c * lo_on , c * hi_on ) -
-                         std::min( c * lo_off , c * hi_off );
-   }
+ // the reactive on-increment, a constant folded into const_term at each
+ // on-period site below
+ fill_reactive_delta();
 
  // bounding: a state that no completion can take below a feasible schedule
  // is useless. f_lbsuf[ t ] is a lower bound on the cost of the instants
@@ -1477,8 +1450,6 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    }
   else {                               // re-run the closing transition capped
-   const double ru_prev = delta_ramp_up  [ t ];
-   const double rd_prev = delta_ramp_down[ t ];
    PQFun Fsd;   // g0 under sd_hi is folded into corr (acap=sd_hi)
    for( std::size_t i = 0 ; i < f_F[ t - 1 ].size() ; ++i ) {
     const Index tau = f_tau[ t - 1 ][ i ] + 1;   // this closing period is on
@@ -1487,14 +1458,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
     on_moves( t , f_link[ t - 1 ][ i ].lab , m_moves );
     for( std::size_t k = 0 ; k < m_moves.size() ; ++k ) {
      const OnMove & mv = m_moves[ k ];
-     Fsd.clear();
      // acap = sd_hi (shut-down band)
-     sliding_min_corr( f_F[ t - 1 ][ i ] , ru_prev , rd_prev ,
-                       std::max( Plo , mv.lo ) , std::min( sd_hi , mv.hi ) ,
-                       t , Fsd , sd_hi , mv.win_up , mv.win_down );
-     if( Fsd.empty() ) continue;
-     add_quadratic( Fsd , quad_term[ t ] , linear_term[ t ] ,
-                    const_term[ t ] + reactive_delta[ t ] + mv.cost );
+     if( ! move_step( f_F[ t - 1 ][ i ] , t , mv , Plo , sd_hi , sd_hi ,
+                      Fsd ) )
+      continue;
      auto [ v , p ] = min_over( Fsd , Plo , sd_hi );
      upd( shut_label( t , mv.lab ) , v , tau , p ,
           OnLink{ mv.lab , i , 0 , mv.tag , mv.win_up , mv.win_down } );
@@ -1849,8 +1816,6 @@ void ThermalUnitExtDPSolver::run_DP( void )
   // tau=1 and (b) the moves out of each surviving entry at t-1
   double Plo = min_power[ t ];
   double Phi = max_power[ t ];
-  double ru_prev = delta_ramp_up  [ t ];
-  double rd_prev = delta_ramp_down[ t ];
 
   // per-step build buffers: reused member scratch (cleared, capacity kept)
   m_new_F   .clear();
@@ -1915,56 +1880,20 @@ void ThermalUnitExtDPSolver::run_DP( void )
        ( ! fixed_off( t ) ) && ( i < f_F[ t - 1 ].size() ) ; ++i ) {
    m_moves.clear();
    on_moves( t , f_link[ t - 1 ][ i ].lab , m_moves );
-   const auto same_win = [ & ]( std::size_t x , std::size_t y ) {
-    return( ( m_moves[ x ].win_up == m_moves[ y ].win_up ) &&
-            ( m_moves[ x ].win_down == m_moves[ y ].win_down ) );
-    };
+   // the moves out of its label [see move_steps()], each continuing the
+   // on-run with the residual-ramp reserve penalty folded into the
+   // minimisation over its window, the tent of the reserve being the ramp
+   // of the step (the plain sliding minimum when no reserve is rewarded at
+   // t, keeping energy-only bit-identical)
+   move_steps( f_F[ t - 1 ][ i ] , t , m_moves , Plo , Phi , -1.0 ,
+               m_stepF );
    for( std::size_t k = 0 ; k < m_moves.size() ; ++k ) {
     const OnMove & mv = m_moves[ k ];
-    PQFun F = pool_take();
-    // interior on->on step with the residual-ramp reserve penalty corr
-    // folded into the minimisation over the window of the move, the tent of
-    // the reserve being the ramp of the step (falls back to the plain
-    // sliding_min when no reserve is rewarded at t, keeping energy-only
-    // bit-identical). Consecutive moves with the same window, which differ
-    // only in their ranges (the parts of a split by the landing output),
-    // share one minimisation over the hull of their ranges, restricted to
-    // the range of each: the minimum at an output does not depend on the
-    // range
-    const bool grp_prev = ( k > 0 ) && same_win( k - 1 , k );
-    const bool grp_next = ( k + 1 < m_moves.size() ) && same_win( k , k + 1 );
-    if( grp_next && ( ! grp_prev ) ) {
-     double hlo = mv.lo , hhi = mv.hi;
-     for( std::size_t k2 = k + 1 ;
-          ( k2 < m_moves.size() ) && same_win( k , k2 ) ; ++k2 ) {
-      hlo = std::min( hlo , m_moves[ k2 ].lo );
-      hhi = std::max( hhi , m_moves[ k2 ].hi );
-      }
-     m_Fwin.clear();
-     sliding_min_corr( f_F[ t - 1 ][ i ] , ru_prev , rd_prev ,
-                       std::max( Plo , hlo ) , std::min( Phi , hhi ) ,
-                       t , m_Fwin , -1.0 , mv.win_up , mv.win_down );
-     }
-    if( grp_prev || grp_next ) {
-     const double l = std::max( Plo , mv.lo ) , r = std::min( Phi , mv.hi );
-     for( const auto & pc : m_Fwin ) {
-      const double pl = std::max( pc.left , l );
-      const double pr = std::min( pc.right , r );
-      if( ( pl < pr - 1e-15 ) || ( F.empty() && ( pl <= pr + 1e-12 ) ) )
-       F.push_back( { pc.alfa , pc.beta , pc.gamma , pl ,
-                      std::max( pl , pr ) } );
-      }
-     }
-    else
-     sliding_min_corr( f_F[ t - 1 ][ i ] , ru_prev , rd_prev ,
-                       std::max( Plo , mv.lo ) , std::min( Phi , mv.hi ) ,
-                       t , F , -1.0 , mv.win_up , mv.win_down );
+    PQFun F = std::move( m_stepF[ k ] );
     if( F.empty() ) {           // intersection with [Plo, Phi] empty
      pool_give( F );            // hand the unused buffer back to the pool
      continue;
      }
-    add_quadratic( F , quad_term[ t ] , linear_term[ t ] ,
-                   const_term[ t ] + reactive_delta[ t ] + mv.cost );
     // g^0 for period t is folded into corr (=g(p,min(A,B))) inside
     // sliding_min_corr, so no separate eff_disc add here (keeps F
     // exactly convex).

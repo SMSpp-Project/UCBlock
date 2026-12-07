@@ -1289,34 +1289,6 @@ void ThermalUnitDPSolver::load_parameters( void )
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolver::fill_reactive_delta( void )
-{
- // the commitment-gated reactive box [Qmin_off,Qmax_off] widens to
- // [Qmin_off+Qmin_on,Qmax_off+Qmax_on] when the unit is on, so being on
- // earns, over the off-state reward folded into Q_star (computed on the off
- // box), an extra Delta_t = r_on_t - r_off_t per on-period, a constant added
- // to the fixed cost of every on-period. reactive_delta is always sized to
- // the horizon (zero when the box is not gated or the unit carries no
- // reactive power), so the build_graph() fixed-cost accumulation can add it
- // unconditionally
- reactive_delta.assign( time_horizon , 0.0 );
- if( reactive_linear_term.empty() ||
-     ( reactive_min_on.empty() && reactive_max_on.empty() ) )
-  return;
- for( Index t = 0 ; t < time_horizon ; ++t ) {
-  const double c = reactive_linear_term[ t ];
-  const double lo_off = reactive_min[ t ] , hi_off = reactive_max[ t ];
-  const double lo_on = lo_off +
-   ( reactive_min_on.empty() ? 0.0 : reactive_min_on[ t ] );
-  const double hi_on = hi_off +
-   ( reactive_max_on.empty() ? 0.0 : reactive_max_on[ t ] );
-  reactive_delta[ t ] = std::min( c * lo_on , c * hi_on ) -
-                        std::min( c * lo_off , c * hi_off );
-  }
- }
-
-/*--------------------------------------------------------------------------*/
-
 void ThermalUnitDPSolver::load_fixings( void )
 {
  f_has_fixings = f_must_build = f_no_build = false;

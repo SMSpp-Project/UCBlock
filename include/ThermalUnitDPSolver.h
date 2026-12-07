@@ -881,12 +881,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  // is its dualized linear cost (empty if the unit has no reactive power).
  // The off-box reward is priced as the constant Q_star; when the box is
  // gated (the _on vectors are non-empty) the per-on-period increment
- // reactive_delta[t] = r_on - r_off is added to the fixed cost of every
- // on-period. fill_reactive_delta() (re)builds reactive_delta from the
- // current reactive price and boxes.
- std::vector< double > reactive_delta;
-
- void fill_reactive_delta( void );
+ // reactive_delta[t] = r_on - r_off of ThermalUnitDPSolverBase is added to
+ // the fixed cost of every on-period [see fill_reactive_delta()].
 
  /// the reserve terms of the instants with no on predecessor, as PQFuns
  /** eff_disc[ t ] and eff_disc_su[ t ] are
@@ -942,8 +938,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  std::vector< std::vector< double > > f_tcost;
 #endif
 
- std::vector< double > P;          ///< power values
- std::vector< bool > U;            ///< commitment values
+ // the schedule recovered (P, U) is that of ThermalUnitDPSolverBase
 
  SMSpp_insert_in_factory_h;
 
