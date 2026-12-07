@@ -56,8 +56,9 @@
 /* If TUDPS_PARALLEL > 0, the (independent) per-ON-node Economic Dispatch
  * solves in compute_EDPs() can be run in parallel with FastFlow; the actual
  * number of workers is controlled at run time by the intMaxThread parameter
- * (0 = use all available cores, 1 = serial, k = k workers). Set to 0 in build
- * setups where FastFlow is not available (e.g. the plain makefiles). */
+ * (1, the default, = serial; k > 1 = k workers, at most the number of cores;
+ * 0 = one per core, see ThinComputeInterface::max_thread()). Set to 0 in
+ * build setups where FastFlow is not available. */
 
 #ifndef TUDPS_PAR_MIN_N
  #define TUDPS_PAR_MIN_N 768
@@ -225,7 +226,19 @@ namespace SMSpp_di_unipi_it
  * variable is not positive (or if a fixing forces it); the value is then
  * multiplied by the scale factor. Note that the economic dispatches of the
  * different on nodes are independent, and hence they are solved in parallel
- * when the horizon is long enough [see intParMinN].
+ * when intMaxThread != 1 and the horizon is long enough [see intParMinN].
+ *
+ * <b>Complexity.</b> The graph has \f$ O( T ) \f$ nodes and \f$ O( T^2 )
+ * \f$ arcs, and the shortest path costs \f$ O( T^2 ) \f$. Without the
+ * reserves, the value function of the economic dispatch of the on-interval
+ * from \f$ h \f$ to \f$ k \f$ is convex and piecewise quadratic with at
+ * most \f$ 2( k - h ) \f$ breakpoints, since each step of the sliding
+ * minimum adds at most 2 of them; hence the step from \f$ k \f$ to \f$ k +
+ * 1 \f$ costs \f$ O( k - h ) \f$, the sweep of the on node \f$ h \f$
+ * costs \f$ O( T^2 ) \f$, and the \f$ T \f$ sweeps cost \f$ O( T^3 )
+ * \f$, which dominates. With intBoundPrune nonzero the sweeps of the nodes
+ * that cannot be on an optimal path are skipped or stopped, which does not
+ * change the worst case.
  *
  * <b>Bounding.</b> If intBoundPrune is nonzero the graph is searched as in a
  * branch-and-bound: the economic dispatches of the nodes that cannot be on
@@ -868,12 +881,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  // is its dualized linear cost (empty if the unit has no reactive power).
  // The off-box reward is priced as the constant Q_star; when the box is
  // gated (the _on vectors are non-empty) the per-on-period increment
- // reactive_delta[t] = r_on - r_off is added to the fixed cost of every
- // on-period. fill_reactive_delta() (re)builds reactive_delta from the
- // current reactive price and boxes.
- std::vector< double > reactive_delta;
-
- void fill_reactive_delta( void );
+ // reactive_delta[t] = r_on - r_off of ThermalUnitDPSolverBase is added to
+ // the fixed cost of every on-period [see fill_reactive_delta()].
 
  /// the reserve terms of the instants with no on predecessor, as PQFuns
  /** eff_disc[ t ] and eff_disc_su[ t ] are
@@ -899,7 +908,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
                                             ///< it acts as an ON node
  Index ed_pool_th{ 0 };            ///< time horizon the ED pool was built for
 
- int f_max_thread{ 0 };  ///< intMaxThread: 0 = all cores, 1 = serial
+ int f_max_thread{ 1 };  ///< intMaxThread: 1 = serial, 0 = all the cores
  int f_par_min_n{ TUDPS_PAR_MIN_N };  ///< intParMinN: min horizon for parallel
  int f_bound_prune{ 0 };              ///< intBoundPrune: the search by bounds
 
@@ -929,8 +938,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  std::vector< std::vector< double > > f_tcost;
 #endif
 
- std::vector< double > P;          ///< power values
- std::vector< bool > U;            ///< commitment values
+ // the schedule recovered (P, U) is that of ThermalUnitDPSolverBase
 
  SMSpp_insert_in_factory_h;
 

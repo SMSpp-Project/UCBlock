@@ -106,6 +106,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the default of `intMaxThread` of `ThermalUnitDPSolver` is 1, as for every
+  Solver, i.e., the economic dispatches stay on the calling thread, where
+  it was 0, i.e., all the cores, and hence with the defaults the horizons of
+  at least `intParMinN` (768) periods were solved on all of them; 0 still
+  asks all the cores, and k > 1 runs them on k FastFlow workers, at most
+  the number of cores
+
 - `ThermalUnitBlock::set_path_solution()` tells whether an arc is in the
   path of the schedule from its ends in O(1), rather than searching the list
   of the runs: Theta(T^3) instead of Theta(T^3 R) with R runs
@@ -177,6 +184,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one; a crash of a case stops the test, which ctest reports
 
 ### Fixed
+
+- `NuclearUnitBlock::set_solution()` and `NuclearUnitExtDPSolver` give the
+  indicators of a deep decrease (`deep_low`, `deep_drop`) values that
+  satisfy the rows DeepLow, DeepDrop and DeepLink: where the unit is on and
+  the power is both under the threshold and dropping by more than the
+  gradient, but not both by more than the tolerance, only the indicator
+  whose condition holds by more (relative to the threshold or to the
+  gradient) is 1, while before both were and DeepLink was violated
 
 - `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver`: the pointwise
   trimming of a state keeps the parts of its domain where it is better by

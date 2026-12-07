@@ -970,21 +970,39 @@ void NuclearUnitExtDPSolver::get_var_solution( Configuration * solc )
 
  // the deep decrease and its two auxiliaries (a decrease by more than the
  // gradient, an output below the threshold) out of the recovered schedule,
- // at the instants with an on predecessor
+ // at the instants that have their rows, i.e., all but the first one of an
+ // initially off unit. The rows ask each auxiliary to be 1 when its
+ // condition holds, and the deep decrease to be 1 when both do at an on
+ // instant: hence both are 1 at a deep decrease, and otherwise each is 1 as
+ // soon as its condition holds, except that when both hold at an on instant
+ // (which the dynamic program only allows up to its precision, the move
+ // being at the threshold or at the gradient) the nearer to its boundary is
+ // taken as not holding
  if( auto dd = b->get_deep_decrease() ) {
   auto ddrop = b->get_deep_drop();
   auto dlow = b->get_deep_low();
   for( Index i = 0 ; i < time_horizon ; ++i ) {
-   const bool on_pred = built && U[ i ] &&
-                        ( i ? bool( U[ i - 1 ] ) : ( init_up_down_time > 0 ) );
-   const double prev = i ? P[ i - 1 ] : initial_power;
-   const double tol = 1e-7 * std::max( 1.0 , std::abs( P[ i ] ) );
-   dd[ i ].set_value( tag( i , 4 ) );
-   ddrop[ i ].set_value( ( on_pred &&
-                           ( prev - P[ i ] > f_deep_grad[ i ] + tol ) )
-                         ? 1 : 0 );
-   dlow[ i ].set_value( ( on_pred && ( P[ i ] < f_deep_thr[ i ] - tol ) )
-                        ? 1 : 0 );
+   const bool rows = i || ( init_up_down_time > 0 );
+   const bool on = built && U[ i ];
+   const double p = on ? P[ i ] : 0.0;
+   const double prev = i ? ( ( built && U[ i - 1 ] ) ? P[ i - 1 ] : 0.0 )
+                         : initial_power;
+   const double deep = tag( i , 4 );
+   const double over = ( prev - p - f_deep_grad[ i ] ) /
+                       std::max( 1.0 , f_deep_grad[ i ] );
+   const double under = ( f_deep_thr[ i ] - p ) /
+                        std::max( 1.0 , f_deep_thr[ i ] );
+   bool drop = rows && ( deep || ( over > 0 ) );
+   bool low = rows && ( deep || ( under > 0 ) );
+   if( on && drop && low && ( ! deep ) ) {
+    if( over <= under )
+     drop = false;
+    else
+     low = false;
+    }
+   dd[ i ].set_value( deep );
+   ddrop[ i ].set_value( drop ? 1 : 0 );
+   dlow[ i ].set_value( low ? 1 : 0 );
    }
   }
 

@@ -784,18 +784,18 @@ void ThermalUnitDPSolver::compute_EDPs( void )
   };
 
 #if TUDPS_PARALLEL
- // resolve the number of workers from intMaxThread (0 = all cores) and go
- // parallel only if it is worth more than one worker and the horizon is large
- // enough for the thread overhead to pay off
- const long nw = f_max_thread > 0 ? long( f_max_thread )
-                : std::max< long >( 1 , std::thread::hardware_concurrency() );
+ // the workers are intMaxThread, at most the cores (1 = serial, 0 = all the
+ // cores), and the path is parallel only if there are more than one and the
+ // horizon is long enough for the thread overhead to pay off
+ const long ncores = std::max< long >( 1 ,
+                                      std::thread::hardware_concurrency() );
+ const long nw = std::min< long >( max_thread( f_max_thread ) , ncores );
  if( ( nw > 1 ) && ( long( time_horizon ) >= long( f_par_min_n ) ) ) {
   // the ParallelFor (hence its worker threads) is created once per solver
   // instance and reused: re-creating it per call would spawn/join threads
   // every time and tank performance. blocking workers (default) sleep idle
   if( ! f_pf )
-   f_pf = std::make_unique< ff::ParallelFor >(
-           std::max< long >( 1 , std::thread::hardware_concurrency() ) );
+   f_pf = std::make_unique< ff::ParallelFor >( ncores );
   // one cost scratch per worker, reused across calls and iterations
   if( long( f_tcost.size() ) < nw )
    f_tcost.resize( nw );
@@ -1286,34 +1286,6 @@ void ThermalUnitDPSolver::load_parameters( void )
  stage = start;
 
  }  // end( ThermalUnitDPSolver::load_parameters )
-
-/*--------------------------------------------------------------------------*/
-
-void ThermalUnitDPSolver::fill_reactive_delta( void )
-{
- // the commitment-gated reactive box [Qmin_off,Qmax_off] widens to
- // [Qmin_off+Qmin_on,Qmax_off+Qmax_on] when the unit is on, so being on
- // earns, over the off-state reward folded into Q_star (computed on the off
- // box), an extra Delta_t = r_on_t - r_off_t per on-period, a constant added
- // to the fixed cost of every on-period. reactive_delta is always sized to
- // the horizon (zero when the box is not gated or the unit carries no
- // reactive power), so the build_graph() fixed-cost accumulation can add it
- // unconditionally
- reactive_delta.assign( time_horizon , 0.0 );
- if( reactive_linear_term.empty() ||
-     ( reactive_min_on.empty() && reactive_max_on.empty() ) )
-  return;
- for( Index t = 0 ; t < time_horizon ; ++t ) {
-  const double c = reactive_linear_term[ t ];
-  const double lo_off = reactive_min[ t ] , hi_off = reactive_max[ t ];
-  const double lo_on = lo_off +
-   ( reactive_min_on.empty() ? 0.0 : reactive_min_on[ t ] );
-  const double hi_on = hi_off +
-   ( reactive_max_on.empty() ? 0.0 : reactive_max_on[ t ] );
-  reactive_delta[ t ] = std::min( c * lo_on , c * hi_on ) -
-                        std::min( c * lo_off , c * hi_off );
-  }
- }
 
 /*--------------------------------------------------------------------------*/
 
