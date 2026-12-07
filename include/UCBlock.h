@@ -696,11 +696,12 @@ class UCBlock : public Block
   * LagrangianDualSolver relaxes stay those of UCBlock; there, the
   * subproblem of a network has no balance rows, and its flows have to be
   * bounded by their own bounds. This is the default, and bit 0 at 0 keeps
-  * the balance rows in the networks. The NetworkBlock are asked already when the BlockConfig
-  * is set [see set_BlockConfig()], since one whose Variable are generated
-  * before being asked keeps its node injections and its own balance rows,
-  * and this happens whenever a Solver attached to it (e.g., the one of a
-  * LagBFunction of a LagrangianDualSolver) generates them first. */
+  * the balance rows in the networks. The NetworkBlock are asked already
+  * when the BlockConfig is set [see set_BlockConfig()], since one whose
+  * Variable are generated before being asked keeps its node injections and
+  * its own balance rows, and this happens whenever a Solver attached to it
+  * (e.g., the one of a LagBFunction of a LagrangianDualSolver) generates
+  * them first. */
 
  void generate_abstract_variables( Configuration * stvv = nullptr )
   override;
@@ -708,8 +709,9 @@ class UCBlock : public Block
 /*--------------------------------------------------------------------------*/
  /// sets the BlockConfig, asking the networks for their balance rows
  /** Calls Block::set_BlockConfig(), then asks each NetworkBlock to leave its
-  * balance rows to UCBlock if the f_static_variables_Configuration of the
-  * resulting BlockConfig says so [see generate_abstract_variables()]. */
+  * balance rows to UCBlock unless the f_static_variables_Configuration of
+  * the resulting BlockConfig says otherwise [see
+  * generate_abstract_variables()]. */
 
  void set_BlockConfig( BlockConfig * newBC = nullptr ,
                        bool deleteold = true ) override;
