@@ -1406,20 +1406,32 @@ void NuclearUnitBlock::set_solution( void )
    const double p = Pi[ t ].get_value();
    const double pp = t ? Pi[ t - 1 ].get_value() : f_InitialPower;
    const bool on = Ci[ t ].get_value() > 0.5;
-   // the rows force the two indicators only where the output is below the
-   // threshold and the drop exceeds the gradient; at the boundary they leave
-   // them free, and since the deep decrease is paid for, a Solver leaves them
-   // at 0 there: the derivation has to be strict as well, or it marks a deep
-   // decrease that the solution does not have. the margin is relative to the
-   // quantity compared, since a Solver satisfies the rows to its own
-   // tolerance and its output may sit that little below the threshold
+   // the rows force each indicator to 1 as soon as its condition holds (the
+   // output below the threshold, the drop above the gradient), and the deep
+   // decrease to 1 when both do. A Solver satisfies the rows to its own
+   // tolerance, hence its output may sit that little below the threshold, or
+   // its drop that little above the gradient, without a deep decrease being
+   // paid for: the deep decrease is marked only when both conditions hold by
+   // more than a margin relative to the quantity compared, and otherwise,
+   // when both hold at an on instant, the nearer to its boundary is taken as
+   // not holding, so that the rows are satisfied in any case (at an off
+   // instant they are with both indicators at 1)
    const double ptol = 1e-6 * std::max( 1.0 , v_deep_threshold[ t ] );
    const double dtol = 1e-6 * std::max( 1.0 , v_deep_gradient[ t ] );
-   const bool low = p < v_deep_threshold[ t ] - ptol;
-   const bool drop = pp - p > v_deep_gradient[ t ] + dtol;
+   const double under = v_deep_threshold[ t ] - p;
+   const double over = pp - p - v_deep_gradient[ t ];
+   const bool deep = on && ( under > ptol ) && ( over > dtol );
+   bool low = under > 0;
+   bool drop = over > 0;
+   if( on && low && drop && ( ! deep ) ) {
+    if( over / dtol <= under / ptol )
+     drop = false;
+    else
+     low = false;
+    }
    v_deep_low[ t ].set_value( low ? 1 : 0 );
    v_deep_drop[ t ].set_value( drop ? 1 : 0 );
-   v_deep[ t ].set_value( ( on && low && drop ) ? 1 : 0 );
+   v_deep[ t ].set_value( deep ? 1 : 0 );
    }
   }
 

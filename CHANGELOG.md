@@ -177,6 +177,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NuclearUnitBlock::set_solution()` and `NuclearUnitExtDPSolver` give the
+  indicators of a deep decrease (`deep_low`, `deep_drop`) values that
+  satisfy the rows DeepLow, DeepDrop and DeepLink: where the unit is on and
+  the power is both under the threshold and dropping by more than the
+  gradient, but not both by more than the tolerance, only the indicator
+  whose condition holds by more (relative to the threshold or to the
+  gradient) is 1, while before both were and DeepLink was violated
+
 - `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver`: the pointwise
   trimming of a state keeps the parts of its domain where it is better by
   any amount, the test taking the minimum of the difference over each
