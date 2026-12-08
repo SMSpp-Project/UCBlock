@@ -856,13 +856,20 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
     var.set_type( ColVariable::kBinary );
    add_static_variable( v_commitment_minus , "y_minus_thermal" );
 
-   for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+   v_arc_pstart.clear();
+   v_P_arc.clear();
+   for( Index i = 0 ; i < v_Y_plus.size() ; ++i ) {
+    v_arc_pstart.push_back( v_P_h_k.size() );
     for( Index t = 0 ; t < f_time_horizon ; ++t )
      if( ( v_Y_plus[ i ].first <= t + 1 ) &&
-	 ( t + 1 <= v_Y_plus[ i ].second ) )
+	 ( t + 1 <= v_Y_plus[ i ].second ) ) {
       v_P_h_k.push_back(
 	      std::make_pair( t , std::make_pair( v_Y_plus[ i ].first ,
 						  v_Y_plus[ i ].second ) ) );
+      v_P_arc.push_back( i );
+      }
+    }
+   v_arc_pstart.push_back( v_P_h_k.size() );
 
    if( ( wf & FormMsk ) == ptForm )  // pt formulation- - - - - - - - - - - -
     AR |= ptForm;
@@ -1063,16 +1070,6 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
                          "CommitmentDesign_Const_Thermal" );
   }
 
- // the cap on the last on-power p_t of an on-interval that closes at t: the
- // ShutDownLimit of the shut-down instant t + 1, none (the operational
- // maximum power) if t is the last period, as in the 3bin and T formulations
- // and in the DP solvers
- auto sd_cap = [ this ]( Index t ) -> double {
-  const double pmax = get_operational_max_power( t );
-  return( t + 1 < f_time_horizon ?
-          std::min( double( v_ShutDownLimit[ t + 1 ] ) , pmax ) : pmax );
-  };
-
  // compute the \psi constants for DP-related formulations- - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -1137,12 +1134,12 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
    }
   }
 
- // the positions in v_P_h_k (hence in v_psi, if there is one) of the instant
- // t of each run ( h , k ), in increasing order, so that the rows below find
- // them without a scan of v_P_h_k
+ // the positions in v_psi of the instant t of each run ( h , k ), in
+ // increasing order, so that the rows below find them without a scan of
+ // v_P_h_k
  std::map< std::tuple< Index , Index , Index > , std::vector< Index > >
   psi_pos;
- for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
+ for( Index j = 0 ; j < v_psi.size() ; ++j )
   psi_pos[ std::make_tuple( v_P_h_k[ j ].first ,
                             v_P_h_k[ j ].second.first ,
                             v_P_h_k[ j ].second.second ) ].push_back( j );
@@ -1150,26 +1147,6 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
  auto psi_index = [ & ]( Index t , Index i ) -> const std::vector< Index > & {
   const auto it = psi_pos.find( std::make_tuple( t , v_Y_plus[ i ].first ,
                                                  v_Y_plus[ i ].second ) );
-  return( it == psi_pos.end() ? no_pos : it->second );
-  };
-
- // for the DP formulation, the positions in v_Y_plus of each run ( h , k ),
- // in increasing order, and the positions in v_P_h_k of the instant t - 1
- // of the run of v_P_h_k[ j ], so that its rows (minimum and maximum
- // power, ramps, initial perspective cuts) find them without a scan of
- // v_Y_plus and of v_P_h_k
- std::map< std::pair< Index , Index > , std::vector< Index > > arc_pos;
- if( ( AR & FormMsk ) == DPForm )
-  for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
-   arc_pos[ v_Y_plus[ i ] ].push_back( i );
- auto arc_index = [ & ]( Index j ) -> const std::vector< Index > & {
-  const auto it = arc_pos.find( v_P_h_k[ j ].second );
-  return( it == arc_pos.end() ? no_pos : it->second );
-  };
- auto prev_index = [ & ]( Index j ) -> const std::vector< Index > & {
-  const auto & hk = v_P_h_k[ j ].second;
-  const auto it = psi_pos.find( std::make_tuple( v_P_h_k[ j ].first - 1 ,
-                                                 hk.first , hk.second ) );
   return( it == psi_pos.end() ? no_pos : it->second );
   };
 
@@ -1318,9 +1295,9 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
       vars.push_back( std::make_pair( &v_active_power[ t ] , 1.0 ) );
 
-      for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
-       if( v_P_h_k[ j ].first == t )
-        vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , -1.0 ) );
+      for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+       if( const Index j = dp_pos( i , t ) ; j < v_P_h_k.size() )
+        vars.push_back( std::make_pair( dp_p( j ) , -1.0 ) );
 
       put_row( Eq_ActivePower_Const , t , std::move( vars ) , 0.0 , 0.0 );
      }
@@ -1378,7 +1355,7 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( ( v_Y_plus[ i ].first <= t + 1 ) &&
 	 ( t + 1 <= v_Y_plus[ i ].second ) )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     put_row( Eq_Commitment_Const , t , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1400,7 +1377,7 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( ( v_Y_plus[ i ].first == t + 1 ) &&
 	 ( t + 1 <= v_Y_plus[ i ].second ) )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     put_row( Eq_StartUp_Const , cnstr_idx , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1420,7 +1397,7 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( ( v_Y_plus[ i ].first <= t ) && ( t == v_Y_plus[ i ].second ) )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     put_row( Eq_ShutDown_Const , cnstr_idx , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1440,12 +1417,12 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     if( f_InitUpDownTime > 0 )
      for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
       if( v_Y_plus[ i ].first == t )
-       vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+       vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     if( f_InitUpDownTime <= 0 )
      for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
       if( v_Y_minus[ i ].first == t )
-       vars.push_back( std::make_pair( &v_commitment_minus[ i ] , -1.0 ) );
+       vars.push_back( std::make_pair( dp_ym( i ) , -1.0 ) );
 
     put_row( Network_Const , cnstr_idx , std::move( vars ) , -1.0 , -1.0 );
    }
@@ -1454,11 +1431,11 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( v_Y_plus[ i ].first == v_nodes_plus[ t ] )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
      if( v_Y_minus[ i ].second == v_nodes_plus[ t ] )
-      vars.push_back( std::make_pair( &v_commitment_minus[ i ] , 1.0 ) );
+      vars.push_back( std::make_pair( dp_ym( i ) , 1.0 ) );
 
     put_row( Network_Const , cnstr_idx , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1467,11 +1444,11 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( v_Y_plus[ i ].second == v_nodes_minus[ t ] )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , 1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , 1.0 ) );
 
     for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
      if( v_Y_minus[ i ].first == v_nodes_minus[ t ] )
-      vars.push_back( std::make_pair( &v_commitment_minus[ i ] , -1.0 ) );
+      vars.push_back( std::make_pair( dp_ym( i ) , -1.0 ) );
 
     put_row( Network_Const , cnstr_idx , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1481,11 +1458,11 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( v_Y_plus[ i ].second == t )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , 1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , 1.0 ) );
 
     for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
      if( v_Y_minus[ i ].second == t )
-      vars.push_back( std::make_pair( &v_commitment_minus[ i ] , 1.0 ) );
+      vars.push_back( std::make_pair( dp_ym( i ) , 1.0 ) );
 
     put_row( Network_Const , cnstr_idx , std::move( vars ) , 1.0 , 1.0 );
    }
@@ -1520,7 +1497,7 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
   else
    for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
     if( ( v_Y_plus[ i ].first == 0 ) && ( v_Y_plus[ i ].second == 0 ) )
-     w0 = & v_commitment_plus[ i ];
+     w0 = dp_y( i );
 
   if( w0 ) {
    size_rows( ShutDownZero_Const , 1 );
@@ -1664,50 +1641,16 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
   }
   if( ( AR & FormMsk ) == DPForm ) {  // DP formulation - - - - - - - - - - -
 
-   auto ramp_up_cnstrs_size = 0;
+   Index ramp_cnstrs_size = 0;
+   for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
+    if( dp_has_ramp_row( j ) )
+     ++ramp_cnstrs_size;
 
-   for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-    auto t = v_P_h_k[ j ].first;
-    if( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
-        ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
-          ( v_P_h_k[ j ].second.second >= t + 1 ) ) )
-     ramp_up_cnstrs_size++;
-   }
-
-   if( ramp_up_cnstrs_size > 0 ) {
-
-    size_rows( RampUp_Const , ramp_up_cnstrs_size );
-
-    auto cnstr_idx = 0;
-
-    for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-
-     auto t = v_P_h_k[ j ].first;
-     if( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
-         ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
-           ( v_P_h_k[ j ].second.second >= t + 1 ) ) ) {
-
-      vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , 1.0 ) );
-
-      if( t > 0 )
-       for( Index s : prev_index( j ) )
-        vars.push_back( std::make_pair( &v_active_power_h_k[ s ] , -1.0 ) );
-
-      for( Index i : arc_index( j ) )
-       if( t == 0 )
-        vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        - v_DeltaRampUp[ t ]
-                                        - f_InitialPower ) );
-       else
-        vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        -v_DeltaRampUp[ t ] ) );
-
-      put_row( RampUp_Const , cnstr_idx , std::move( vars ) ,
-               -Inf< double >() , 0.0 );
-
-      cnstr_idx++;
-     }
-    }
+   if( ramp_cnstrs_size > 0 ) {
+    size_rows( RampUp_Const , ramp_cnstrs_size );
+    Index cnstr_idx = 0;
+    for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+     dp_ramp_rows( i , true , cnstr_idx );
    }
 
   }
@@ -2008,50 +1951,16 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
   }
   if( ( AR & FormMsk ) == DPForm ) {  // DP formulation - - - - - - - - - - -
 
-   auto ramp_up_cnstrs_size = 0;
+   Index ramp_cnstrs_size = 0;
+   for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
+    if( dp_has_ramp_row( j ) )
+     ++ramp_cnstrs_size;
 
-   for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-    auto t = v_P_h_k[ j ].first;
-    if( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
-        ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
-          ( v_P_h_k[ j ].second.second >= t + 1 ) ) )
-     ramp_up_cnstrs_size++;
-   }
-
-   if( ramp_up_cnstrs_size > 0 ) {
-
-    size_rows( RampDown_Const , ramp_up_cnstrs_size );
-
-    auto cnstr_idx = 0;
-
-    for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-
-     auto t = v_P_h_k[ j ].first;
-     if( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
-         ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
-           ( v_P_h_k[ j ].second.second >= t + 1 ) ) ) {
-
-      vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , -1.0 ) );
-
-      if( t > 0 )
-       for( Index s : prev_index( j ) )
-        vars.push_back( std::make_pair( &v_active_power_h_k[ s ] , 1.0 ) );
-
-      for( Index i : arc_index( j ) )
-       if( t == 0 )
-        vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        - v_DeltaRampDown[ t ]
-                                        + f_InitialPower ) );
-       else
-        vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        -v_DeltaRampDown[ t ] ) );
-
-      put_row( RampDown_Const , cnstr_idx , std::move( vars ) ,
-               -Inf< double >() , 0.0 );
-
-      cnstr_idx++;
-     }
-    }
+   if( ramp_cnstrs_size > 0 ) {
+    size_rows( RampDown_Const , ramp_cnstrs_size );
+    Index cnstr_idx = 0;
+    for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+     dp_ramp_rows( i , false , cnstr_idx );
    }
 
   }
@@ -2278,17 +2187,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
   size_rows( MinPower_Const , v_P_h_k.size() );
 
-  for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-
-   auto t = v_P_h_k[ j ].first;
-   for( auto i : arc_index( j ) )
-    vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                    -get_operational_min_power( t ) ) );
-
-   vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , 1.0 ) );
-
-   put_row( MinPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
-  }
+  for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+   dp_min_power_rows( i );
  }
 
  if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SUSDForm )
@@ -2722,30 +2622,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
   size_rows( MaxPower_Const , v_P_h_k.size() );
 
-  for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-
-   auto t = v_P_h_k[ j ].first;
-   for( auto i : arc_index( j ) ) {
-    // the first instant of the run is capped by the start-up limit, the
-    // last by the shut-down one, a run of one instant by both
-    if( v_Y_plus[ i ].first == t + 1 )
-     vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                     v_Y_plus[ i ].second == t + 1 ?
-                                     std::min( double( v_StartUpLimit[ t ] ) ,
-                                               sd_cap( t ) ) :
-                                     double( v_StartUpLimit[ t ] ) ) );
-    else if( v_Y_plus[ i ].second == t + 1 )
-     vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                     sd_cap( t ) ) );
-    else
-     vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                     get_operational_max_power( t ) ) );
-    }
-
-   vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , -1.0 ) );
-
-   put_row( MaxPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
-  }
+  for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+   dp_max_power_rows( i );
 
  } else {  // pt, SU or SD formulations - - - - - - - - - - - - - - - - - - -
 
@@ -3113,42 +2991,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
    size_rows( Init_PC_Const , 2 * v_P_h_k.size() );
 
-   // the positions in v_Z_h_k (hence in v_cut_h_k) of the instant t of
-   // each run ( h , k ), in increasing order, so that the rows find them
-   // without a scan of v_Z_h_k
-   std::map< std::tuple< Index , Index , Index > , std::vector< Index > >
-    cut_pos;
-   for( Index s = 0 ; s < std::min( v_P_h_k.size() , v_Z_h_k.size() ) ;
-        ++s )
-    cut_pos[ std::make_tuple( v_Z_h_k[ s ].first ,
-                              v_Z_h_k[ s ].second.first ,
-                              v_Z_h_k[ s ].second.second ) ].push_back( s );
-
-   for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
-    for( Index k = 0 ; k <= 1 ; ++k ) {
-
-     auto t = v_P_h_k[ j ].first;
-     auto value = ( k == 0 ? get_operational_min_power( t )
-                           : get_operational_max_power( t ) );
-
-     vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , 2 * value ) );
-
-     if( const auto it = cut_pos.find( std::make_tuple( t ,
-                                            v_P_h_k[ j ].second.first ,
-                                            v_P_h_k[ j ].second.second ) ) ;
-         it != cut_pos.end() )
-      for( auto s : it->second )
-       vars.push_back( std::make_pair( &v_cut_h_k[ s ] , -1.0 ) );
-
-     for( auto i : arc_index( j ) )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                      -std::pow( value , 2 ) ) );
-
-     put_row( Init_PC_Const , cnstr_idx , std::move( vars ) ,
-              -Inf< double >() , 0.0 );
-
-     cnstr_idx++;
-    }
+   for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+    dp_init_pc_rows( i );
   }
 
   if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SUSDForm )
@@ -3277,9 +3121,9 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
      vars.push_back( std::make_pair( &v_cut[ t ] , 1.0 ) );
 
-     for( Index j = 0 ; j < v_Z_h_k.size() ; ++j )
-      if( v_Z_h_k[ j ].first == t )
-       vars.push_back( std::make_pair( &v_cut_h_k[ j ] , -1.0 ) );
+     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+      if( const Index j = dp_pos( i , t ) ; j < v_Z_h_k.size() )
+       vars.push_back( std::make_pair( dp_z( j ) , -1.0 ) );
 
      put_row( Eq_PC_Const , t , std::move( vars ) , 0.0 , 0.0 );
     }
@@ -3605,6 +3449,109 @@ void ThermalUnitBlock::put_box( BoxConstraint & box , ColVariable * var ,
  else
   if( ( box.get_lhs() != lhs ) || ( box.get_rhs() != rhs ) )
    f_row_cmp->boxes.push_back( { & box , lhs , rhs } );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitBlock::sd_cap( Index t ) const
+{
+ const double pmax = get_operational_max_power( t );
+ return( t + 1 < f_time_horizon ?
+         std::min( double( v_ShutDownLimit[ t + 1 ] ) , pmax ) : pmax );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitBlock::dp_has_ramp_row( Index j ) const
+{
+ const Index t = v_P_h_k[ j ].first;
+ return( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
+         ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
+           ( v_P_h_k[ j ].second.second >= t + 1 ) ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_min_power_rows( Index i )
+{
+ for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
+  const Index t = v_P_h_k[ j ].first;
+  LinearFunction::v_coeff_pair vars;
+  vars.push_back( std::make_pair( dp_y( i ) ,
+                                  -get_operational_min_power( t ) ) );
+  vars.push_back( std::make_pair( dp_p( j ) , 1.0 ) );
+  put_row( MinPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_max_power_rows( Index i )
+{
+ const Index h = v_Y_plus[ i ].first;
+ const Index k = v_Y_plus[ i ].second;
+ for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
+  const Index t = v_P_h_k[ j ].first;
+  LinearFunction::v_coeff_pair vars;
+  // the first instant of the run is capped by the start-up limit, the last
+  // by the shut-down one, a run of one instant by both
+  if( h == t + 1 )
+   vars.push_back( std::make_pair( dp_y( i ) , k == t + 1 ?
+                                   std::min( double( v_StartUpLimit[ t ] ) ,
+                                             sd_cap( t ) ) :
+                                   double( v_StartUpLimit[ t ] ) ) );
+  else if( k == t + 1 )
+   vars.push_back( std::make_pair( dp_y( i ) , sd_cap( t ) ) );
+  else
+   vars.push_back( std::make_pair( dp_y( i ) ,
+                                   get_operational_max_power( t ) ) );
+  vars.push_back( std::make_pair( dp_p( j ) , -1.0 ) );
+  put_row( MaxPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_ramp_rows( Index i , bool up , Index & r )
+{
+ for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
+  if( ! dp_has_ramp_row( j ) )
+   continue;
+  const Index t = v_P_h_k[ j ].first;
+  LinearFunction::v_coeff_pair vars;
+  vars.push_back( std::make_pair( dp_p( j ) , up ? 1.0 : -1.0 ) );
+  if( ( t > 0 ) && ( j > v_arc_pstart[ i ] ) )  // the power at t - 1
+   vars.push_back( std::make_pair( dp_p( j - 1 ) , up ? -1.0 : 1.0 ) );
+  if( up )
+   vars.push_back( std::make_pair( dp_y( i ) , t == 0 ?
+                                   - v_DeltaRampUp[ t ] - f_InitialPower :
+                                   -v_DeltaRampUp[ t ] ) );
+  else
+   vars.push_back( std::make_pair( dp_y( i ) , t == 0 ?
+                                   - v_DeltaRampDown[ t ] + f_InitialPower :
+                                   -v_DeltaRampDown[ t ] ) );
+  put_row( up ? RampUp_Const : RampDown_Const , r++ , std::move( vars ) ,
+           -Inf< double >() , 0.0 );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_init_pc_rows( Index i )
+{
+ for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j )
+  for( Index c = 0 ; c <= 1 ; ++c ) {
+   const Index t = v_P_h_k[ j ].first;
+   const double value = ( c == 0 ? get_operational_min_power( t )
+                                 : get_operational_max_power( t ) );
+   LinearFunction::v_coeff_pair vars;
+   vars.push_back( std::make_pair( dp_p( j ) , 2 * value ) );
+   if( j < v_Z_h_k.size() )
+    vars.push_back( std::make_pair( dp_z( j ) , -1.0 ) );
+   vars.push_back( std::make_pair( dp_y( i ) , -std::pow( value , 2 ) ) );
+   put_row( Init_PC_Const , 2 * j + c , std::move( vars ) ,
+            -Inf< double >() , 0.0 );
+   }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -3974,52 +3921,38 @@ void ThermalUnitBlock::generate_dynamic_constraints( Configuration * dycc )
   }
 
   // DP formulation - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-  if( ( AR & FormMsk ) == DPForm ) {
-   for( Index i = 0 ; i < v_P_h_k.size() ; ++i ) {
-    for( int j = 0 ; j < v_Y_plus.size() ; j++ )
-     if( ( v_Y_plus[ j ].first == v_P_h_k[ i ].second.first ) &&
-         ( v_P_h_k[ i ].second.second == v_Y_plus[ j ].second ) )
-      if( v_commitment_plus[ j ].get_value() > eps )
-       for( Index s = 0 ; s < v_P_h_k.size() ; ++s )
-        if( ( v_P_h_k[ i ].first == v_Z_h_k[ s ].first ) &&
-            ( v_P_h_k[ i ].second.first == v_Z_h_k[ s ].second.first ) &&
-            ( v_P_h_k[ i ].second.second == v_Z_h_k[ s ].second.second ) ) {
-         psum = v_cut_h_k[ s ].get_value() + std::pow(
-            v_active_power_h_k[ i ].get_value() /
-            v_commitment_plus[ j ].get_value() , 2 ) *
-           v_commitment_plus[ j ].get_value();
-         part1 = std::max( 1.0 , psum );
+  if( ( AR & FormMsk ) == DPForm )
+   for( Index j = 0 ; j < std::min( v_P_h_k.size() , v_Z_h_k.size() ) ;
+        ++j ) {
+    ColVariable * const y = dp_y( v_P_arc[ j ] );
+    ColVariable * const p = dp_p( j );
+    ColVariable * const z = dp_z( j );
+    if( y->get_value() <= eps )
+     continue;
 
-         if( ( 2.0 * ( v_active_power_h_k[ i ].get_value() /
-               v_commitment_plus[ j ].get_value() ) *
-               v_active_power_h_k[ i ].get_value() - psum >= tol * part1 ) &&
-             ( ! known( & v_cut_h_k[ s ] ,
-                        v_active_power_h_k[ i ].get_value() /
-                        v_commitment_plus[ j ].get_value() ) ) ) {
-          std::list< FRowConstraint > cut( 1 );
+    psum = z->get_value() +
+           std::pow( p->get_value() / y->get_value() , 2 ) * y->get_value();
+    part1 = std::max( 1.0 , psum );
 
-          vars.push_back(
-           std::make_pair( &v_active_power_h_k[ i ] ,
-            2 * ( v_active_power_h_k[ i ].get_value() /
-                  v_commitment_plus[ j ].get_value() ) ) );
-          vars.push_back( std::make_pair( &v_cut_h_k[ s ] , -1.0 ) );
+    if( ( 2.0 * ( p->get_value() / y->get_value() ) * p->get_value() -
+          psum >= tol * part1 ) &&
+        ( ! known( z , p->get_value() / y->get_value() ) ) ) {
+     std::list< FRowConstraint > cut( 1 );
 
-          vars.push_back(
-           std::make_pair(
-            &v_commitment_plus[ j ] ,
-            -( std::pow( v_active_power_h_k[ i ].get_value() , 2 ) /
-               std::pow( v_commitment_plus[ j ].get_value() , 2 ) ) ) );
+     vars.push_back( std::make_pair( p , 2 * ( p->get_value() /
+                                               y->get_value() ) ) );
+     vars.push_back( std::make_pair( z , -1.0 ) );
+     vars.push_back( std::make_pair( y , -( std::pow( p->get_value() , 2 ) /
+                                         std::pow( y->get_value() , 2 ) ) ) );
 
-          cut.front().set_lhs( -Inf< double >() );
-          cut.front().set_rhs( 0.0 );
-          cut.front().set_function(
-           new LinearFunction( std::move( vars ) ) , eNoMod );
+     cut.front().set_lhs( -Inf< double >() );
+     cut.front().set_rhs( 0.0 );
+     cut.front().set_function( new LinearFunction( std::move( vars ) ) ,
+                               eNoMod );
 
-          add_dynamic_constraints( PC_cuts , cut , eNoBlck );
-         }
-        }
+     add_dynamic_constraints( PC_cuts , cut , eNoBlck );
+    }
    }
-  }
 
   // SU, SD and SUSD formulations - - - - - - - - - - - - - - - - - - - - - -
   if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SDForm ||
@@ -4293,7 +4226,7 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
   // DP formulation - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   if( ( AR & FormMsk ) == DPForm )
    for( Index i = 0 ; i < v_Z_h_k.size() ; ++i )
-    vars.push_back( std::make_tuple( &v_cut_h_k[ i ] ,
+    vars.push_back( std::make_tuple( dp_z( i ) ,
                                      v_QuadTerm[ v_Z_h_k[ i ].first ] ,
                                      0.0 ) );
   // SU formulation - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -7138,11 +7071,11 @@ void ThermalUnitBlock::set_path_solution( void )
   return( ( k < off_end.size() ) && ( off_end[ k ] == h ) );
   };
 
- for( Index i = 0 ; i < v_commitment_plus.size() ; ++i )
-  v_commitment_plus[ i ].set_value(
+ for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+  dp_y( i )->set_value(
     is_on_arc( v_Y_plus[ i ].first , v_Y_plus[ i ].second ) ? 1 : 0 );
- for( Index i = 0 ; i < v_commitment_minus.size() ; ++i )
-  v_commitment_minus[ i ].set_value(
+ for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
+  dp_ym( i )->set_value(
     is_off_arc( v_Y_minus[ i ].first , v_Y_minus[ i ].second ) ? 1 : 0 );
 
  // the power of the run that contains t, on the Variable of that run, and
@@ -7163,12 +7096,12 @@ void ThermalUnitBlock::set_path_solution( void )
 
  for( Index j = 0 ; j < v_active_power_h_k.size() ; ++j ) {
   const auto & e = v_P_h_k[ j ];
-  v_active_power_h_k[ j ].set_value(
+  dp_p( j )->set_value(
    run_hk( e.first , e.second.first , e.second.second ) ? pw( e.first ) : 0 );
   }
  for( Index j = 0 ; j < v_cut_h_k.size() ; ++j ) {
   const auto & e = v_Z_h_k[ j ];
-  v_cut_h_k[ j ].set_value(
+  dp_z( j )->set_value(
    run_hk( e.first , e.second.first , e.second.second ) ? sq( e.first ) : 0 );
   }
  for( Index j = 0 ; j < v_active_power_h.size() ; ++j )

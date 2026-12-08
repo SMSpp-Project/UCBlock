@@ -2889,6 +2889,83 @@ class ThermalUnitBlock : public UnitBlock
  bool run_feasible( Index h , Index k ) const;
 
 /*--------------------------------------------------------------------------*/
+ /// the cap on the last power \f$ p_t \f$ of a run that shuts down at
+ /// \f$ t + 1 \f$
+ /** The ShutDownLimit of the shut-down instant \f$ t + 1 \f$, none (the
+  * operational maximum power) if \f$ t \f$ is the last instant, as in the
+  * 3bin and T formulations and in the DP solvers. */
+
+ double sd_cap( Index t ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the arc variable \f$ y_+^{hk} \f$ of the \p i-th run of v_Y_plus
+
+ ColVariable * dp_y( Index i ) { return( & v_commitment_plus[ i ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the arc variable \f$ y_-^{hk} \f$ of the \p i-th off-run of v_Y_minus
+
+ ColVariable * dp_ym( Index i ) { return( & v_commitment_minus[ i ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the power variable \f$ p_t^{hk} \f$ of the \p j-th entry of v_P_h_k
+
+ ColVariable * dp_p( Index j ) { return( & v_active_power_h_k[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the variable \f$ z_t^{hk} \f$ of the \p j-th entry of v_Z_h_k
+
+ ColVariable * dp_z( Index j ) { return( & v_cut_h_k[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the position in v_P_h_k of the instant \p t of the \p i-th run of
+ /// v_Y_plus, Inf< Index >() if the run is not on at \p t
+
+ Index dp_pos( Index i , Index t ) const {
+  const Index h = v_Y_plus[ i ].first;
+  const Index t0 = h > 0 ? h - 1 : 0;
+  if( t < t0 )
+   return( Inf< Index >() );
+  const Index j = v_arc_pstart[ i ] + ( t - t0 );
+  return( j < v_arc_pstart[ i + 1 ] ? j : Inf< Index >() );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// whether the \p j-th entry of v_P_h_k has a ramp row in the DP
+ /// formulation: an instant of its run after the first one, or the
+ /// instant 0 if the unit is on before the horizon
+
+ bool dp_has_ramp_row( Index j ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the rows of the minimum power of the \p i-th run of v_Y_plus in the
+ /// DP formulation, those of the positions of its instants in v_P_h_k
+
+ void dp_min_power_rows( Index i );
+
+/*--------------------------------------------------------------------------*/
+ /// the rows of the maximum power of the \p i-th run of v_Y_plus in the
+ /// DP formulation, those of the positions of its instants in v_P_h_k
+
+ void dp_max_power_rows( Index i );
+
+/*--------------------------------------------------------------------------*/
+ /// the ramp-up (\p up) or ramp-down rows of the \p i-th run of v_Y_plus
+ /// in the DP formulation, from the row \p r on, which is advanced
+ /** One row for each instant with dp_has_ramp_row(), in increasing order of
+  * the instant. */
+
+ void dp_ramp_rows( Index i , bool up , Index & r );
+
+/*--------------------------------------------------------------------------*/
+ /// the two initial perspective cuts, at the minimum and at the maximum
+ /// power, of each instant of the \p i-th run of v_Y_plus in the DP
+ /// formulation, the rows 2 j and 2 j + 1 of the position j of the instant
+ /// in v_P_h_k
+
+ void dp_init_pc_rows( Index i );
+
+/*--------------------------------------------------------------------------*/
  /// the box \p lhs <= \p var <= \p rhs
  /** Sets the box when generating, records the sides that differ when
   * comparing. */
@@ -3339,6 +3416,17 @@ class ThermalUnitBlock : public UnitBlock
  /// SD and SUSD formulations. In particular, v_Y_minus.first = h,
  /// v_Y_minus.second = k
  std::vector< std::pair< Index , Index > > v_Y_minus;
+
+ /// the position in v_P_h_k of the first instant of each run of v_Y_plus
+ /** The entries of the run ( h , k ), i.e., its instants max( h - 1 , 0 ) ,
+  * ... , min( k , T ) - 1, are v_arc_pstart[ i ] , ... ,
+  * v_arc_pstart[ i + 1 ] - 1, in increasing order of the instant; those of
+  * v_Z_h_k, when there are, are the same. The last entry is
+  * v_P_h_k.size(). */
+ std::vector< Index > v_arc_pstart;
+
+ /// the position in v_Y_plus of the run of each entry of v_P_h_k
+ std::vector< Index > v_P_arc;
 
 
  /// the investment cost

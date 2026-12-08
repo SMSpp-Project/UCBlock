@@ -98,6 +98,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the DP formulation of `ThermalUnitBlock` writes its rows run by run
+  (`dp_min_power_rows()`, `dp_max_power_rows()`, `dp_ramp_rows()`,
+  `dp_init_pc_rows()`), each run finding its powers in `v_P_h_k` from the
+  position of its first instant (`v_arc_pstart`) instead of searching them,
+  and reaches its Variable through `dp_y()`, `dp_ym()`, `dp_p()` and
+  `dp_z()`; the formulation is the same, row by row and term by term
+
 - the default of `intMaxThread` of `ThermalUnitDPSolver` is 1, as for every
   Solver, i.e., the economic dispatches stay on the calling thread, where
   it was 0, i.e., all the cores, and hence with the defaults the horizons of
