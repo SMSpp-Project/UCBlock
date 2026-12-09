@@ -13651,7 +13651,10 @@ static double relaxation_value( ThermalUnitBlock * tub )
  * Modification, but the on-arcs ( h , T ) and the off-arc ( T , T + 1 ),
  * which no schedule gives (its last run ends at T + 1) and which are the
  * same as ( h , T + 1 ): with all of them, the optimum and the value of
- * the continuous relaxation are those of the DP formulation. */
+ * the continuous relaxation are those of the DP formulation. Last, a unit
+ * on before the horizon whose runs out of the source of the two paths are
+ * both infeasible, and another one is not: the first arcs keep a path by
+ * the latter, and the restricted formulation is feasible. */
 
 static void test_thermal_DP_restricted( void )
 {
@@ -13848,6 +13851,45 @@ static void test_thermal_DP_restricted( void )
   delete full;
   delete tub;
   }
+
+ // on since 1 at 10, MinUpTime 3 (init_t = 2), DeltaRampDown 1: the run
+ // ( 0 , 2 ) cannot go down to ShutDownLimit[ 2 ] = 3, the run ( 0 , T + 1 )
+ // to MaxPower[ 4 ] = 4, but ( 0 , 3 ) can to ShutDownLimit[ 3 ] = 8: the
+ // first arcs have to keep it, or no path leaves the source
+ const std::string what = "restricted DP formulation, no first run feasible";
+ auto make2 = []( void ) {
+  return( new_TU_vec( T , { { "MinPower" , { 1 , 1 , 1 , 1 , 1 , 1 } } ,
+                            { "MaxPower" , { 10 , 10 , 10 , 10 , 4 , 10 } } ,
+                            { "StartUpLimit" , { 3 , 3 , 3 , 3 , 3 , 3 } } ,
+                            { "ShutDownLimit" , { 3 , 3 , 3 , 8 , 3 , 3 } } ,
+                            { "DeltaRampDown" , { 1 , 1 , 1 , 1 , 1 , 1 } } ,
+                            { "LinearTerm" , { 1 , 1 , 1 , 1 , 1 , 1 } } } ,
+                      1 , 10 , 3 , 1 ) );
+  };
+ auto full = make2();
+ auto tub = make2();
+ if( ( ! generate_from_file( full , "TUBCfg-DP.txt" ) ) ||
+     ( ! generate_from_file( tub , "TUBCfg-DPRestr.txt" ) ) )
+  check( false , what + ": cannot read the BlockConfig" );
+ else {
+  const auto & Y = tub->get_Y_plus();
+  const auto & Ym = tub->get_Y_minus();
+  const std::pair< Index , Index > a03( 0 , 3 ) , a37( 3 , T + 1 );
+  check( ( std::find( Y.begin() , Y.end() , a03 ) != Y.end() ) &&
+         ( std::find( Ym.begin() , Ym.end() , a37 ) != Ym.end() ) ,
+         what + ": the path by the run ( 0 , 3 ) is not there" );
+  if( sname.empty() )
+   std::cout << what << ": no :MILPSolver, skipped" << std::endl;
+  else {
+   const auto v = milp_value( tub , sname );
+   const auto vf = milp_value( full , sname );
+   check( ( vf < INF ) && ( v < INF ) && ( v >= vf - 1e-6 ) ,
+          what + ": the optimum of the first arcs is " + str( v ) +
+          ", that of the DP formulation " + str( vf ) );
+   }
+  }
+ delete full;
+ delete tub;
  }
 
 /*--------------------------------------------------------------------------*/

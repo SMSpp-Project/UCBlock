@@ -12,7 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ThermalUnitBlock` has the restricted DP formulation, the bit `DPRestr`
   (524288) of the formulation int on top of the DP formulation (3), without
   PCuts: it begins with the arcs of the path of the minimum commitment and
-  of that of the unit always on, as dynamic Variable with their powers and
+  of that of the unit always on (and, if no run out of the source of these
+  is feasible, of the path by the first one that is, so that it is feasible
+  whenever the DP formulation is), as dynamic Variable with their powers and
   their rows of minimum and maximum power and of ramp in dynamic groups,
   and `generate_dynamic_variables()` adds those of the path of the current
   schedule (the `SimpleConfiguration< int >` 0, the only value so far),

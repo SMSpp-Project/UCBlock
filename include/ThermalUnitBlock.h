@@ -584,7 +584,10 @@ class ThermalUnitBlock : public UnitBlock
   * the powers \f$ p_t^{hk} \f$ and the rows of each run are dynamic, only
   * the arcs of the path of the minimum commitment and of that of the unit
   * always on are there at first (those of runs that no power satisfies left
-  * out), and generate_dynamic_variables() adds the others. The rows of
+  * out, and a path by the first run out of the source that some power
+  * satisfies added if none of theirs is, so that the restricted
+  * formulation is feasible whenever the DP one is), and
+  * generate_dynamic_variables() adds the others. The rows of
   * each formulation are given in generate_abstract_constraints().
   *
   * Let \f$ \tau_0 \f$, \f$ \tau^+ \f$ and \f$ \tau^- \f$ be InitUpDownTime,

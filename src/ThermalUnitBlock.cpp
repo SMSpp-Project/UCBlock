@@ -3717,15 +3717,32 @@ void ThermalUnitBlock::dp_initial_arcs( void )
  // the path of the minimum commitment, i.e., the unit shutting down as soon
  // as it can, or staying off, and that of the unit always on, i.e., on
  // after the initial off-time if off before the horizon; the arc ( 0 , 0 ),
- // which the row of the shut-down at 0 wants, is in the first one
+ // which the row of the shut-down at 0 wants, is in the first one, and it
+ // has no instant, hence what follows is needed only if init_t > 0
  const Index T = f_time_horizon;
  std::set< std::pair< Index , Index > > on , off;
  if( f_InitUpDownTime > 0 ) {
   on.insert( { 0 , init_t } );
   off.insert( { init_t , T + 1 } );
   on.insert( { 0 , T + 1 } );
+
+  // the arcs out of the source are then the on-arcs ( 0 , k ), init_t <= k
+  // <= T + 1, the first two of which may be runs that no power satisfies
+  // (the ramp down from InitialPower too slow for ShutDownLimit[ init_t ],
+  // a maximum power too low later) while another one is not: the first of
+  // these, with the off-arc ( k , T + 1 ) if k <= T, keeps a path from the
+  // source. If none is, every path of the DP formulation has a run that no
+  // power satisfies, and it is infeasible as the restricted one
+  if( ( ! run_feasible( 0 , init_t ) ) && ( ! run_feasible( 0 , T + 1 ) ) )
+   for( const auto & a : v_Y_plus )
+    if( ( a.first == 0 ) && run_feasible( 0 , a.second ) ) {
+     on.insert( a );
+     if( a.second <= T )
+      off.insert( { a.second , T + 1 } );
+     break;
+     }
   }
- else {
+ else {  // the path of the unit off is there, with no run
   off.insert( { 0 , T + 1 } );
   off.insert( { 0 , init_t + 1 } );
   on.insert( { init_t + 1 , T + 1 } );
