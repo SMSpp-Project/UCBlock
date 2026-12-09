@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitBlock` has the restricted DP formulation, the bit `DPRestr`
+  (524288) of the formulation int on top of the DP formulation (3), without
+  PCuts: it begins with the arcs of the path of the minimum commitment and
+  of that of the unit always on, as dynamic Variable with their powers and
+  their rows of minimum and maximum power and of ramp in dynamic groups,
+  and `generate_dynamic_variables()` adds those of the path of the current
+  schedule (the `SimpleConfiguration< int >` 0, the only value so far),
+  with the coefficients of the new arcs at the end of the static rows, so
+  that a bundle that grows its easy components (`intDoEasy` 32) gets the
+  DP formulation as the S2DW master; `get_Y_minus()`, `get_dp_y()`,
+  `get_dp_ym()` and `is_dp_restricted()` give its arcs, and the unit test
+  checks that with all the arcs the optimum and the continuous relaxation
+  are those of the DP formulation
+
 - the data (version 2026-12-02b) hold also the cases of Man0euVRE as
   `SDDPBlock`s of pypsa2smspp at the capacities of their two-stage optimum,
   with one stage and with 12 (`man0euvre_<case>_sddp1` and

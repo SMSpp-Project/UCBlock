@@ -1,0 +1,17 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - TUBCfg-DPRestr.txt  - - - - - - - - - - - - - -
+#
+# The BlockConfig of a ThermalUnitBlock that selects the restricted DP
+# formulation (static_variables = 3 + DPRestr = 524291), the one of
+# TUBCfg-DP.txt but for the formulation.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+*TUBCfg-DP.txt +
+1  # number of slots that change
+static_variables SimpleConfiguration<int> 524291
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - END TUBCfg-DPRestr.txt  - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

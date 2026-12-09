@@ -13639,6 +13639,218 @@ static double relaxation_value( ThermalUnitBlock * tub )
  }
 
 /*--------------------------------------------------------------------------*/
+/* The restricted DP formulation [see ThermalUnitBlock::DPRestr], on a unit
+ * off before the horizon and on one on since long (which has the arc
+ * ( 0 , 0 ) of the shut-down at 0), six instants, ramps and minimum up and
+ * down times of 2. It begins with fewer arcs than the DP formulation, and
+ * generate_dynamic_variables() adds those of the path of the schedule in
+ * the Variable, issuing Modification, and writes the path in them; called
+ * again on the same path, it adds nothing and issues no Modification. Then
+ * every arc of the graph of the DP formulation is added through a path that
+ * passes by it, while a :MILPSolver is attached and receives the
+ * Modification, but the on-arcs ( h , T ) and the off-arc ( T , T + 1 ),
+ * which no schedule gives (its last run ends at T + 1) and which are the
+ * same as ( h , T + 1 ): with all of them, the optimum and the value of
+ * the continuous relaxation are those of the DP formulation. */
+
+static void test_thermal_DP_restricted( void )
+{
+ const Index T = 6;
+ auto make = []( int initUD , double initP ) {
+  return( new_TU_vec( T , { { "MinPower" , { 2 , 2 , 2 , 2 , 2 , 2 } } ,
+                            { "MaxPower" , { 10 , 10 , 10 , 10 , 10 , 10 } } ,
+                            { "StartUpLimit" , { 5 , 5 , 5 , 5 , 5 , 5 } } ,
+                            { "ShutDownLimit" , { 5 , 5 , 5 , 5 , 5 , 5 } } ,
+                            { "DeltaRampUp" , { 4 , 4 , 4 , 4 , 4 , 4 } } ,
+                            { "DeltaRampDown" , { 4 , 4 , 4 , 4 , 4 , 4 } } ,
+                            { "LinearTerm" , { 3 , -4 , -6 , 2 , -5 , 4 } } ,
+                            { "ConstTerm" , { 6 , 6 , 6 , 6 , 6 , 6 } } ,
+                            { "StartUpCost" , { 10 , 10 , 10 , 10 , 10 ,
+                                                10 } } } ,
+                      initUD , initP , 2 , 2 ) );
+  };
+ const auto sname = milp_solver( false );
+
+ for( const auto & init : std::vector< std::pair< int , double > >{
+                                                  { -3 , 0 } , { 5 , 4 } } ) {
+  const std::string what = "restricted DP formulation, InitUpDownTime " +
+                           std::to_string( init.first );
+  auto full = make( init.first , init.second );
+  auto tub = make( init.first , init.second );
+  if( ( ! generate_from_file( full , "TUBCfg-DP.txt" ) ) ||
+      ( ! generate_from_file( tub , "TUBCfg-DPRestr.txt" ) ) ) {
+   check( false , what + ": cannot read the BlockConfig" );
+   delete full;
+   delete tub;
+   continue;
+   }
+  const auto & Yf = full->get_Y_plus();
+  const auto & Ymf = full->get_Y_minus();
+  check( tub->is_dp_restricted() && ( ! tub->get_commitment_plus() ) &&
+         ( tub->get_Y_plus().size() + tub->get_Y_minus().size() <
+           Yf.size() + Ymf.size() ) ,
+         what + ": the formulation is not restricted" );
+
+  // the graph: the source 0, the node 1 + h from which the on-arcs ( h , . )
+  // start, the node 2 + T + k from which the off-arcs ( k , . ) start, the
+  // sink 3 + 2 T
+  const int SRC = 0 , SNK = 3 + 2 * T;
+  auto ON = [ & ]( Index h ) { return( int( 1 + h ) ); };
+  auto OFF = [ & ]( Index k ) { return( int( 2 + T + k ) ); };
+  struct Arc { int tail; int head; bool on; std::pair< Index , Index > hk; };
+  std::vector< Arc > arcs;
+  for( const auto & a : Yf )
+   arcs.push_back( { ( a.first == 0 ) && ( init.first > 0 ) ? SRC :
+                     ON( a.first ) ,
+                     a.second == T + 1 ? SNK : OFF( a.second ) , true , a } );
+  for( const auto & a : Ymf )
+   arcs.push_back( { ( a.first == 0 ) && ( init.first <= 0 ) ? SRC :
+                     OFF( a.first ) ,
+                     a.second == T + 1 ? SNK : ON( a.second ) , false , a } );
+
+  // the arcs from the source to each node and from each node to the sink
+  std::vector< int > pred( SNK + 1 , -1 ) , succ( SNK + 1 , -1 );
+  for( bool changed = true ; changed ; ) {
+   changed = false;
+   for( int e = 0 ; e < int( arcs.size() ) ; ++e ) {
+    const auto & a = arcs[ e ];
+    if( ( ( a.tail == SRC ) || ( pred[ a.tail ] >= 0 ) ) &&
+        ( pred[ a.head ] < 0 ) ) {
+     pred[ a.head ] = e;
+     changed = true;
+     }
+    if( ( ( a.head == SNK ) || ( succ[ a.head ] >= 0 ) ) &&
+        ( succ[ a.tail ] < 0 ) ) {
+     succ[ a.tail ] = e;
+     changed = true;
+     }
+    }
+   }
+
+  // writes in the commitment the schedule of a path by the arc e; false if
+  // there is none
+  auto write_path = [ & ]( int e ) {
+   std::vector< int > path = { e };
+   for( int v = arcs[ e ].tail ; v != SRC ; v = arcs[ pred[ v ] ].tail )
+    if( pred[ v ] < 0 )
+     return( false );
+    else
+     path.push_back( pred[ v ] );
+   for( int v = arcs[ e ].head ; v != SNK ; v = arcs[ succ[ v ] ].head )
+    if( succ[ v ] < 0 )
+     return( false );
+    else
+     path.push_back( succ[ v ] );
+   auto u = tub->get_commitment( 0 );
+   for( Index t = 0 ; t < T ; ++t )
+    u[ t ].set_value( 0 );
+   for( int f : path )
+    if( arcs[ f ].on ) {
+     const auto [ h , k ] = arcs[ f ].hk;
+     for( Index t = h > 0 ? h - 1 : 0 ; t < std::min( k , T ) ; ++t )
+      u[ t ].set_value( 1 );
+     }
+   return( true );
+   };
+  auto has_arc = [ & ]( const Arc & a ) {
+   const auto & Y = a.on ? tub->get_Y_plus() : tub->get_Y_minus();
+   return( std::find( Y.begin() , Y.end() , a.hk ) != Y.end() );
+   };
+
+  // an arc that is not there: added, with Modification, and written as 1
+  int e0 = 0;
+  while( ( e0 < int( arcs.size() ) ) &&
+         ( has_arc( arcs[ e0 ] ) || ( arcs[ e0 ].on ? arcs[ e0 ].hk.second == T
+                                      : arcs[ e0 ].hk.first == T ) ) )
+   ++e0;
+  if( ( e0 == int( arcs.size() ) ) || ( ! write_path( e0 ) ) ) {
+   check( false , what + ": no arc to add" );
+   delete full;
+   delete tub;
+   continue;
+   }
+  auto fs = new FakeSolver();
+  tub->register_Solver( fs );
+  fs->get_Modification_list().clear();
+  tub->generate_dynamic_variables();
+  const auto n1 = received( fs ).size();
+  bool one = false;
+  if( arcs[ e0 ].on ) {
+   const auto & Y = tub->get_Y_plus();
+   for( Index i = 0 ; i < Y.size() ; ++i )
+    if( Y[ i ] == arcs[ e0 ].hk )
+     one = ( tub->get_dp_y( i )->get_value() == 1 );
+   }
+  else {
+   const auto & Y = tub->get_Y_minus();
+   for( Index i = 0 ; i < Y.size() ; ++i )
+    if( Y[ i ] == arcs[ e0 ].hk )
+     one = ( tub->get_dp_ym( i )->get_value() == 1 );
+   }
+  check( has_arc( arcs[ e0 ] ) && ( n1 > 0 ) && one ,
+         what + ": the arc is not added, or with no Modification, or not "
+         "written as 1" );
+
+  // the same path again: nothing changes
+  const auto ny = tub->get_Y_plus().size() + tub->get_Y_minus().size();
+  fs->get_Modification_list().clear();
+  tub->generate_dynamic_variables();
+  const auto n2 = received( fs ).size();
+  check( ( n2 == 0 ) &&
+         ( tub->get_Y_plus().size() + tub->get_Y_minus().size() == ny ) ,
+         what + ": the same path again issues " + std::to_string( n2 ) +
+         " Modification" );
+  tub->unregister_Solver( fs , true );
+
+  // all the arcs, a :MILPSolver attached
+  Solver * slv = sname.empty() ? nullptr : Solver::new_Solver( sname );
+  double v0 = std::nan( "" ) , v1 = std::nan( "" );
+  if( slv ) {
+   tub->register_Solver( slv );
+   if( slv->compute() == Solver::kOK )
+    v0 = slv->get_var_value();
+   }
+  auto by_schedule = [ & ]( const Arc & a ) {
+   return( a.on ? a.hk.second != T : a.hk.first != T );
+   };
+  Index added = 0;
+  for( int e = 0 ; e < int( arcs.size() ) ; ++e )
+   if( by_schedule( arcs[ e ] ) && ( ! has_arc( arcs[ e ] ) ) ) {
+    if( write_path( e ) )
+     tub->generate_dynamic_variables();
+    check( has_arc( arcs[ e ] ) , what + ": an arc is not added" );
+    ++added;
+    }
+  check( added > 0 , what + ": no arc added" );
+  if( slv ) {
+   if( slv->compute() == Solver::kOK )
+    v1 = slv->get_var_value();
+   tub->unregister_Solver( slv , true );
+   const auto vf = milp_value( full , sname );
+   check( v0 >= vf - 1e-6 , what + ": the optimum with the first arcs is " +
+          str( v0 ) + ", below the " + str( vf ) + " of all of them" );
+   check( close( v1 , vf ) , what + ": the optimum with all the arcs is " +
+          str( v1 ) + " instead of " + str( vf ) );
+   }
+  else
+   std::cout << what << ": no :MILPSolver, the optimum skipped"
+             << std::endl;
+
+  const auto r = relaxation_value( tub );
+  const auto rf = relaxation_value( full );
+  if( std::isnan( r ) || std::isnan( rf ) )
+   std::cout << what << ": no relaxation value (no :MILPSolver of "
+             << "LPRelaxBSCfg.txt?), skipped" << std::endl;
+  else
+   check( close( r , rf ) , what + ": the continuous relaxation with all "
+          "the arcs is " + str( r ) + " instead of " + str( rf ) );
+
+  delete full;
+  delete tub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /*---------- THE SOCP AND THE STRENGTHENED RELAXATION OF THE AC MODEL ------*/
 /*--------------------------------------------------------------------------*/
 /// the first :MILPSolver of the build that solves a convex QCP (GUROBI
@@ -19554,6 +19766,7 @@ int main( int argc , char ** argv )
   test_thermal_3bin_max_power();
   test_thermal_data_checks();
   test_thermal_DP_one_instant_run();
+  test_thermal_DP_restricted();
   test_thermal_initial_power_change();
   test_nuclear_band_horizon();
   test_nuclear_band_initial_power();

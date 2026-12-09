@@ -184,6 +184,10 @@ ThermalUnitBlock::~ThermalUnitBlock()
  Constraint::clear( MaxPower6_Const.rows );
  Constraint::clear( RampUpSUSD_Const.rows );
  Constraint::clear( RampDownSUSD_Const.rows );
+ Constraint::clear( DPMinPower_Dyn.rows );
+ Constraint::clear( DPMaxPower_Dyn.rows );
+ Constraint::clear( DPRampUp_Dyn.rows );
+ Constraint::clear( DPRampDown_Dyn.rows );
 
  Constraint::clear( Commitment_bound_Const );
  Constraint::clear( StartUp_Binary_bound_Const );
@@ -754,6 +758,19 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
   f_res_in_T = true;
   }
 
+ // the restricted DP formulation, only with it and without the cuts
+ if( wf & DPRestr ) {
+  if( ( wf & FormMsk ) != DPForm )
+   throw( std::invalid_argument( "ThermalUnitBlock::generate_abstract_"
+                                 "variables: DPRestr requires the DP "
+                                 "formulation" ) );
+  if( f_cuts )
+   throw( std::invalid_argument( "ThermalUnitBlock::generate_abstract_"
+                                 "variables: DPRestr does not allow the "
+                                 "perspective cuts" ) );
+  f_dp_restricted = true;
+  }
+
  // Prospective Cuts Variables- - - - - - - - - - - - - - - - - - - - - - - -
 
  if( f_cuts ) {
@@ -846,15 +863,42 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
     }
    }
 
-   v_commitment_plus.resize( v_Y_plus.size() );
-   for( auto & var : v_commitment_plus )
-    var.set_type( ColVariable::kBinary );
-   add_static_variable( v_commitment_plus , "y_plus_thermal" );
+   // the restricted DP formulation keeps only the arcs of two paths, which
+   // generate_dynamic_variables() then extends
+   if( f_dp_restricted )
+    dp_initial_arcs();
 
-   v_commitment_minus.resize( v_Y_minus.size() );
-   for( auto & var : v_commitment_minus )
-    var.set_type( ColVariable::kBinary );
-   add_static_variable( v_commitment_minus , "y_minus_thermal" );
+   if( ! f_dp_restricted ) {
+    v_commitment_plus.resize( v_Y_plus.size() );
+    for( auto & var : v_commitment_plus )
+     var.set_type( ColVariable::kBinary );
+    add_static_variable( v_commitment_plus , "y_plus_thermal" );
+
+    v_commitment_minus.resize( v_Y_minus.size() );
+    for( auto & var : v_commitment_minus )
+     var.set_type( ColVariable::kBinary );
+    add_static_variable( v_commitment_minus , "y_minus_thermal" );
+
+    for( auto & var : v_commitment_plus )
+     v_dp_y.push_back( & var );
+    for( auto & var : v_commitment_minus )
+     v_dp_ym.push_back( & var );
+    }
+   else {
+    l_dp_y.resize( v_Y_plus.size() );
+    for( auto & var : l_dp_y ) {
+     var.set_type( ColVariable::kBinary );
+     v_dp_y.push_back( & var );
+     }
+    add_dynamic_variable( l_dp_y , "y_plus_thermal" );
+
+    l_dp_ym.resize( v_Y_minus.size() );
+    for( auto & var : l_dp_ym ) {
+     var.set_type( ColVariable::kBinary );
+     v_dp_ym.push_back( & var );
+     }
+    add_dynamic_variable( l_dp_ym , "y_minus_thermal" );
+    }
 
    v_arc_pstart.clear();
    v_P_arc.clear();
@@ -877,10 +921,22 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
    if( ( wf & FormMsk ) == DPForm ) {  // DP formulation- - - - - - - - - - -
     AR |= DPForm;
 
-    v_active_power_h_k.resize( v_P_h_k.size() );
-    for( auto & var : v_active_power_h_k )
-     var.set_type( ColVariable::kNonNegative );
-    add_static_variable( v_active_power_h_k , "p_h_k_thermal" );
+    if( ! f_dp_restricted ) {
+     v_active_power_h_k.resize( v_P_h_k.size() );
+     for( auto & var : v_active_power_h_k )
+      var.set_type( ColVariable::kNonNegative );
+     add_static_variable( v_active_power_h_k , "p_h_k_thermal" );
+     for( auto & var : v_active_power_h_k )
+      v_dp_p.push_back( & var );
+     }
+    else {
+     l_dp_p.resize( v_P_h_k.size() );
+     for( auto & var : l_dp_p ) {
+      var.set_type( ColVariable::kNonNegative );
+      v_dp_p.push_back( & var );
+      }
+     add_dynamic_variable( l_dp_p , "p_h_k_thermal" );
+     }
 
     if( f_cuts ) {
 
@@ -1410,6 +1466,25 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
    size_rows( Network_Const , v_nodes_plus.size() + v_nodes_minus.size() + 2 );
 
+   // in the restricted DP formulation the arcs are in the rows in the order
+   // in which they have joined it, so that a new arc is at the end of its
+   // rows [see dp_add_arcs()]
+   if( f_dp_restricted ) {
+    const Index nr = v_nodes_plus.size() + v_nodes_minus.size() + 2;
+    std::vector< LinearFunction::v_coeff_pair > rv( nr );
+    for( const auto & a : v_arc_order )
+     for( const auto & rc : dp_net_rows( a.first , a.second ) )
+      rv[ rc.first ].push_back( std::make_pair(
+                    a.first ? dp_y( a.second ) : dp_ym( a.second ) ,
+                    rc.second ) );
+    for( Index r = 0 ; r < nr ; ++r ) {
+     const double b = ( r == 0 ? -1.0 : ( r + 1 == nr ? 1.0 : 0.0 ) );
+     put_row( Network_Const , r , std::move( rv[ r ] ) , b , b );
+     }
+    add_rows( Network_Const , "Network_Const_Thermal" );
+    break;
+    }
+
    auto cnstr_idx = 0;
 
   for( Index t = 0 ; t < 1 ; ++t, ++cnstr_idx ) {
@@ -1639,6 +1714,13 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     }
 
   }
+  if( ( ( AR & FormMsk ) == DPForm ) && f_dp_restricted ) {
+   Index r = 0;
+   for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+    dp_ramp_rows( i , true , r );
+   add_dyn_rows( DPRampUp_Dyn , "RampUp_DP_Thermal" );
+   }
+  else
   if( ( AR & FormMsk ) == DPForm ) {  // DP formulation - - - - - - - - - - -
 
    Index ramp_cnstrs_size = 0;
@@ -1949,6 +2031,13 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     }
 
   }
+  if( ( ( AR & FormMsk ) == DPForm ) && f_dp_restricted ) {
+   Index r = 0;
+   for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+    dp_ramp_rows( i , false , r );
+   add_dyn_rows( DPRampDown_Dyn , "RampDown_DP_Thermal" );
+   }
+  else
   if( ( AR & FormMsk ) == DPForm ) {  // DP formulation - - - - - - - - - - -
 
    Index ramp_cnstrs_size = 0;
@@ -2185,10 +2274,14 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
  }
  if( ( AR & FormMsk ) == DPForm ) {  // DP formulation - - - - - - - -
 
-  size_rows( MinPower_Const , v_P_h_k.size() );
+  if( ! f_dp_restricted )
+   size_rows( MinPower_Const , v_P_h_k.size() );
 
   for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
    dp_min_power_rows( i );
+
+  if( f_dp_restricted )
+   add_dyn_rows( DPMinPower_Dyn , "MinPower_DP_Thermal" );
  }
 
  if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SUSDForm )
@@ -2620,10 +2713,14 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
  } else if( ( AR & FormMsk ) == DPForm ) {  // DP formulation - - - - - - - -
 
-  size_rows( MaxPower_Const , v_P_h_k.size() );
+  if( ! f_dp_restricted )
+   size_rows( MaxPower_Const , v_P_h_k.size() );
 
   for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
    dp_max_power_rows( i );
+
+  if( f_dp_restricted )
+   add_dyn_rows( DPMaxPower_Dyn , "MaxPower_DP_Thermal" );
 
  } else {  // pt, SU or SD formulations - - - - - - - - - - - - - - - - - - -
 
@@ -3472,7 +3569,7 @@ bool ThermalUnitBlock::dp_has_ramp_row( Index j ) const
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::dp_min_power_rows( Index i )
+void ThermalUnitBlock::dp_min_power_rows( Index i , DynRows * dst )
 {
  for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
   const Index t = v_P_h_k[ j ].first;
@@ -3480,13 +3577,18 @@ void ThermalUnitBlock::dp_min_power_rows( Index i )
   vars.push_back( std::make_pair( dp_y( i ) ,
                                   -get_operational_min_power( t ) ) );
   vars.push_back( std::make_pair( dp_p( j ) , 1.0 ) );
-  put_row( MinPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
+  if( f_dp_restricted )
+   put_dyn_row( dst ? * dst : DPMinPower_Dyn , dp_key( i , t ) ,
+                std::move( vars ) , 0.0 , Inf< double >() );
+  else
+   put_row( MinPower_Const , j , std::move( vars ) , 0.0 ,
+            Inf< double >() );
   }
  }
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::dp_max_power_rows( Index i )
+void ThermalUnitBlock::dp_max_power_rows( Index i , DynRows * dst )
 {
  const Index h = v_Y_plus[ i ].first;
  const Index k = v_Y_plus[ i ].second;
@@ -3506,13 +3608,19 @@ void ThermalUnitBlock::dp_max_power_rows( Index i )
    vars.push_back( std::make_pair( dp_y( i ) ,
                                    get_operational_max_power( t ) ) );
   vars.push_back( std::make_pair( dp_p( j ) , -1.0 ) );
-  put_row( MaxPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
+  if( f_dp_restricted )
+   put_dyn_row( dst ? * dst : DPMaxPower_Dyn , dp_key( i , t ) ,
+                std::move( vars ) , 0.0 , Inf< double >() );
+  else
+   put_row( MaxPower_Const , j , std::move( vars ) , 0.0 ,
+            Inf< double >() );
   }
  }
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::dp_ramp_rows( Index i , bool up , Index & r )
+void ThermalUnitBlock::dp_ramp_rows( Index i , bool up , Index & r ,
+                                     DynRows * dst )
 {
  for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
   if( ! dp_has_ramp_row( j ) )
@@ -3530,8 +3638,13 @@ void ThermalUnitBlock::dp_ramp_rows( Index i , bool up , Index & r )
    vars.push_back( std::make_pair( dp_y( i ) , t == 0 ?
                                    - v_DeltaRampDown[ t ] + f_InitialPower :
                                    -v_DeltaRampDown[ t ] ) );
-  put_row( up ? RampUp_Const : RampDown_Const , r++ , std::move( vars ) ,
-           -Inf< double >() , 0.0 );
+  if( f_dp_restricted )
+   put_dyn_row( dst ? * dst : ( up ? DPRampUp_Dyn : DPRampDown_Dyn ) ,
+                dp_key( i , t ) , std::move( vars ) , -Inf< double >() ,
+                0.0 );
+  else
+   put_row( up ? RampUp_Const : RampDown_Const , r++ , std::move( vars ) ,
+            -Inf< double >() , 0.0 );
   }
  }
 
@@ -3596,6 +3709,236 @@ bool ThermalUnitBlock::run_feasible( Index h , Index k ) const
   }
  return( true );
  }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_initial_arcs( void )
+{
+ // the path of the minimum commitment, i.e., the unit shutting down as soon
+ // as it can, or staying off, and that of the unit always on, i.e., on
+ // after the initial off-time if off before the horizon; the arc ( 0 , 0 ),
+ // which the row of the shut-down at 0 wants, is in the first one
+ const Index T = f_time_horizon;
+ std::set< std::pair< Index , Index > > on , off;
+ if( f_InitUpDownTime > 0 ) {
+  on.insert( { 0 , init_t } );
+  off.insert( { init_t , T + 1 } );
+  on.insert( { 0 , T + 1 } );
+  }
+ else {
+  off.insert( { 0 , T + 1 } );
+  off.insert( { 0 , init_t + 1 } );
+  on.insert( { init_t + 1 , T + 1 } );
+  }
+
+ // the arcs of the two paths that are in the graph, in its order, without
+ // the runs that no power satisfies [see run_feasible()]
+ std::vector< std::pair< Index , Index > > yp , ym;
+ for( const auto & a : v_Y_plus )
+  if( on.count( a ) && run_feasible( a.first , a.second ) )
+   yp.push_back( a );
+ for( const auto & a : v_Y_minus )
+  if( off.count( a ) )
+   ym.push_back( a );
+ v_Y_plus = std::move( yp );
+ v_Y_minus = std::move( ym );
+
+ m_on_arc.clear();
+ m_off_arc.clear();
+ v_arc_order.clear();
+ for( Index i = 0 ; i < v_Y_plus.size() ; ++i ) {
+  m_on_arc[ v_Y_plus[ i ] ] = i;
+  v_arc_order.emplace_back( true , i );
+  }
+ for( Index i = 0 ; i < v_Y_minus.size() ; ++i ) {
+  m_off_arc[ v_Y_minus[ i ] ] = i;
+  v_arc_order.emplace_back( false , i );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitBlock::dp_arc_exists( bool on , Index h , Index k ) const
+{
+ // the arcs of generate_abstract_variables(): an on-arc ( h , k ) starts
+ // from the node h of v_nodes_plus, or from the source if the unit is on
+ // before the horizon and h == 0, and lasts at least MinUpTime instants
+ // unless it ends beyond the horizon; an off-arc ( k , h ) the same with
+ // v_nodes_minus and MinDownTime
+ const Index T = f_time_horizon;
+ const auto & nodes = on ? v_nodes_plus : v_nodes_minus;
+ if( on && ( h == 0 ) )
+  return( ( f_InitUpDownTime > 0 ) && ( k >= init_t ) && ( k <= T + 1 ) );
+ if( ( ! on ) && ( h == 0 ) && ( f_InitUpDownTime <= 0 ) )
+  return( ( k >= init_t + 1 ) && ( k <= T + 1 ) );
+ if( ! std::binary_search( nodes.begin() , nodes.end() , h ) )
+  return( false );
+ const Index len = on ? f_MinUpTime - 1 : f_MinDownTime + 1;
+ return( ( k == T + 1 ) || ( ( k >= h + len ) && ( k <= T ) ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+std::vector< std::pair< ThermalUnitBlock::Index , double > >
+ThermalUnitBlock::dp_net_rows( bool on , Index i ) const
+{
+ // the rows of Network_Const are those of the source, of the nodes of
+ // v_nodes_plus, of the nodes of v_nodes_minus and of the sink
+ const Index T = f_time_horizon;
+ const Index np = v_nodes_plus.size();
+ const Index sink = np + v_nodes_minus.size() + 1;
+ auto row_of = [ & ]( const std::vector< Index > & nodes , Index n ,
+                      Index base ) {
+  auto it = std::lower_bound( nodes.begin() , nodes.end() , n );
+  return( ( it != nodes.end() ) && ( * it == n ) ?
+          base + Index( it - nodes.begin() ) : Inf< Index >() );
+  };
+
+ std::vector< std::pair< Index , double > > rows;
+ auto put = [ & ]( Index r , double c ) {
+  if( r != Inf< Index >() )
+   rows.emplace_back( r , c );
+  };
+
+ if( on ) {
+  const Index h = v_Y_plus[ i ].first;
+  const Index k = v_Y_plus[ i ].second;
+  put( ( h == 0 ) && ( f_InitUpDownTime > 0 ) ? 0 :
+       row_of( v_nodes_plus , h , 1 ) , -1.0 );
+  put( k == T + 1 ? sink : row_of( v_nodes_minus , k , np + 1 ) , 1.0 );
+  }
+ else {
+  const Index k = v_Y_minus[ i ].first;
+  const Index h = v_Y_minus[ i ].second;
+  put( ( k == 0 ) && ( f_InitUpDownTime <= 0 ) ? 0 :
+       row_of( v_nodes_minus , k , np + 1 ) , -1.0 );
+  put( h == T + 1 ? sink : row_of( v_nodes_plus , h , 1 ) , 1.0 );
+  }
+
+ return( rows );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_add_arcs(
+                     const std::vector< std::pair< Index , Index > > & on ,
+                     const std::vector< std::pair< Index , Index > > & off ,
+                     ModParam issueAMod )
+{
+ if( on.empty() && off.empty() )
+  return;
+
+ const Index T = f_time_horizon;
+ const Index first_on = v_Y_plus.size();
+ const Index first_ord = v_arc_order.size();
+
+ // the arcs, their Variable and the powers of the runs join after those
+ // there are, so that the positions of these do not change
+ std::list< ColVariable > ny , nym , np;
+ for( const auto & a : on ) {
+  const Index i = v_Y_plus.size();
+  m_on_arc[ a ] = i;
+  v_arc_order.emplace_back( true , i );
+  v_Y_plus.push_back( a );
+  ny.emplace_back( nullptr , ColVariable::kBinary );
+  v_dp_y.push_back( & ny.back() );
+  for( Index t = 0 ; t < T ; ++t )
+   if( ( a.first <= t + 1 ) && ( t + 1 <= a.second ) ) {
+    v_P_h_k.push_back( std::make_pair( t , a ) );
+    v_P_arc.push_back( i );
+    np.emplace_back( nullptr , ColVariable::kNonNegative );
+    v_dp_p.push_back( & np.back() );
+    }
+  v_arc_pstart.push_back( v_P_h_k.size() );
+  }
+ for( const auto & a : off ) {
+  const Index i = v_Y_minus.size();
+  m_off_arc[ a ] = i;
+  v_arc_order.emplace_back( false , i );
+  v_Y_minus.push_back( a );
+  nym.emplace_back( nullptr , ColVariable::kBinary );
+  v_dp_ym.push_back( & nym.back() );
+  }
+
+ // all the Modification in a single GroupModification
+ auto nAM = un_ModBlock( make_par( par2mod( issueAMod ) ,
+                                   open_channel( par2chnl( issueAMod ) ) ) );
+
+ add_dynamic_variables( l_dp_y , ny , nAM );
+ add_dynamic_variables( l_dp_ym , nym , nAM );
+ add_dynamic_variables( l_dp_p , np , nAM );
+
+ if( constraints_generated() ) {
+  // the coefficients of the new arcs in the static rows, at their end as
+  // build_rows() writes them; the rows are visited in the order they are
+  // first met, so that the Modification are the same in every run
+  std::map< FRowConstraint * , LinearFunction::v_coeff_pair > add;
+  std::vector< FRowConstraint * > order;
+  auto put = [ & ]( FRowConstraint & row , ColVariable * x , double c ) {
+   auto [ it , fresh ] = add.try_emplace( & row );
+   if( fresh )
+    order.push_back( & row );
+   it->second.emplace_back( x , c );
+   };
+
+  for( Index i = first_on ; i < v_Y_plus.size() ; ++i ) {
+   const Index h = v_Y_plus[ i ].first;
+   const Index k = v_Y_plus[ i ].second;
+   for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j )
+    put( Eq_ActivePower_Const[ v_P_h_k[ j ].first ] , dp_p( j ) , -1.0 );
+   for( Index t = 0 ; t < T ; ++t )
+    if( ( h <= t + 1 ) && ( t + 1 <= k ) )
+     put( Eq_Commitment_Const[ t ] , dp_y( i ) , -1.0 );
+   if( ( h >= init_t + 1 ) && ( h <= T ) && ( h <= k ) )
+    put( Eq_StartUp_Const[ h - 1 - init_t ] , dp_y( i ) , -1.0 );
+   if( ( k >= init_t ) && ( k < T ) && ( h <= k ) )
+    put( Eq_ShutDown_Const[ k - init_t ] , dp_y( i ) , -1.0 );
+   }
+  for( Index o = first_ord ; o < v_arc_order.size() ; ++o ) {
+   const auto & a = v_arc_order[ o ];
+   for( const auto & rc : dp_net_rows( a.first , a.second ) )
+    put( Network_Const[ rc.first ] ,
+         a.first ? dp_y( a.second ) : dp_ym( a.second ) , rc.second );
+   }
+
+  for( auto * row : order )
+   static_cast< LinearFunction * >( row->get_function() )->add_variables(
+                                         std::move( add[ row ] ) , nAM );
+
+  // the rows of the new runs; they only have new Variable, which are 0 in
+  // any solution of before: no solution is cut away
+  auto has = [ & ]( DynRows & d ) {
+   return( std::find( f_dyn_groups.begin() , f_dyn_groups.end() , & d ) !=
+           f_dyn_groups.end() );
+   };
+  const bool rup = has( DPRampUp_Dyn );
+  const bool rdn = has( DPRampDown_Dyn );
+  DynRows mn , mx , ru , rd;
+  for( Index i = first_on ; i < v_Y_plus.size() ; ++i ) {
+   Index r = 0;
+   dp_min_power_rows( i , & mn );
+   dp_max_power_rows( i , & mx );
+   if( rup )
+    dp_ramp_rows( i , true , r , & ru );
+   if( rdn )
+    dp_ramp_rows( i , false , r , & rd );
+   }
+
+  auto join = [ & ]( DynRows & to , DynRows & from ) {
+   to.keys.splice( to.keys.end() , from.keys );
+   add_dynamic_constraints( to.rows , from.rows , nAM );
+   };
+  join( DPMinPower_Dyn , mn );
+  join( DPMaxPower_Dyn , mx );
+  if( rup )
+   join( DPRampUp_Dyn , ru );
+  if( rdn )
+   join( DPRampDown_Dyn , rd );
+  }
+
+ close_channel( par2chnl( nAM ) );  // at the end close the channel
+
+ }  // end( ThermalUnitBlock::dp_add_arcs )
 
 /*--------------------------------------------------------------------------*/
 
@@ -3776,6 +4119,54 @@ void ThermalUnitBlock::update_rows( ModParam issueAMod )
  close_channel( par2chnl( nAM ) );  // at the end close the channel
 
  }  // end( ThermalUnitBlock::update_rows )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::generate_dynamic_variables( Configuration * dyvv )
+{
+ if( ! f_dp_restricted )
+  return;
+
+ if( ( ! dyvv ) && f_BlockConfig )
+  dyvv = f_BlockConfig->f_dynamic_variables_Configuration;
+ int what = 0;
+ if( dyvv ) {
+  auto sci = dynamic_cast< SimpleConfiguration< int > * >( dyvv );
+  if( ! sci )
+   throw( std::invalid_argument( "ThermalUnitBlock::generate_dynamic_"
+                                 "variables: the Configuration is not a "
+                                 "SimpleConfiguration< int >" ) );
+  what = sci->f_value;
+  }
+ if( what != 0 )
+  throw( std::invalid_argument( "ThermalUnitBlock::generate_dynamic_"
+                                "variables: unknown value " +
+                                std::to_string( what ) ) );
+
+ // the arcs of the path of the schedule that are not there yet, none if
+ // the schedule is fractional or is not a path of the graph
+ std::vector< std::pair< Index , Index > > on , off , n_on , n_off;
+ if( ! solution_path( on , off ) )
+  return;
+ for( const auto & a : on ) {
+  if( ! dp_arc_exists( true , a.first , a.second ) )
+   return;
+  if( ! m_on_arc.count( a ) )
+   n_on.push_back( a );
+  }
+ for( const auto & a : off ) {
+  if( ! dp_arc_exists( false , a.first , a.second ) )
+   return;
+  if( ! m_off_arc.count( a ) )
+   n_off.push_back( a );
+  }
+ if( n_on.empty() && n_off.empty() )
+  return;
+
+ dp_add_arcs( n_on , n_off );
+ set_path_solution();
+
+ }  // end( ThermalUnitBlock::generate_dynamic_variables )
 
 /*--------------------------------------------------------------------------*/
 
@@ -4342,6 +4733,9 @@ bool ThermalUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
   && ColVariable::is_feasible( v_active_power , tol )
   && ColVariable::is_feasible( v_reactive_power , tol )
   && ColVariable::is_feasible( v_active_power_h_k , tol )
+  && ColVariable::is_feasible( l_dp_y , tol )
+  && ColVariable::is_feasible( l_dp_ym , tol )
+  && ColVariable::is_feasible( l_dp_p , tol )
   && ColVariable::is_feasible( v_active_power_h , tol )
   && ColVariable::is_feasible( v_active_power_k , tol )
   && ColVariable::is_feasible( v_cut , tol )
@@ -4408,7 +4802,7 @@ bool ThermalUnitBlock::is_sol_feasible_physical( void ) const
      ( ! v_MinReactivePowerOn.empty() ) || ( ! v_MaxReactivePowerOn.empty() ) )
   return( false );
 
- const auto fixed = []( const std::vector< ColVariable > & v ) {
+ const auto fixed = []( const auto & v ) {
   return( std::any_of( v.begin() , v.end() , []( const ColVariable & x ) {
                          return( x.is_fixed() ); } ) );
   };
@@ -4418,6 +4812,9 @@ bool ThermalUnitBlock::is_sol_feasible_physical( void ) const
 			 & v_cut_h_k , & v_cut_h , & v_cut_k , & v_cut_teta ,
 			 & v_abs_ref_schedule } )
   if( fixed( *v ) )
+   return( false );
+ for( const auto * l : { & l_dp_y , & l_dp_ym , & l_dp_p } )
+  if( fixed( *l ) )
    return( false );
 
  return( true );
@@ -7000,26 +7397,29 @@ void ThermalUnitBlock::set_solution( void )
 
  // the path formulations (pt, DP, SU, SD, SUSD): the arcs of the path of
  // the schedule, and the power of each run on its own Variable
- if( ! v_commitment_plus.empty() )
+ if( ! v_Y_plus.empty() )
   set_path_solution();
 
  }  // end( ThermalUnitBlock::set_solution )
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::set_path_solution( void )
+bool ThermalUnitBlock::solution_path(
+                         std::vector< std::pair< Index , Index > > & on_arcs ,
+                         std::vector< std::pair< Index , Index > > & off_arcs )
 {
- auto Pi = get_const_active_power( 0 );
  auto Ci = get_const_commitment( 0 );
  const Index T = f_time_horizon;
+ on_arcs.clear();
+ off_arcs.clear();
 
  // the path is defined only for an integer commitment: a fractional one
  // (e.g., a convex combination of schedules) is a combination of paths
- // that it does not identify, and the arc variables are left as they are
+ // that it does not identify
  for( Index t = 0 ; t < T ; ++t ) {
   const double ut = Ci[ t ].get_value();
   if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > 1e-6 )
-   return;
+   return( false );
   }
 
  // the runs of the schedule, with the indices of the arcs [see
@@ -7028,7 +7428,6 @@ void ThermalUnitBlock::set_path_solution( void )
  // before the horizon having h = 0, and an off-arc ( k , h ) is off at the
  // instants k , ... , h - 2; a run that the end of the horizon cuts ends
  // at T + 1
- std::vector< std::pair< Index , Index > > on_arcs , off_arcs;
  bool on = ( f_InitUpDownTime > 0 );
  Index from = 0;
  for( Index t = 0 ; t < T ; ++t ) {
@@ -7049,6 +7448,23 @@ void ThermalUnitBlock::set_path_solution( void )
   on_arcs.emplace_back( from , T + 1 );
  else
   off_arcs.emplace_back( from , T + 1 );
+
+ return( true );
+
+ }  // end( ThermalUnitBlock::solution_path )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::set_path_solution( void )
+{
+ auto Pi = get_const_active_power( 0 );
+ auto Ci = get_const_commitment( 0 );
+ const Index T = f_time_horizon;
+
+ // the arcs are left as they are if the commitment is fractional
+ std::vector< std::pair< Index , Index > > on_arcs , off_arcs;
+ if( ! solution_path( on_arcs , off_arcs ) )
+  return;
 
  // the runs are disjoint, hence an arc of each kind is identified by either
  // of its two ends: on_end[ h ] is the end k of the on-arc ( h , k ), if
@@ -7094,7 +7510,7 @@ void ThermalUnitBlock::set_path_solution( void )
 	   ( on_start[ k ] <= t + 1 ) && ( t + 1 <= k ) );
   };
 
- for( Index j = 0 ; j < v_active_power_h_k.size() ; ++j ) {
+ for( Index j = 0 ; j < v_dp_p.size() ; ++j ) {
   const auto & e = v_P_h_k[ j ];
   dp_p( j )->set_value(
    run_hk( e.first , e.second.first , e.second.second ) ? pw( e.first ) : 0 );
