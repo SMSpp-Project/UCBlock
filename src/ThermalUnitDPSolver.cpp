@@ -115,32 +115,6 @@ ThermalUnitDPSolver::~ThermalUnitDPSolver() = default;
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolver::set_Block( Block * block )
-{
- if( block == f_Block )
-  return;
-
- Solver::set_Block( block );
-
- if( block ) {
-  // note that we do not use
-  //
-  //    if( ! dynamic_cast< ThermalUnitBlock * >( f_Block ) )
-  //
-  // since we want to avoid that the check succeeds for possible derived
-  // classes of ThermalUnitBlock which may have other features / constraints
-  // that ThermalUnitDPSolver does not know about and therefore cannot
-  // properly handle. typeid() works in this case since ThermalUnitBlock
-  // is a polymorphic object, i.e., it has at least one virtual method
-  if( typeid( ThermalUnitBlock ) != typeid( *f_Block ) )
-   throw( std::runtime_error(
-    "ThermalUnitDPSolver::set_Block: ThermalUnitBlock required." ) );
-  load_parameters();
-  }
- }
-
-/*--------------------------------------------------------------------------*/
-
 int ThermalUnitDPSolver::compute( bool changedvars )
 {
  // the mutex is released however compute() ends, a throw included
@@ -160,9 +134,12 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   build_graph();
   TUDPS_TIME( t_bg , n_bg )
   }
- if( f_bound_prune ) {
+ if( f_bound_prune || f_labelled ) {
   if( stage < path_OK ) {
-   bound_search();
+   if( ! f_bound_prune )
+    lazy_path();
+   else
+    bound_search();
    TUDPS_TIME( t_ed , n_ed )
    }
   }
@@ -188,14 +165,20 @@ int ThermalUnitDPSolver::compute( bool changedvars )
            << " min_path=" << t_mp << "s/" << n_mp
            << " compute_solutions=" << t_cs << "s/" << n_cs << std::endl;
 #else
- // the stages that are not done yet, in their order: with intBoundPrune
- // the economic dispatches and the path are done at once
+ // the stages that are not done yet, in their order: with intBoundPrune, or
+ // with labels, the economic dispatches and the path are done at once
  const bool solved = ( stage < path_OK );
  if( stage == start )
   build_graph();
- if( f_bound_prune ) {
-  if( stage < path_OK )
-   bound_search();
+ const bool bounded = f_bound_prune;
+ f_lazy = ( ! bounded ) && f_labelled;
+ if( bounded || f_lazy ) {
+  if( stage < path_OK ) {
+   if( f_lazy )
+    lazy_path();
+   else
+    bound_search();
+   }
   }
  else {
   if( stage == graph_OK )
@@ -207,22 +190,19 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   compute_solutions();
 
  if( f_log && solved ) {
-  if( ! f_bound_prune ) {
+  if( ! ( bounded || f_lazy ) ) {
    // every node with arcs has been scanned, and every on one solved
-   f_on_exp = f_off_exp = f_ed_steps = f_bounded = f_reopen = 0;
-   if( f_start.DPS && ( ! f_start.v_arcs.empty() ) ) {
+   // (f_ed_steps is counted by compute_EDPs())
+   f_on_exp = f_off_exp = f_bounded = f_reopen = 0;
+   if( f_start.on && ( ! f_start.v_arcs.empty() ) )
     ++f_on_exp;
-    f_ed_steps += f_start.DPS->steps();
-    }
-   for( const auto & nd : v_on_nodes )
-    if( ! nd.v_arcs.empty() ) {
+   for( Index i = 0 ; i < f_non ; ++i )
+    if( ! v_on_nodes[ i ].v_arcs.empty() )
      ++f_on_exp;
-     f_ed_steps += nd.DPS->steps();
-     }
    for( const auto & nd : v_off_nodes )
     if( ! nd.v_arcs.empty() )
      ++f_off_exp;
-   if( ( ! f_start.DPS ) && ( ! f_start.v_arcs.empty() ) )
+   if( ( ! f_start.on ) && ( ! f_start.v_arcs.empty() ) )
     ++f_off_exp;
    }
   const auto prec = f_log->precision( 17 );
@@ -230,7 +210,20 @@ int ThermalUnitDPSolver::compute( bool changedvars )
 	 << " , off nodes expanded " << f_off_exp << " , bounded " << f_bounded
 	 << " , expanded again " << f_reopen << " , ED instants " << f_ed_steps
 	 << " , value " << f_end.lab;
-  if( f_bound_prune )
+  if( f_labelled ) {
+   unsigned long arcs = f_start.v_arcs.size() , noff = 0;
+   for( Index i = 0 ; i < f_non ; ++i )
+    arcs += v_on_nodes[ i ].v_arcs.size();
+   for( const auto & nd : v_off_nodes ) {
+    arcs += nd.v_arcs.size();
+    noff += ( nd.lab != 0 ) || ( ! nd.v_arcs.empty() );
+    }
+   *f_log << " , on nodes " << f_non << " , off nodes " << noff
+	  << " , arcs " << arcs << " , states built " << f_st_built
+	  << " , kept " << f_st_kept << " , peak " << f_st_peak
+	  << " , dominated nodes " << f_ndom;
+   }
+  if( bounded )
    *f_log << " , root bound " << f_hs;
   *f_log << std::endl;
   f_log->precision( prec );
@@ -242,194 +235,6 @@ int ThermalUnitDPSolver::compute( bool changedvars )
  }
 
 /*--------------------------------------------------------------------------*/
-
-void ThermalUnitDPSolver::recover_schedule( std::vector< double > & p ,
-                                            std::vector< double > & u ,
-                                            std::vector< double > & pr ,
-                                            std::vector< double > & sr ,
-                                            std::vector< double > & q ,
-                                            bool & built ) const
-{
- auto b = static_cast< ThermalUnitBlock * >( f_Block );
-
- // design (investment): when the unit is not built the whole schedule is
- // zero, overriding the DP's (P, U) which were computed assuming the unit
- // exists. "built" is true when there is no design at all.
- built = ( ! has_design ) || design_on;
-
- p.resize( time_horizon );
- u.resize( time_horizon );
- pr.resize( time_horizon );
- sr.resize( time_horizon );
- q.resize( time_horizon );
-
- // canonical part: the schedule the DP produced, (P, U)
- for( Index i = 0 ; i < time_horizon ; ++i ) {
-  p[ i ] = built ? P[ i ] : 0;
-  u[ i ] = ( built && U[ i ] ) ? 1 : 0;
-  }
-
- // spinning reserve variables (if present): the optimal pr/sr provision
- // given the active power P[i]. The reserve band must be the SAME the DP
- // priced, or the recovered solution would disagree with the reported
- // optimal value: the residual-ramp band H = min( capacity band , ramp
- // room ). The capacity band uses the cap that matches the period's role in
- // its on-interval (bound_on at a start-up, bound_down[i+1] at a shut-down,
- // max_power at an interior / on-to-end period); at an interior transition
- // (both i-1 and i on) it is intersected with the ramp tent around the
- // scheduled move, exactly as the on->on transition (sliding_min_corr) does,
- // and at i == 0 with the unit on before the horizon with the ramp left
- // after the move from InitialPower. No ramp term at a start-up
- auto res_band = [ & ]( Index i ) -> double {
-  if( ! ( built && U[ i ] ) )
-   return( 0.0 );                                    // off: no reserve
-  const bool is_su = ( i == 0 ) ? ( init_up_down_time <= 0 )
-                                : ( ! U[ i - 1 ] );
-  double cap = is_su ? double( bound_on[ i ] )       // start-up
-                     : max_power[ i ];               // interior / on-to-end
-  if( ( i + 1 < time_horizon ) && ( ! U[ i + 1 ] ) &&
-      ( bound_down[ i + 1 ] < cap ) )
-   cap = bound_down[ i + 1 ];                        // shut-down (off at i+1),
-                                                     // also after a start-up
-  // capacity band
-  double H = std::min( P[ i ] - min_power[ i ] , cap - P[ i ] );
-  if( i ? bool( U[ i - 1 ] ) : ( init_up_down_time > 0 ) ) {
-   // interior transition, or the move from InitialPower at 0
-   const double d = P[ i ] - ( i ? P[ i - 1 ] : initial_power );
-   H = std::min( H , std::min( delta_ramp_up[ i ] - d ,
-                               delta_ramp_down[ i ] + d ) );
-   }
-  return( std::max( H , 0.0 ) );
-  };
-
- for( Index i = 0 ; i < time_horizon ; ++i )
-  reserve_alloc_band( i , p[ i ] , res_band( i ) , pr[ i ] , sr[ i ] );
-
- // reactive power variables (AC instances): q[t] in [ Qmin(t) , Qmax(t) ] is
- // separable from the DP; under a dualizing Solver it carries the linear
- // cost reactive_linear_term[t] and the optimal q*[t] is the box endpoint
- // minimising c*q (lower if c>0, upper if c<0, else feasible 0). This
- // matches the contribution min_path() adds to the value. See the analogous
- // comment in ThermalUnitExtDPSolver::get_var_solution().
- // the box is state-dependent: [Qmin_off,Qmax_off] when off, widened by the
- // commitment coefficients [Qmin_on,Qmax_on] when on (U[i]), the same box
- // the per-period contribution prices (Q_star on the off box, reactive_delta
- // on the on increment). Off/not built collapses to the off box
- for( Index i = 0 ; i < time_horizon ; ++i ) {
-   double qi = 0;  // not built: q is forced to 0 as all operational variables
-   if( built ) {
-    const bool on = U[ i ];
-    const double qlo = b->get_min_reactive_power( i ) +
-                       ( on ? b->get_min_reactive_power_on( i ) : 0.0 );
-    const double qhi = b->get_max_reactive_power( i ) +
-                       ( on ? b->get_max_reactive_power_on( i ) : 0.0 );
-    const double c = reactive_linear_term.empty() ? 0.0
-                                                  : reactive_linear_term[ i ];
-    if( c > 0 )
-     qi = qlo;
-    else if( c < 0 )
-     qi = qhi;
-    else
-     qi = std::min( std::max( 0.0 , qlo ) , qhi );
-    }
-   q[ i ] = qi;
-   }
-
- }  // end( ThermalUnitDPSolver::recover_schedule )
-
-/*--------------------------------------------------------------------------*/
-
-void ThermalUnitDPSolver::get_var_solution( Configuration * solc )
-{
- // lock the Block
- bool owned = f_Block->is_owned_by( f_id );
- if( ( ! owned ) && ( ! f_Block->lock( f_id ) ) )
-  throw( std::runtime_error(
-   "ThermalUnitDPSolver::get_var_solution: unable to lock the Block." ) );
-
- std::vector< double > p , u , pr , sr , q;
- bool built;
- recover_schedule( p , u , pr , sr , q , built );
-
- auto b = static_cast< ThermalUnitBlock * >( f_Block );
-
- if( has_design )
-  b->get_design().set_value( design_on ? 1 : 0 );
-
- if( auto pow_it = b->get_active_power( 0 ) )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( pow_it++ )->set_value( p[ i ] );
-
- if( auto com_it = b->get_commitment( 0 ) )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( com_it++ )->set_value( u[ i ] );
-
- if( auto pr_it = b->get_primary_spinning_reserve( 0 ) )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( pr_it++ )->set_value( pr[ i ] );
-
- if( auto sr_it = b->get_secondary_spinning_reserve( 0 ) )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( sr_it++ )->set_value( sr[ i ] );
-
- if( auto q_it = b->get_reactive_power( 0 ) )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( q_it++ )->set_value( q[ i ] );
-
- // formulation-specific bookkeeping (start_up / shut_down indicators,
- // perspective-cut auxiliaries, ...) is delegated to the Block, which
- // knows which variables exist in the current formulation and how they
- // relate to (p, u). This way the DP stays formulation-agnostic.
- b->set_solution();
-
- // unlock the Block
- if( ! owned )
-  f_Block->unlock( f_id );
-
- }  // end( ThermalUnitDPSolver::get_var_solution )
-
-/*--------------------------------------------------------------------------*/
-
-Solution * ThermalUnitDPSolver::get_Solution( Configuration * solc )
-{
- std::vector< double > p , u , pr , sr , q;
- bool built;
- recover_schedule( p , u , pr , sr , q , built );
-
- // only the parts the unit actually has are saved, exactly as only the
- // Variable that exist are written by get_var_solution()
- if( primary_rho.empty() )
-  pr.clear();
- if( secondary_rho.empty() )
-  sr.clear();
- if( ! has_reactive_power() )
-  q.clear();
-
- return( pack_Solution( p , u , pr , sr , q , built ? 1 : 0 ) );
-
- }  // end( ThermalUnitDPSolver::get_Solution )
-
-/*--------------------------------------------------------------------------*/
-
-// true iff some reserve price is negative (a Lagrangian reward), i.e. the
-// residual-ramp reserve path is active. The reserve model itself
-// (reserve_alloc / reserve_alloc_band / reserve_reward /
-// build_reserve_discount / sliding_min_corr / reserve_corr_argmin) lives in
-// ThermalUnitDPSolverBase
-
-bool ThermalUnitDPSolver::reserve_rewarded( void ) const
-{
- for( auto c : primary_reserve_cost )
-  if( c < 0 )
-   return( true );
- for( auto c : secondary_reserve_cost )
-  if( c < 0 )
-   return( true );
- return( false );
-
- }  // end( ThermalUnitDPSolver::reserve_rewarded )
-
-/*--------------------------------------------------------------------------*/
 /*------------------ BUILDING AND SOLVING THE DP PROBLEM -------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -439,30 +244,47 @@ void ThermalUnitDPSolver::build_graph( void )
  // prune the arcs below, any other fixing makes load_fixings() throw
  load_fixings();
 
+ // the labels of the states [see ThermalUnitDPSolverBase]: a thermal unit
+ // has none, i.e., one on node per instant and one off node per instant;
+ // otherwise the off nodes are one per instant and off label, the on nodes
+ // one per instant, label and range of the start-up power [see
+ // start_labels()], those that are reached only
+ const Index T = time_horizon;
+ f_labelled = has_labels();
+ f_E = f_labelled ? std::max( off_labels() , Index( 1 ) ) : Index( 1 );
+ const Index E = f_E;
+ const Index l0 = f_labelled ? init_label() : Index( 0 );
+ // the label of the initial state read as an off-state, i.e., that of the
+ // off-state entering 0 [see ThermalUnitExtDPSolver::run_DP()]
+ const Index e0 = f_labelled ? shut_label( 0 , l0 ) : Index( 0 );
+
  // first reset any existing graph; note that node labels will be set to 0,
  // which we use as a way to indicate that the node has not been proved
  // reachable from s yet
 
- // (re)build the ED-solver pool only when the time horizon changes; otherwise
- // the per-instant solvers and their O(n) buffers are kept alive and reused
- // across re-solves, which avoids the (dominant) allocate/free churn
- if( ed_pool_th != time_horizon ) {
-  v_on_eds.clear();
-  v_on_eds.resize( time_horizon );  // value-initialised to nullptr
-  f_start_ed.reset();
-  ed_pool_th = time_horizon;
-  }
+ v_off_nodes.resize( T * E );         // no-op unless the horizon changed
 
- v_on_nodes.resize( time_horizon );   // no-op unless the horizon changed
- v_off_nodes.resize( time_horizon );
-
- // reset the nodes in place (their arc storage and the pooled ED solvers
- // survive, so only the cheap bookkeeping is redone)
+ // reset the nodes in place (their arc storage survives, so only the cheap
+ // bookkeeping is redone)
  reset_node( f_start );
- for( auto & nde : v_on_nodes )
+ f_start.h = 0;
+ f_start.elab = l0;
+ f_start.lo = - TUDPINF;
+ f_start.hi = TUDPINF;
+ f_end.h = T;
+ f_end.on = false;
+ for( Index k = 0 ; k < T * E ; ++k ) {
+  auto & nde = v_off_nodes[ k ];
   reset_node( nde );
- for( auto & nde : v_off_nodes )
-  reset_node( nde );
+  nde.on = false;
+  nde.h = k / E;
+  nde.elab = k % E;
+  nde.id = k;
+  }
+ v_on_at.resize( T );
+ for( auto & v : v_on_at )
+  v.clear();
+ f_non = 0;
 
  // now rebuild the graph: start from s- - - - - - - - - - - - - - - - - - -
  //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -470,10 +292,9 @@ void ThermalUnitDPSolver::build_graph( void )
  if( init_up_down_time > 0 ) {
   // the unit is already on- - - - - - - - - - - - - - - - - - - - - - - - -
 
-  // s therefore works as an ON-node: take its ED solver from the pool
-  if( ! f_start_ed )
-   f_start_ed = std::make_unique< DPEDSolver >( 0 , this );
-  f_start.DPS = f_start_ed.get();
+  // s therefore works as an ON-node, whose runs start with the initial
+  // label
+  f_start.on = true;
 
   // compute kMin, the first time step the unit can be turned OFF due to
   // the need to reach power bound_down[ i ] from the initial power
@@ -531,32 +352,38 @@ void ThermalUnitDPSolver::build_graph( void )
   const Index jend = std::min( time_horizon , lim + 1 );
   const bool darc = ( lim >= time_horizon );
 
-  f_start.v_arcs.resize( ( jend > kMin ? jend - kMin : 0 ) +
-			 ( darc ? 1 : 0 ) );
-  auto ai = f_start.v_arcs.begin();
+  if( f_labelled )  // the arcs into the off labels the runs may close into
+   on_arcs( f_start , kMin , jend , darc );
+  else {
+   f_start.v_arcs.resize( ( jend > kMin ? jend - kMin : 0 ) +
+			  ( darc ? 1 : 0 ) );
+   auto ai = f_start.v_arcs.begin();
 
-  // construct the "normal" arcs up to ( s , jend - 1 )
-  for( ; j < jend ; ++j , ++ai ) {
-   ai->cost1 = fc + compute_shutdown_costs( 0 , j );
-   ai->cost2 = 0;
-   ai->tail = & v_off_nodes[ j ];
-   ai->tail->lab = 1;      // mark the tail node as reachable
-   fc += const_term[ j ] + reactive_delta[ j ];  // the next fixed cost at j
-   }
+   // construct the "normal" arcs up to ( s , jend - 1 )
+   for( ; j < jend ; ++j , ++ai ) {
+    ai->cost1 = fc + compute_shutdown_costs( 0 , j );
+    ai->cost2 = 0;
+    ai->tail = & v_off_nodes[ j ];
+    ai->tail->lab = 1;      // mark the tail node as reachable
+    fc += const_term[ j ] + reactive_delta[ j ];  // the next fixed cost at j
+    }
 
-  // now construct the special last arc ( s , d ), if allowed; note that in
-  // this case jend == time_horizon, hence the fixed cost from 0 to n - 1
-  // (included) has been computed already
-  if( darc ) {
-   ai->cost1 = fc;
-   ai->cost2 = 0;
-   ai->tail = & f_end;
+   // now construct the special last arc ( s , d ), if allowed; note that in
+   // this case jend == time_horizon, hence the fixed cost from 0 to n - 1
+   // (included) has been computed already
+   if( darc ) {
+    ai->cost1 = fc;
+    ai->cost2 = 0;
+    ai->tail = & f_end;
+    }
    }
   }
  else {  // init_up_down_time <= 0, the unit was off- - - - - - - - - - - -
 
-  // s therefore works as an OFF-node: f_start.DPS must be nullptr
-  f_start.DPS = nullptr;
+  // s therefore works as an OFF-node, whose label is that of the off-state
+  // entering 0
+  f_start.on = false;
+  f_start.elab = e0;
 
   // allocate the set of arcs: these are
   //
@@ -578,25 +405,29 @@ void ThermalUnitDPSolver::build_graph( void )
   const Index jend = std::min( time_horizon , lim + 1 );
   const bool darc = ( lim >= time_horizon );
 
-  f_start.v_arcs.resize( ( jend > t_init ? jend - t_init : 0 ) +
-			 ( darc ? 1 : 0 ) );
-  auto ai = f_start.v_arcs.begin();
+  if( f_labelled )  // the arcs into the on nodes of the start-ups
+   off_arcs( f_start , t_init , jend , darc );
+  else {
+   f_start.v_arcs.resize( ( jend > t_init ? jend - t_init : 0 ) +
+			  ( darc ? 1 : 0 ) );
+   auto ai = f_start.v_arcs.begin();
 
-  // construct the "normal" arcs up to ( s , jend - 1 )
-  for( Index j = t_init ; j < jend ; ++j , ++ai ) {
-   ai->cost1 = compute_startup_costs( 0 , j );
-   ai->cost2 = 0;
-   ai->tail = & v_on_nodes[ j ];
-   ai->tail->lab = 1;            // mark the tail node as reachable
-   }
+   // construct the "normal" arcs up to ( s , jend - 1 ); the on node is
+   // created when it is first reached [see on_node()]
+   for( Index j = t_init ; j < jend ; ++j , ++ai ) {
+    ai->cost1 = compute_startup_costs( 0 , j );
+    ai->cost2 = 0;
+    ai->tail = & on_node( j , 0 , - TUDPINF , TUDPINF );
+    }
 
-  // now construct the special last arc ( s , d ), if allowed; note that
-  // the fixed cost is 0 because no startup ever happens during the time
-  // horizon
-  if( darc ) {
-   ai->cost1 = 0;
-   ai->cost2 = 0;
-   ai->tail = & f_end;
+   // now construct the special last arc ( s , d ), if allowed; note that
+   // the fixed cost is 0 because no startup ever happens during the time
+   // horizon
+   if( darc ) {
+    ai->cost1 = 0;
+    ai->cost2 = 0;
+    ai->tail = & f_end;
+    }
    }
 
   }  // end( else( the unit was off ) )
@@ -614,11 +445,19 @@ void ThermalUnitDPSolver::build_graph( void )
  // at least one time instant, so we pretend that 1 is the minimum value
 
  for( Index i = 0 ; i < time_horizon ; ++i ) {
-  // process ON node ( i , 1 ) - - - - - - - - - - - - - - - - - - - - - - -
-  if( v_on_nodes[ i ].lab ) {  // ... but only if it is reachable
-
-   // take the EDSolver of the node from the pool (allocated on first use)
-   v_on_nodes[ i ].DPS = get_on_ed( i );
+  // process the ON nodes at i- - - - - - - - - - - - - - - - - - - - - - - -
+  // (they exist only if they are reachable, and those of the later instants
+  // that their arcs reach are created at the end of v_on_at[ j > i ])
+  for( std::size_t q = 0 ; q < v_on_at[ i ].size() ; ++q ) {
+   node & nd = v_on_nodes[ v_on_at[ i ][ q ] ];
+   if( f_labelled ) {
+    // the arcs into the off labels the runs may close into, which last at
+    // least mut instants and do not reach an instant fixed off
+    const Index lim = f_has_fixings ? nxt_off[ i ] : time_horizon;
+    on_arcs( nd , std::min( time_horizon , i + mut ) ,
+	     std::min( time_horizon , lim + 1 ) , lim >= time_horizon );
+    continue;
+    }
 
    // allocate the set of arcs, which are:
    //
@@ -664,9 +503,8 @@ void ThermalUnitDPSolver::build_graph( void )
    const Index jend = std::min( time_horizon , lim + 1 );
    const bool darc = ( lim >= time_horizon );
 
-   v_on_nodes[ i ].v_arcs.resize( ( jend > endi ? jend - endi : 0 ) +
-				  ( darc ? 1 : 0 ) );
-   auto ai = v_on_nodes[ i ].v_arcs.begin();
+   nd.v_arcs.resize( ( jend > endi ? jend - endi : 0 ) + ( darc ? 1 : 0 ) );
+   auto ai = nd.v_arcs.begin();
 
    // construct the "normal" arcs up to ( i , jend - 1 )
    for( ; j < jend ; ++j , ++ai ) {
@@ -686,11 +524,21 @@ void ThermalUnitDPSolver::build_graph( void )
     ai->tail = & f_end;
     }
 
-   }  // end( if( reached ) )
+   }  // end( for( the ON nodes at i ) )
 
-  // process OFF node ( i , 0 )- - - - - - - - - - - - - - - - - - - - - - -
-  if( v_off_nodes[ i ].lab ) {  // ... but only if it is reachable
-   // v_off_nodes[ i ].DPS is and will always remain nullptr here
+  // process the OFF nodes at i - - - - - - - - - - - - - - - - - - - - - - -
+  for( Index e = 0 ; e < E ; ++e ) {
+   node & nd = v_off_nodes[ i * E + e ];
+   if( ! nd.lab )  // ... but only if it is reachable
+    continue;
+   if( f_labelled ) {
+    // the arcs into the on nodes of the start-ups after at least mdt
+    // instants off, which do not reach an instant fixed on
+    const Index lim = f_has_fixings ? nxt_on[ i ] : time_horizon;
+    off_arcs( nd , i + mdt , std::min( time_horizon , lim + 1 ) ,
+	      lim >= time_horizon );
+    continue;
+    }
 
    // allocate the set of arcs, which are:
    //
@@ -720,16 +568,14 @@ void ThermalUnitDPSolver::build_graph( void )
    const Index jend = std::min( time_horizon , lim + 1 );
    const bool darc = ( lim >= time_horizon );
 
-   v_off_nodes[ i ].v_arcs.resize( ( jend > endi ? jend - endi : 0 ) +
-				   ( darc ? 1 : 0 ) );
-   auto ai = v_off_nodes[ i ].v_arcs.begin();
+   nd.v_arcs.resize( ( jend > endi ? jend - endi : 0 ) + ( darc ? 1 : 0 ) );
+   auto ai = nd.v_arcs.begin();
 
    // construct the "normal" arcs up to ( i , jend - 1 )
    for( Index j = i + mdt ; j < jend ; ++j , ++ai ) {
     ai->cost1 = compute_startup_costs( i , j );
     ai->cost2 = 0;
-    ai->tail = & v_on_nodes[ j ];
-    ai->tail->lab = 1;            // mark the tail node as reachable
+    ai->tail = & on_node( j , 0 , - TUDPINF , TUDPINF );
     }
 
    // now construct the special last arc ( i , d ), if allowed; note that
@@ -741,15 +587,239 @@ void ThermalUnitDPSolver::build_graph( void )
     ai->tail = & f_end;
     }
 
-   }  // end( if( reached ) )
+   }  // end( for( the OFF nodes at i ) )
   }  // end( for( i ) )
 
  // the graph is now constructed- - - - - - - - - - - - - - - - - - - - - - -
- // nothing needs be done for the destination d
+ // nothing needs be done for the destination d, save the topological order
+ // s , the on nodes at 0 , the off nodes at 0 , the on nodes at 1 , ... , d
+ v_topo.clear();
+ v_topo.push_back( & f_start );
+ for( Index i = 0 ; i < time_horizon ; ++i ) {
+  for( auto q : v_on_at[ i ] )
+   v_topo.push_back( & v_on_nodes[ q ] );
+  for( Index e = 0 ; e < E ; ++e )
+   v_topo.push_back( & v_off_nodes[ i * E + e ] );
+  }
+ v_topo.push_back( & f_end );
+ for( std::size_t k = 0 ; k < v_topo.size() ; ++k )
+  v_topo[ k ]->topo = Index( k );
 
  stage = graph_OK;  // update stage
 
  }  // end( ThermalUnitDPSolver::build_graph )
+
+/*--------------------------------------------------------------------------*/
+
+ThermalUnitDPSolver::node & ThermalUnitDPSolver::on_node( Index h ,
+							   Index lab ,
+							   double lo ,
+							   double hi )
+{
+ for( auto q : v_on_at[ h ] ) {
+  auto & nd = v_on_nodes[ q ];
+  if( ( nd.elab == lab ) && ( nd.lo == lo ) && ( nd.hi == hi ) )
+   return( nd );
+  }
+
+ // a new node, reached: its storage is that of a node of a previous graph,
+ // if there is one left
+ if( f_non == v_on_nodes.size() )
+  v_on_nodes.emplace_back();
+ auto & nd = v_on_nodes[ f_non ];
+ reset_node( nd );
+ nd.lab = 1;
+ nd.on = true;
+ nd.h = h;
+ nd.elab = lab;
+ nd.lo = lo;
+ nd.hi = hi;
+ nd.id = f_non;
+ v_on_at[ h ].push_back( f_non++ );
+ return( nd );
+
+ }  // end( ThermalUnitDPSolver::on_node )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitDPSolver::dominated( const node & nd ) const
+{
+ // an on node w of the same instant whose label is at least as good, whose
+ // range of the start-up power contains that of nd and whose label is not
+ // larger: the start-up state of nd is that of w restricted to the range of
+ // nd, as both start at h after an off-state, and hence it is dominated by
+ // it as an on-state of the same run-length in the domination of the states
+ // [see prune_states()]; of two nodes that dominate each other with the
+ // same label, the first one is kept. The source has no such w
+ if( ( ! f_labelled ) || ( ! nd.on ) || ( &nd == &f_start ) ||
+     ( nd.lab == TUDPINF ) )
+  return( false );
+ for( auto q : v_on_at[ nd.h ] ) {
+  const node & w = v_on_nodes[ q ];
+  if( ( &w == &nd ) || w.v_arcs.empty() || ( w.lab > nd.lab ) ||
+      ( w.lo > nd.lo ) || ( w.hi < nd.hi ) ||
+      ( ! label_dominates( w.elab , nd.elab ) ) )
+   continue;
+  if( ( w.lab == nd.lab ) && ( w.lo == nd.lo ) && ( w.hi == nd.hi ) &&
+      label_dominates( nd.elab , w.elab ) && ( nd.id < w.id ) )
+   continue;  // the two dominate each other, and nd comes first
+  return( true );
+  }
+ return( false );
+
+ }  // end( ThermalUnitDPSolver::dominated )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::label_exits( Index h , Index lab , bool src ,
+				       Index last )
+{
+ const Index T = time_horizon;
+ f_lmark.assign( std::max( on_labels() , Index( 1 ) ) , 0 );
+ f_emark.assign( f_E , 0 );
+ f_exit.clear();
+ f_exit_beg.assign( last - h + 2 , 0 );
+ f_exit_end = false;
+
+ std::vector< OnMove > mv;
+
+ // the labels of the on-states at h: that of the start-up, or those of the
+ // moves out of the initial state
+ f_lcur.clear();
+ if( src ) {
+  on_moves( 0 , init_label() , mv );
+  for( const auto & m : mv )
+   if( ! f_lmark[ m.lab ] ) {
+    f_lmark[ m.lab ] = 1;
+    f_lcur.push_back( m.lab );
+    }
+  for( auto l : f_lcur )
+   f_lmark[ l ] = 0;
+  }
+ else
+  f_lcur.push_back( lab );
+
+ Index k = h;
+ for( ; ; ++k ) {
+  f_exit_beg[ k - h ] = f_exit.size();
+  // the off labels of the shut-downs after k, by increasing label
+  if( k + 1 < T ) {
+   const auto b = f_exit.size();
+   for( auto l : f_lcur ) {
+    const Index e = shut_label( k , l );
+    if( ( e != NO_LABEL ) && ( ! f_emark[ e ] ) ) {
+     f_emark[ e ] = 1;
+     f_exit.push_back( e );
+     }
+    }
+   for( auto i = b ; i < f_exit.size() ; ++i )
+    f_emark[ f_exit[ i ] ] = 0;
+   std::sort( f_exit.begin() + b , f_exit.end() );
+   }
+  if( ( k >= last ) || f_lcur.empty() )
+   break;
+
+  // the labels at k + 1
+  f_lnext.clear();
+  for( auto l : f_lcur ) {
+   mv.clear();
+   on_moves( k + 1 , l , mv );
+   for( const auto & m : mv )
+    if( ! f_lmark[ m.lab ] ) {
+     f_lmark[ m.lab ] = 1;
+     f_lnext.push_back( m.lab );
+     }
+   }
+  for( auto l : f_lnext )
+   f_lmark[ l ] = 0;
+  f_lcur.swap( f_lnext );
+  }
+
+ // no exit after k, where the loop has stopped
+ for( Index kk = k + 1 ; kk <= last + 1 ; ++kk )
+  f_exit_beg[ kk - h ] = f_exit.size();
+ f_exit_end = ( k == last ) && ( last + 1 == T ) && ( ! f_lcur.empty() );
+
+ }  // end( ThermalUnitDPSolver::label_exits )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::on_arcs( node & nd , Index jbeg , Index jend ,
+				   bool darc )
+{
+ const Index T = time_horizon;
+ const Index E = f_E;
+ const Index h = nd.h;
+ nd.v_arcs.clear();
+
+ auto add = [ & ]( node & w , double c ) {
+  nd.v_arcs.emplace_back();
+  auto & a = nd.v_arcs.back();
+  a.cost1 = c;
+  a.cost2 = 0;
+  a.tail = & w;
+  w.lab = 1;      // mark the tail node as reachable
+  };
+
+ // the empty run of the source: the unit shuts down at 0, the off-state
+ // entering 0 having the initial label read as an off-state
+ Index j = jbeg;
+ if( j == 0 ) {
+  const Index e0 = shut_label( 0 , nd.elab );
+  if( ( e0 != NO_LABEL ) && ( jend > 0 ) )
+   add( v_off_nodes[ e0 ] , compute_shutdown_costs( 0 , 0 ) );
+  j = 1;
+  }
+
+ // the runs closing at k = j - 1 for j in [ jbeg , jend ), and that to the
+ // end of the horizon
+ if( ( j >= jend ) && ( ! darc ) )
+  return;
+ const Index last = darc ? T - 1 : jend - 2;
+ if( last + 1 < h + 1 )
+  return;
+ label_exits( h , nd.elab , ( &nd == &f_start ) , last );
+ for( ; j < jend ; ++j )
+  for( auto i = f_exit_beg[ j - 1 - h ] ; i < f_exit_beg[ j - h ] ; ++i )
+   add( v_off_nodes[ j * E + f_exit[ i ] ] , compute_shutdown_costs( h , j ) );
+ if( darc && f_exit_end )
+  add( f_end , 0 );
+
+ }  // end( ThermalUnitDPSolver::on_arcs )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::off_arcs( node & nd , Index jbeg , Index jend ,
+				    bool darc )
+{
+ nd.v_arcs.clear();
+ const Index h = nd.h;
+ const Index e = nd.elab;
+
+ auto add = [ & ]( node & w , double c ) {
+  nd.v_arcs.emplace_back();
+  auto & a = nd.v_arcs.back();
+  a.cost1 = c;
+  a.cost2 = 0;
+  a.tail = & w;
+  };
+
+ // the off label entering j after the instants h , ... , j - 1 off, and the
+ // on nodes of the start-ups at j out of it; the source of a unit off
+ // before the horizon is a forbidden restart if its label is NO_LABEL
+ if( e != NO_LABEL )
+  for( Index j = jbeg ; j < jend ; ++j ) {
+   const Index ej = ( j > h ) ? idle_label( h , e , j - h ) : e;
+   start_labels( j , ej , f_ls );
+   for( const auto & [ lab , rng ] : f_ls )
+    add( on_node( j , lab , rng.first , rng.second ) ,
+	 compute_startup_costs( h , j ) );
+   }
+
+ if( darc )
+  add( f_end , 0 );
+
+ }  // end( ThermalUnitDPSolver::off_arcs )
 
 /*--------------------------------------------------------------------------*/
 
@@ -761,57 +831,39 @@ void ThermalUnitDPSolver::compute_EDPs( void )
 
  build_reserve_discounts();
 
- std::vector< double > cost( time_horizon );
+ std::vector< double > cost( time_horizon * f_E );
+ f_ed_steps = f_st_built = f_st_kept = f_st_peak = f_ndom = 0;
 
  // update variable costs in the arcs outgoing from s; note that s may have
  // no arcs at all if the fixings forbid them all (the problem is unfeasible)
- if( f_start.DPS && ( ! f_start.v_arcs.empty() ) ) {  // f_start is a ON node
-  f_start.DPS->compute_costs( cost );  // solve EDPs, retrieve optimal costs
-  set_arc_costs( f_start , cost );      // set the variable costs in the arcs
-  }
+ size_eds();
+ if( f_start.on && ( ! f_start.v_arcs.empty() ) )  // f_start is a ON node
+  f_ed_steps += solve_node( *f_ed , f_start , cost );
 
  // update variable costs in the arcs outgoing from every ON( i ): each node
- // has its own ED solver and writes only its own arcs, so the only shared
- // state is the cost scratch, which is made private per worker below; the
- // rest of the solver state is read-only here. solving one ON node is the
- // body of the loop, factored out so the serial and parallel paths share it
- auto solve_on_node = [ this ]( Index i , std::vector< double > & cost ) {
-  auto & nd = v_on_nodes[ i ];
-  if( nd.v_arcs.empty() )  // unreachable node: nothing to do
-   return;
-
-  nd.DPS->compute_costs( cost );  // solve EDPs, retrieve optimal costs
-  set_arc_costs( nd , cost );      // set the variable costs in the arcs
-  };
+ // writes only its own arcs, and each worker has its own ED solver and cost
+ // scratch, so that the rest of the solver state is read-only here
 
 #if TUDPS_PARALLEL
- // the workers are intMaxThread, at most the cores (1 = serial, 0 = all the
- // cores), and the path is parallel only if there are more than one and the
- // horizon is long enough for the thread overhead to pay off
- const long ncores = std::max< long >( 1 ,
-                                      std::thread::hardware_concurrency() );
- const long nw = std::min< long >( max_thread( f_max_thread ) , ncores );
- if( ( nw > 1 ) && ( long( time_horizon ) >= long( f_par_min_n ) ) ) {
-  // the ParallelFor (hence its worker threads) is created once per solver
-  // instance and reused: re-creating it per call would spawn/join threads
-  // every time and tank performance. blocking workers (default) sleep idle
-  if( ! f_pf )
-   f_pf = std::make_unique< ff::ParallelFor >( ncores );
-  // one cost scratch per worker, reused across calls and iterations
-  if( long( f_tcost.size() ) < nw )
-   f_tcost.resize( nw );
-  for( auto & c : f_tcost )
-   if( c.size() < time_horizon )
-    c.resize( time_horizon );
-  f_pf->parallel_for_thid( 0 , long( time_horizon ) , 1 , 0 ,
+ const long nw = workers();
+ if( nw > 1 ) {
+  make_workers( nw );
+  f_pf->parallel_for_thid( 0 , long( f_non ) , 1 , 0 ,
    [ & ]( const long i , const int thid ) {
-    solve_on_node( Index( i ) , f_tcost[ thid ] );
+    auto & nd = v_on_nodes[ i ];
+    if( ! nd.v_arcs.empty() )   // else unreachable: nothing to do
+     f_tsteps[ thid ] += solve_node( *f_wed[ thid ] , nd , f_tcost[ thid ] );
     } , nw );
+  for( auto s : f_tsteps )
+   f_ed_steps += s;
   }
  else
 #endif
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   solve_on_node( i , cost );
+  for( Index i = 0 ; i < f_non ; ++i ) {
+   auto & nd = v_on_nodes[ i ];
+   if( ! nd.v_arcs.empty() )   // else unreachable: nothing to do
+    f_ed_steps += solve_node( *f_ed , nd , cost );
+   }
 
  stage = edps_OK;  // update stage
 
@@ -819,55 +871,131 @@ void ThermalUnitDPSolver::compute_EDPs( void )
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolver::build_reserve_discounts( void )
-{
- // precompute, once per solve, the per-period capacity-band reserve discount
- // g^0_t(p) as convex piecewise-linear PQFuns (shared by all ON nodes, they
- // depend only on t): eff_disc[t] is the interior variant (cap max_power[t]),
- // eff_disc_su[t] the start-up variant (cap bound_on[t]). These are added at
- // the FIRST period of an on-interval, where there is no predecessor and
- // hence no ramp coupling; at every interior on->on transition the reserve
- // reward is instead folded through sliding_min_corr()
- // (compute_costs_reserve). The shut-down cap is handled by recomputing the
- // closing transition there, so no separate shut-down table is needed. Empty
- // unless some reserve is rewarded; when empty, compute_costs() runs the
- // plain quadratic dispatch
- if( reserve_rewarded() ) {
-  eff_disc.resize( time_horizon );
-  eff_disc_su.resize( time_horizon );
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   eff_disc[ t ] = build_reserve_discount( t , max_power[ t ] );
-   eff_disc_su[ t ] = build_reserve_discount( t , bound_on[ t ] );
-   }
-  }
- else {
-  eff_disc.clear();
-  eff_disc_su.clear();
-  }
-
- }  // end( ThermalUnitDPSolver::build_reserve_discounts )
-
-/*--------------------------------------------------------------------------*/
-
 void ThermalUnitDPSolver::set_arc_costs( node & nd ,
 					 const std::vector< double > & cost )
 {
- // the cost of the arc ( i , h ) is found in cost[ h - 1 ], and h > 0 but
- // in the weird case where ( s , 0 ) is present, i.e., the unit is on, but
- // it immediately shuts down. this arc has cost 0 as "nothing happens
- // there". this is how the arc cost is initialized, and it is never
- // changed, so one just need to skip it
- auto ai = nd.v_arcs.begin();
- Index h = h_of_node( ai->tail );
- if( h )
-  --h;
- else
-  ++ai;
-
- for( ; ai != nd.v_arcs.end() ; ++ai )
-  ai->cost2 = cost[ h++ ];
+ // the cost of the arc into the off node ( h , e ) is found in cost[ ( h -
+ // 1 ) E + e ], and h > 0 but in the weird case where ( s , 0 ) is present,
+ // i.e., the unit is on, but it immediately shuts down. this arc has cost 0
+ // as "nothing happens there". this is how the arc cost is initialized, and
+ // it is never changed, so one just need to skip it; that of the arc into d
+ // is found in cost[ ( T - 1 ) E ]
+ const Index E = f_E;
+ for( auto & a : nd.v_arcs ) {
+  const node * w = a.tail;
+  if( w == &f_end )
+   a.cost2 = cost[ ( time_horizon - 1 ) * E ];
+  else
+   if( w->h )
+    a.cost2 = cost[ ( w->h - 1 ) * E + w->elab ];
+  }
 
  }  // end( ThermalUnitDPSolver::set_arc_costs )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::size_eds( long nw )
+{
+ // a unit with labels takes the labelled economic dispatch, and the
+ // solvers are made again if the kind changes
+ if( f_ed && ( f_ed_labelled != f_labelled ) ) {
+  f_ed.reset();
+  f_wed.clear();
+  }
+
+ if( ed_pool_th != time_horizon ) {  // the buffers are sized again
+  if( f_ed )
+   f_ed->resize();
+  for( auto & e : f_wed )
+   e->resize();
+  ed_pool_th = time_horizon;
+  }
+
+ auto make = [ this ]() {
+  std::unique_ptr< EDSolver > e;
+  if( f_labelled )
+   e = std::make_unique< LabelledEDSolver >( this );
+  else
+   e = std::make_unique< DPEDSolver >( this );
+  e->resize();
+  return( e );
+  };
+ f_ed_labelled = f_labelled;
+
+ if( ! f_ed )
+  f_ed = make();
+ if( nw > 1 )
+  while( long( f_wed.size() ) < nw )
+   f_wed.push_back( make() );
+
+ }  // end( ThermalUnitDPSolver::size_eds )
+
+/*--------------------------------------------------------------------------*/
+
+ThermalUnitDPSolver::Index ThermalUnitDPSolver::solve_node(
+ EDSolver & ed , node & nd , std::vector< double > & cost )
+{
+ ed.set_start( h_of_node( &nd ) , nd.elab , nd.lo , nd.hi );
+ ed.compute_costs( cost );  // solve EDPs, retrieve optimal costs
+ set_arc_costs( nd , cost );  // set the variable costs in the arcs
+ if( f_log ) {   // the states of the labelled economic dispatch
+  unsigned long b , k , p;
+  ed.states( b , k , p );
+  std::lock_guard< std::mutex > lg( f_st_mutex );
+  f_st_built += b;
+  f_st_kept += k;
+  f_st_peak = std::max( f_st_peak , p );
+  }
+ return( ed.steps() );
+
+ }  // end( ThermalUnitDPSolver::solve_node )
+
+/*--------------------------------------------------------------------------*/
+
+long ThermalUnitDPSolver::workers( void ) const
+{
+#if TUDPS_PARALLEL
+ // the workers are intMaxThread, at most the cores (1 = serial, 0 = all the
+ // cores), and the path is parallel only if there are more than one and the
+ // horizon is long enough for the thread overhead to pay off
+ const long ncores = std::max< long >( 1 ,
+                                      std::thread::hardware_concurrency() );
+ const long nw = std::min< long >( max_thread( f_max_thread ) , ncores );
+ if( ( nw > 1 ) && ( long( time_horizon ) >= long( f_par_min_n ) ) )
+  return( nw );
+#endif
+ return( 1 );
+
+ }  // end( ThermalUnitDPSolver::workers )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::make_workers( long nw )
+{
+#if TUDPS_PARALLEL
+ // the ParallelFor (hence its worker threads) is created once per solver
+ // instance and reused: re-creating it per call would spawn/join threads
+ // every time and tank performance. blocking workers (default) sleep idle.
+ // It has the workers that are asked for, not one per core, which on a
+ // machine with many cores would cost more than the sweeps of a short
+ // horizon, and it is made again if more are asked later
+ if( ( ! f_pf ) || ( f_pf_nw < nw ) ) {
+  f_pf.reset();
+  f_pf = std::make_unique< ff::ParallelFor >( nw );
+  f_pf_nw = nw;
+  }
+ // one ED solver and one cost scratch per worker, reused across calls and
+ // iterations
+ size_eds( nw );
+ if( long( f_tcost.size() ) < nw )
+  f_tcost.resize( nw );
+ for( auto & c : f_tcost )
+  if( c.size() < time_horizon * f_E )
+   c.resize( time_horizon * f_E );
+ f_tsteps.assign( nw , 0 );
+#endif
+
+ }  // end( ThermalUnitDPSolver::make_workers )
 
 /*--------------------------------------------------------------------------*/
 
@@ -891,9 +1019,13 @@ void ThermalUnitDPSolver::build_bounds( void )
    PQFun G{ { quad_term[ t ] , linear_term[ t ] , 0.0 ,
 	      double( min_power[ t ] ) ,
 	      double( max_power[ t ] ) } };
-   if( ! eff_disc.empty() )
+   if( f_rewarded )
     add_pwq( G , eff_disc[ t ] );
    lb[ t ] = min_over( G , min_power[ t ] , max_power[ t ] ).first;
+   // with labels, also the least cost of a move into t [see
+   // min_move_cost()], which the labelled economic dispatch comprises
+   if( f_labelled && ( lb[ t ] < TUDPINF ) )
+    lb[ t ] += std::min( 0.0 , min_move_cost( t ) );
    }
   f_cf[ t + 1 ] = f_cf[ t ] + c;
   f_lbp[ t + 1 ] = f_lbp[ t ] + ( lb[ t ] < TUDPINF ? lb[ t ] : 0 );
@@ -912,27 +1044,31 @@ void ThermalUnitDPSolver::build_bounds( void )
  // the bound of the arcs: their fixed part, plus the least terms of the
  // instants of their on-run [ h , k ) if they leave an on node
  auto arc_lb = [ & ]( const node & nd , Index h , const arc & a ) {
-  if( ! nd.DPS )
+  if( ! nd.on )
    return( a.cost1 );
   const Index k = h_of_node( a.tail );
   if( k <= h )  // the empty run of the arc ( s , 0 )
    return( a.cost1 );
   if( f_ninf[ k ] > f_ninf[ h ] )
    return( TUDPINF );
+  // with labels the fixed costs of the run are in the economic dispatch,
+  // not in cost1 [see on_arcs()]
+  if( f_labelled )
+   return( a.cost1 + f_cf[ k ] - f_cf[ h ] + f_lbp[ k ] - f_lbp[ h ] );
   return( a.cost1 + f_lbp[ k ] - f_lbp[ h ] );
   };
 
  // h( v ), the distance to d with the bounds of the arcs, backwards in the
  // topological order; a node with no arcs has none
- f_hon.assign( T , TUDPINF );
- f_hoff.assign( T , TUDPINF );
+ const Index E = f_E;
+ f_hon.assign( f_non , TUDPINF );
+ f_hoff.assign( T * E , TUDPINF );
  auto dist = [ & ]( const node & nd , Index h ) {
   double hv = TUDPINF;
   for( const auto & a : nd.v_arcs ) {
    const double l = arc_lb( nd , h , a );
    const double ht = ( a.tail == &f_end ) ? 0
-		     : a.tail->DPS ? f_hon[ a.tail - v_on_nodes.data() ]
-				   : f_hoff[ a.tail - v_off_nodes.data() ];
+		     : a.tail->on ? f_hon[ a.tail->id ] : f_hoff[ a.tail->id ];
    if( ( l < TUDPINF ) && ( ht < TUDPINF ) && ( l + ht < hv ) )
     hv = l + ht;
    }
@@ -946,25 +1082,31 @@ void ThermalUnitDPSolver::build_bounds( void )
  build_ramp_ctg( K >= 16 ? K : 0 );
  const bool wb = ! f_wctg.empty();
  for( Index i = T ; i-- > 0 ; ) {
-  f_hoff[ i ] = dist( v_off_nodes[ i ] , i );
-  f_hon[ i ] = dist( v_on_nodes[ i ] , i );
-  if( ! wb )
-   continue;
-  // off at i: W^off_i; on at i by a start-up: the least cost of the
-  // instant plus W^on_i
-  if( ( f_hoff[ i ] < TUDPINF ) && ( f_wctg_off[ i ] < TUDPINF ) )
-   f_hoff[ i ] = std::max( f_hoff[ i ] , f_wctg_off[ i ] - f_wctg_eps );
-  if( ( f_hon[ i ] < TUDPINF ) && ( min_power[ i ] <= max_power[ i ] ) ) {
-   const double hi = std::min( max_power[ i ] , bound_on[ i ] );
-   if( hi >= min_power[ i ] ) {
-    PQFun G{ { quad_term[ i ] , linear_term[ i ] , const_term[ i ] +
-	       reactive_delta[ i ] , double( min_power[ i ] ) , hi } };
-    if( ! eff_disc_su.empty() )
-     add_pwq( G , eff_disc_su[ i ] );
-    double a , b;
-    const double m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
-    if( m < TUDPINF )
-     f_hon[ i ] = std::max( f_hon[ i ] , m - f_wctg_eps );
+  for( Index e = 0 ; e < E ; ++e ) {
+   const Index k = i * E + e;
+   f_hoff[ k ] = dist( v_off_nodes[ k ] , i );
+   // off at i: W^off_i
+   if( wb && ( f_hoff[ k ] < TUDPINF ) && ( f_wctg_off[ i ] < TUDPINF ) )
+    f_hoff[ k ] = std::max( f_hoff[ k ] , f_wctg_off[ i ] - f_wctg_eps );
+   }
+  for( auto q : v_on_at[ i ] ) {
+   double & hv = f_hon[ q ];
+   hv = dist( v_on_nodes[ q ] , i );
+   if( ! wb )
+    continue;
+   // on at i by a start-up: the least cost of the instant plus W^on_i
+   if( ( hv < TUDPINF ) && ( min_power[ i ] <= max_power[ i ] ) ) {
+    const double hi = std::min( max_power[ i ] , bound_on[ i ] );
+    if( hi >= min_power[ i ] ) {
+     PQFun G{ { quad_term[ i ] , linear_term[ i ] , const_term[ i ] +
+		reactive_delta[ i ] , double( min_power[ i ] ) , hi } };
+     if( f_rewarded )
+      add_pwq( G , eff_disc_su[ i ] );
+     double a , b;
+     const double m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
+     if( m < TUDPINF )
+      hv = std::max( hv , m - f_wctg_eps );
+     }
     }
    }
   }
@@ -980,8 +1122,9 @@ void ThermalUnitDPSolver::build_bounds( void )
    break;
   // R for k - 1: the run either shuts down at k, or it is on at k
   double off = TUDPINF;
-  if( f_hoff[ k ] < TUDPINF )
-   off = f_hoff[ k ] + ( shutdown_costs.empty() ? 0 : shutdown_costs[ k ] );
+  if( f_hoff[ k * E ] < TUDPINF )
+   off = f_hoff[ k * E ] +
+	 ( shutdown_costs.empty() ? 0 : shutdown_costs[ k ] );
   const double on = ( lb[ k ] < TUDPINF ) && ( R < TUDPINF )
 		      ? lb[ k ] + const_term[ k ] + reactive_delta[ k ] + R
 		      : TUDPINF;
@@ -1003,42 +1146,28 @@ void ThermalUnitDPSolver::bound_search( void )
 
  // reset labels and predecessors for all nodes (except f_start, that will
  // always have lab == 0 and predecessor == nullptr), as in min_path()
- for( auto & nde : v_on_nodes )
-  init_node( nde );
- for( auto & nde : v_off_nodes )
-  init_node( nde );
-
- init_node( f_end );
+ for( std::size_t k = 1 ; k < v_topo.size() ; ++k )
+  init_node( *v_topo[ k ] );
 
  f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
+ f_st_built = f_st_kept = f_st_peak = f_ndom = 0;
 
  const Index T = time_horizon;
- std::vector< double > cost( T );
+ std::vector< double > cost( T * f_E );
 
- // the index of a node in the topological order of min_path(): s, ( 0 , 1 ),
- // ( 0 , 0 ) , ( 1 , 1 ) , ... , d
- auto topo = [ & ]( const node * n ) -> Index {
-  if( n == &f_start )
-   return( 0 );
-  if( n == &f_end )
-   return( 2 * T + 1 );
-  if( ( n >= v_on_nodes.data() ) && ( n < v_on_nodes.data() + T ) )
-   return( 2 * Index( n - v_on_nodes.data() ) + 1 );
-  return( 2 * Index( n - v_off_nodes.data() ) + 2 );
-  };
+ // the index of a node in the topological order of min_path() [see
+ // build_graph()]: s , the on nodes at 0 , the off nodes at 0 , ... , d
+ const Index NT = Index( v_topo.size() );
+ auto topo = [ & ]( const node * n ) -> Index { return( n->topo ); };
 
- auto node_of = [ & ]( Index k ) -> node & {
-  if( ! k )
-   return( f_start );
-  return( k % 2 ? v_on_nodes[ ( k - 1 ) / 2 ]
-		 : v_off_nodes[ ( k - 2 ) / 2 ] );
-  };
+ auto node_of = [ & ]( Index k ) -> node & { return( *v_topo[ k ] ); };
 
  // h( v ) of the class comment
  auto heur = [ & ]( Index k ) -> double {
   if( ! k )
    return( f_hs );
-  return( k % 2 ? f_hon[ ( k - 1 ) / 2 ] : f_hoff[ ( k - 2 ) / 2 ] );
+  const node & n = *v_topo[ k ];
+  return( n.on ? f_hon[ n.id ] : f_hoff[ n.id ] );
   };
 
  // U + epsilon of the class comment
@@ -1050,22 +1179,21 @@ void ThermalUnitDPSolver::bound_search( void )
  // [see EDSolver::set_bound()]; those of a node already solved (by the A*
  // search, before its label decreased) with a larger budget are still
  // valid, as the arcs it has stopped cost more
- std::vector< double > budget( 2 * T + 1 , -TUDPINF );
+ std::vector< double > budget( NT , -TUDPINF );
+ size_eds();
  auto solve_ed = [ & ]( node & nd , double b ) {
   const Index k = topo( &nd );
   if( budget[ k ] >= b )
    return;
   budget[ k ] = b;
-  const Index h = ( &nd == &f_start ) ? 0 : Index( &nd - v_on_nodes.data() );
-  nd.DPS->set_bound( b < TUDPINF ? f_gb.data() : nullptr , b + f_cf[ h ] );
-  nd.DPS->compute_costs( cost );
-  nd.DPS->set_bound( nullptr , 0 );
-  set_arc_costs( nd , cost );
-  f_ed_steps += nd.DPS->steps();
+  const Index h = h_of_node( &nd );
+  f_ed->set_bound( b < TUDPINF ? f_gb.data() : nullptr , b + f_cf[ h ] );
+  f_ed_steps += solve_node( *f_ed , nd , cost );
+  f_ed->set_bound( nullptr , 0 );
   };
 
  auto solve = [ & ]( node & nd ) {
-  if( ! nd.DPS ) {
+  if( ! nd.on ) {
    ++f_off_exp;
    return;
    }
@@ -1083,15 +1211,16 @@ void ThermalUnitDPSolver::bound_search( void )
     ++f_bounded;
     return;
     }
+   if( dominated( nd ) ) {
+    ++f_ndom;
+    return;
+    }
    solve( nd );
    process_node( nd );
    };
 
-  visit( f_start );
-  for( Index i = 0 ; i < T ; ++i ) {
-   visit( v_on_nodes[ i ] );
-   visit( v_off_nodes[ i ] );
-   }
+  for( Index k = 0 ; k + 1 < NT ; ++k )
+   visit( node_of( k ) );
   }
  else {
   // A*: the nodes by increasing label + h, each with the label it has when
@@ -1100,8 +1229,8 @@ void ThermalUnitDPSolver::bound_search( void )
   using entry = std::tuple< double , Index , double >;
   std::priority_queue< entry , std::vector< entry > ,
 		       std::greater< entry > > Q;
-  std::vector< char > expd( 2 * T + 2 , 0 );
-  std::vector< double > expl( 2 * T + 2 , TUDPINF );
+  std::vector< char > expd( NT , 0 );
+  std::vector< double > expl( NT , TUDPINF );
 
   if( ! f_start.v_arcs.empty() )
    Q.emplace( heur( 0 ) , 0 , 0.0 );
@@ -1119,6 +1248,12 @@ void ThermalUnitDPSolver::bound_search( void )
    expd[ k ] = 1;
    expl[ k ] = l;
 
+   // a dominated on node is not expanded, with the labels of its instant
+   // as they are now, which may only decrease later [see dominated()]
+   if( dominated( nd ) ) {
+    ++f_ndom;
+    continue;
+    }
    solve( nd );
 
    // the scan of process_node(), save that a tie goes to the tail that
@@ -1139,7 +1274,7 @@ void ThermalUnitDPSolver::bound_search( void )
    }
 
   // the nodes reached and never expanded are those bounded
-  for( Index k = 1 ; k <= 2 * T ; ++k ) {
+  for( Index k = 1 ; k + 1 < NT ; ++k ) {
    const auto & nd = node_of( k );
    if( ( ! expd[ k ] ) && ( nd.lab < TUDPINF ) && ( ! nd.v_arcs.empty() ) )
     ++f_bounded;
@@ -1163,29 +1298,111 @@ void ThermalUnitDPSolver::min_path( void )
  // reset labels and predecessors for all nodes (except f_start, that will
  // always have lab == 0 and predecessor == nullptr)
 
- for( auto & nde : v_on_nodes )
-  init_node( nde );
- for( auto & nde : v_off_nodes )
-  init_node( nde );
-
- init_node( f_end );
+ for( std::size_t k = 1 ; k < v_topo.size() ; ++k )
+  init_node( *v_topo[ k ] );
 
  // now run the shortest path, exploiting the fact that the graph is
  // acyclic and therefore the order s, i = 0, 1, ..., n - 1 for both
- // ON and OFF node is correct
+ // ON and OFF node is correct [see build_graph()]
 
- process_node( f_start );
-
- for( Index i = 0 ; i < time_horizon ; ++i ) {
-  process_node( v_on_nodes[ i ] );
-  process_node( v_off_nodes[ i ] );
-  }
+ for( std::size_t k = 0 ; k + 1 < v_topo.size() ; ++k )
+  if( dominated( *v_topo[ k ] ) )
+   ++f_ndom;
+  else
+   process_node( *v_topo[ k ] );
 
  close_path();
 
  stage = path_OK;  // all done: update stage
 
  }  // end( ThermalUnitDPSolver::min_path )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::lazy_path( void )
+{
+ if( stage < graph_OK )
+  throw( std::logic_error(
+   "ThermalUnitDPSolver::lazy_path: graph not ready." ) );
+
+ build_reserve_discounts();
+
+ for( std::size_t k = 1 ; k < v_topo.size() ; ++k )
+  init_node( *v_topo[ k ] );
+
+ f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
+ f_st_built = f_st_kept = f_st_peak = f_ndom = 0;
+
+ // the shortest path in the topological order, as in min_path(), where the
+ // economic dispatches of an on node are solved when it is scanned, and
+ // only if it is reached and not dominated: the on nodes of a unit with
+ // labels are those that the labels reach, regardless of the power, and
+ // many of them are not reached by a path. The labels of the on nodes of
+ // an instant are final when the first of them is scanned, hence the ones
+ // to be solved are known then, and they are solved by the workers, if
+ // there are more than one, before they are scanned (a wavefront over the
+ // instants), which gives the same path as one at a time
+ const long nw = workers();
+ if( nw > 1 )
+  make_workers( nw );
+ size_eds();
+ std::vector< double > cost( time_horizon * f_E );
+ if( f_start.on && ( ! f_start.v_arcs.empty() ) ) {
+  f_ed_steps += solve_node( *f_ed , f_start , cost );
+  ++f_on_exp;
+  }
+ else
+  if( ! f_start.v_arcs.empty() )
+   ++f_off_exp;
+ process_node( f_start );
+
+ std::vector< node * > grp;
+ for( Index i = 0 ; i < time_horizon ; ++i ) {
+  grp.clear();
+  for( auto q : v_on_at[ i ] ) {
+   node & nd = v_on_nodes[ q ];
+   if( nd.v_arcs.empty() || ( nd.lab == TUDPINF ) )
+    continue;
+   if( dominated( nd ) )
+    ++f_ndom;
+   else
+    grp.push_back( & nd );
+   }
+#if TUDPS_PARALLEL
+  if( ( nw > 1 ) && ( grp.size() > 1 ) ) {
+   f_pf->parallel_for_thid( 0 , long( grp.size() ) , 1 , 0 ,
+    [ & ]( const long g , const int thid ) {
+     f_tsteps[ thid ] += solve_node( *f_wed[ thid ] , *grp[ g ] ,
+				     f_tcost[ thid ] );
+     } , std::min< long >( nw , long( grp.size() ) ) );
+   }
+  else
+#endif
+   for( auto nd : grp )
+    f_ed_steps += solve_node( *f_ed , *nd , cost );
+  f_on_exp += grp.size();
+  for( auto nd : grp )
+   process_node( *nd );
+
+  for( Index e = 0 ; e < f_E ; ++e ) {
+   node & nd = v_off_nodes[ i * f_E + e ];
+   if( nd.v_arcs.empty() || ( nd.lab == TUDPINF ) )
+    continue;
+   ++f_off_exp;
+   process_node( nd );
+   }
+  }
+#if TUDPS_PARALLEL
+ if( nw > 1 )
+  for( auto st : f_tsteps )
+   f_ed_steps += st;
+#endif
+
+ close_path();
+
+ stage = path_OK;  // all done: update stage
+
+ }  // end( ThermalUnitDPSolver::lazy_path )
 
 /*--------------------------------------------------------------------------*/
 
@@ -1255,20 +1472,27 @@ void ThermalUnitDPSolver::compute_solutions( void )
 
  std::fill( P.begin() , P.end() , 0 );
  std::fill( U.begin() , U.end() , false );
+ std::fill( U_lab.begin() , U_lab.end() , 0 );
+ std::fill( U_move.begin() , U_move.end() , -1 );
 
  Index k = time_horizon;
  auto n = f_end.pred;
+ const node * succ = &f_end;  // the head of the current arc ( n , succ )
 
  if( ! n ) {        // no path to the destination: the fixings made the
   stage = sol_OK;   // problem unfeasible, there is no solution to compute
   return;
   }
 
- // compute the solution by visiting the optimal path backward from f_end
+ // compute the solution by visiting the optimal path backward from f_end;
+ // the sweep of each on-run of the path is done again by the one ED solver
+ // up to the end of the run, whose dispatch it then recovers
+ size_eds();
+ std::vector< double > cost( time_horizon * f_E );
 
  do {
   Index h = h_of_node( n );  // the current arc is ( h , k )
-  if( n->DPS && k ) {
+  if( n->on && k ) {
    // n is ON( h ), or the source (if h == 0) that works as an ON node
    // the power and commitment variables of this arc are these with index
    // h, ..., k - 1, comprised if n == f_start (this is why h_of_node()
@@ -1276,7 +1500,10 @@ void ThermalUnitDPSolver::compute_solutions( void )
    // case of the "empty" arc ( s , 0 ) that has no power and commitment
    // variables
    // get optimal values of power variables out of the EDSolver
-   n->DPS->compute_power_variables( k - 1 , P );
+   f_ed->set_start( h , n->elab , n->lo , n->hi );
+   f_ed->set_last( k - 1 );
+   f_ed->compute_costs( cost );
+   f_ed->compute_power_variables( k - 1 , succ->elab , P );
    for( Index i = h ; i < k ; )  // set all commitment variables to true
     U[ i++ ] = true;
    }
@@ -1285,6 +1512,7 @@ void ThermalUnitDPSolver::compute_solutions( void )
   // have those values
 
   k = h;        // the previous beginning will be the end
+  succ = n;
   n = n->pred;  // back one arc
 
   } while( n );  // ... until we hit f_start that has pred == nullptr
@@ -1303,329 +1531,57 @@ void ThermalUnitDPSolver::load_parameters( void )
  // bounds, reactive box, spinning-reserve factors and prices, design cost)
  load_common_parameters();
 
- fill_reactive_delta();  // (re)build the per-on-period reactive increment
-
- v_on_nodes.resize( time_horizon );
- v_off_nodes.resize( time_horizon );
  P.resize( time_horizon );
  U.resize( time_horizon );
+ U_lab.assign( time_horizon , 0 );
+ U_move.assign( time_horizon , -1 );
  stage = start;
 
  }  // end( ThermalUnitDPSolver::load_parameters )
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolver::load_fixings( void )
+void ThermalUnitDPSolver::invalidate( change_kind what )
 {
- f_has_fixings = f_must_build = f_no_build = false;
-
- // locking the Block
- bool owned = f_Block->is_owned_by( f_id );
- if( ( ! owned ) && ( ! f_Block->read_lock() ) )
-  throw( std::runtime_error(
-   "ThermalUnitDPSolver::load_fixings: unable to lock the Block." ) );
-
- auto b = static_cast< ThermalUnitBlock * >( f_Block );
-
- // commitment fixings, translated into the "first instant >= t fixed
- // OFF / ON" tables that build_graph() uses to prune the arcs
- if( auto u = b->get_commitment( 0 ) ) {
-  nxt_off.assign( time_horizon + 1 , time_horizon );
-  nxt_on.assign( time_horizon + 1 , time_horizon );
-  for( Index t = time_horizon ; t-- > 0 ; ) {
-   nxt_off[ t ] = nxt_off[ t + 1 ];
-   nxt_on[ t ] = nxt_on[ t + 1 ];
-   if( u[ t ].is_fixed() ) {
-    f_has_fixings = true;
-    if( u[ t ].get_value() >= 0.5 ) {
-     nxt_on[ t ] = t;
-     f_must_build = true;  // an ON instant requires the unit to exist
-     }
-    else
-     nxt_off[ t ] = t;
-    }
-   }
+ // the costs of the power only enter the economic dispatches, everything
+ // else the graph [see build_graph()]
+ if( what == eCosts ) {
+  if( stage > graph_OK )
+   stage = graph_OK;
   }
+ else
+  stage = start;
 
- // the design variable can be fixed, too
- if( has_design ) {
-  const auto & d = b->get_const_design();
-  if( d.is_fixed() ) {
-   if( d.get_value() >= 0.5 )
-    f_must_build = true;
-   else
-    f_no_build = true;
-   }
-  }
-
- // fixings of any other Variable cannot be honored by the DP, save the
- // structural ones that ThermalUnitBlock itself makes when generating the
- // variables to encode the initial conditions (the pre-t_init instants and
- // the start-up / shut-down windows right after them), which the DP
- // enforces anyway
- auto refuse = [ & ]( const ColVariable * v , Index n , const char * name ,
-		      auto && structural ) {
-  for( Index t = 0 ; v && ( t < n ) ; ++t )
-   if( v[ t ].is_fixed() && ( ! structural( t , v[ t ].get_value() ) ) ) {
-    if( ! owned )
-     f_Block->read_unlock();
-    throw( std::logic_error(
-     std::string( "ThermalUnitDPSolver: fixed " ) + name +
-     " Variable not supported (yet)" ) );
-    }
-  };
-
- const bool init_on = init_up_down_time > 0;
- auto never = []( Index , double ) { return( false ); };
- auto pre_horizon_zero = [ & ]( Index t , double val ) {
-  return( ( ! init_on ) && ( t < t_init ) && ( val == 0 ) );
-  };
-
- const Index nsd = time_horizon > t_init ? time_horizon - t_init : 0;
- refuse( b->get_active_power( 0 ) , time_horizon , "active power" ,
-	 pre_horizon_zero );
- refuse( b->get_reactive_power( 0 ) , time_horizon , "reactive power" ,
-	 never );
- refuse( b->get_primary_spinning_reserve( 0 ) , time_horizon ,
-	 "primary reserve" , pre_horizon_zero );
- refuse( b->get_secondary_spinning_reserve( 0 ) , time_horizon ,
-	 "secondary reserve" , pre_horizon_zero );
- refuse( b->get_start_up() , nsd , "start-up" ,
-	 [ & ]( Index k , double val ) {
-	  return( init_on && ( k < min_down_time ) && ( val == 0 ) ); } );
- refuse( b->get_shut_down() , nsd , "shut-down" ,
-	 [ & ]( Index k , double val ) {
-	  return( ( ! init_on ) && ( k < min_up_time ) && ( val == 0 ) ); } );
-
- // nor can a fixing of a Variable of an extended formulation be honoured,
- // and ThermalUnitBlock makes none
- const auto ext = fixed_extended_variable();
- if( ! ext.empty() ) {
-  if( ! owned )
-   f_Block->read_unlock();
-  throw( std::logic_error( std::string( "ThermalUnitDPSolver::load_fixings: "
-					   "fixed Variable of the group " ) +
-			   ext + " not supported" ) );
-  }
-
- // unlock the Block
- if( ! owned )
-  f_Block->read_unlock();
-
- force_on_fixed_to_maximum();
-
- }  // end( ThermalUnitDPSolver::load_fixings )
+ }  // end( ThermalUnitDPSolver::invalidate )
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolver::process_modifications( void )
-{
- bool reload = false;
-
- // note: since processing the Modification is fast, we don't bother with
- // being nice to other processes and do it all with v_mod under lock
-  // try to acquire lock, spin on failure
- while( f_mod_lock.test_and_set( std::memory_order_acquire ) )
-  ;
-
- // process all the Modifications
- for( auto mod : v_mod )
-  if( guts_of_process_modifications( mod.get() ) ) {
-   reload = true;  // a reset must be done
-   break;          // ignore all the remaining Modifications
-   }
-
- v_mod.clear();  // all Modifications tackled, clear the list
-
- f_mod_lock.clear( std::memory_order_release );  // release lock
-
- if( reload )
-  load_parameters();
-
- }  // end( ThermalUnitDPSolver::process_modifications )
-
-/*--------------------------------------------------------------------------*/
-
-bool ThermalUnitDPSolver::guts_of_process_modifications( const p_Mod mod )
-{
- // NBModification
- if( memo_cast< NBModification * >( mod ) )
-  return( true );
-
- // GroupModification
- if( const auto gm = memo_cast< GroupModification * >( mod ) ) {
-  bool reload = false;
-  for( const auto & submod : gm->sub_Modifications() )
-   if( guts_of_process_modifications( submod.get() ) )
-    reload = true;
-
-  return( reload );
-  }
-
- // ThermalUnitBlockMod
- if( const auto tubm = memo_cast< ThermalUnitBlockMod * >( mod ) ) {
-   auto b = static_cast< ThermalUnitBlock * >( f_Block );
-
-   switch( tubm->type() ) {
-    case( ThermalUnitBlockMod::eSetMaxP ):
-     return( true );  // the bounds and the default ramps are derived
-
-    case( ThermalUnitBlockMod::eSetInitP ):
-     if( ( ! has_ramp_up ) || ( ! has_ramp_down ) )
-      return( true );  // the default ramps depend on InitialPower
-     initial_power = b->get_initial_power();
-     stage = start;
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetInitUD ):
-     init_up_down_time = b->get_init_up_down_time();
-     min_up_time = b->get_min_up_time();
-     min_down_time = b->get_min_down_time();
-     if( init_up_down_time > 0 )
-      if( min_up_time > init_up_down_time )
-       t_init = std::min( time_horizon , min_up_time - init_up_down_time );
-      else
-       t_init = 0;
-     else
-      if( min_down_time > - init_up_down_time )
-       t_init = std::min( time_horizon , min_down_time + init_up_down_time );
-      else
-       t_init = 0;
-     stage = start;
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetAv ):
-     return( true );  // the operational bounds are reloaded
-
-    case( ThermalUnitBlockMod::eSetSUC ):
-     startup_costs = b->get_start_up_cost();
-     stage = start;  // they are in the costs of the arcs [see build_graph()]
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetSDC ):
-     shutdown_costs = b->get_shut_down_cost();
-     stage = start;  // they are in the costs of the arcs [see build_graph()]
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetLinT ):
-     retrieve_term( linear_term , b->get_linear_term() );
-     if( stage > graph_OK )
-      stage = graph_OK;
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetQuadT ):
-     retrieve_term( quad_term , b->get_quad_term() );
-     if( stage > graph_OK )
-      stage = graph_OK;
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetConstT ):
-     retrieve_term( const_term , b->get_const_term() );
-     stage = start;
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetPrSpResCost ):
-     // a unit without the reserve has neither its rows nor its cost, as
-     // when the data are loaded [see load_common_parameters()]
-     if( b->has_primary_reserve() )
-      primary_reserve_cost = b->get_primary_spinning_reserve_cost();
-     if( stage > graph_OK )
-      stage = graph_OK;  // reserve price feeds the per-period ED
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetSecSpResCost ):
-     // a unit without the reserve has neither its rows nor its cost, as
-     // when the data are loaded [see load_common_parameters()]
-     if( b->has_secondary_reserve() )
-      secondary_reserve_cost = b->get_secondary_spinning_reserve_cost();
-     if( stage > graph_OK )
-      stage = graph_OK;
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetReactiveLinT ):
-     // the reactive price feeds the off-box constant Q_star and, when the box
-     // is commitment-gated, the per-on-period increment reactive_delta that
-     // enters the on-arc fixed costs; a full re-run (stage = start) rebuilds
-     // both from the refreshed price; a unit without reactive power (no box,
-     // see load_parameters()) keeps it empty
-     if( ! reactive_min.empty() ) {
-      retrieve_term( reactive_linear_term , b->get_reactive_linear_term() );
-      fill_reactive_delta();
-      }
-     stage = start;
-     return( false );
-
-    case( ThermalUnitBlockMod::eSetInvCost ): {
-     // the cost of the design (investment) variable has (possibly) changed,
-     // e.g. because a dualizing Solver pushed a multiplier into its
-     // Objective coefficient. Refresh the copy from get_design_cost(); only
-     // invalidate the cached state when the value actually changed, since
-     // this is issued whenever the Objective is touched (the design index
-     // is always in range)
-     auto nc = b->get_design_cost();
-     if( nc != design_cost ) {
-      design_cost = nc;
-      stage = start;
-      }
-     return( false );
-     }
-
-    case( ThermalUnitBlockMod::eFixVars ):
-     // the fixed status of some Variable changed: the graph has to be
-     // rebuilt from scratch, as build_graph() re-reads the fixings (via
-     // load_fixings()) and prunes the incompatible arcs
-     stage = start;
-     return( false );
-
-    }  // end( switch )
-
-  return( true );
-
-  }  // end( ThermalUnitBlockMod )
-
- return( false );  // any other Modification: I assume it's harmless
-
- }  // end( ThermalUnitDPSolver::guts_of_process_modifications )
-
-/*--------------------------------------------------------------------------*/
-
-ThermalUnitDPSolver::DPEDSolver * ThermalUnitDPSolver::get_on_ed( Index i )
-{
- if( ! v_on_eds[ i ] )
-  v_on_eds[ i ] = std::make_unique< DPEDSolver >( i , this );
- return( v_on_eds[ i ].get() );
- }
-
-/*--------------------------------------------------------------------------*/
 /*----------- METHODS OF ThermalUnitDPSolver::DPEDSolver -------------------*/
 /*--------------------------------------------------------------------------*/
 
-ThermalUnitDPSolver::DPEDSolver::DPEDSolver( Index h ,
-                                             ThermalUnitDPSolver * s )
- : EDSolver( h , s )
+void ThermalUnitDPSolver::DPEDSolver::resize( void )
 {
- auto & time_horizon = f_solver->time_horizon;
+ const Index time_horizon = f_solver->time_horizon;
 
- // when the unit carries spinning-reserve data the economic dispatch adds
- // the piecewise-linear reserve discount g_t to the per-period cost,
- // splitting the value-function pieces at g_t's (at most ~5 internal)
- // breakpoints; doubling each ping-pong half is therefore more than enough.
- // f_rmul == 1 reproduces the plain quadratic dispatch exactly (g_t absent)
- f_rmul = ( ( ! f_solver->primary_rho.empty() ) ||
-            ( ! f_solver->secondary_rho.empty() ) ) ? 2 : 1;
-
+ // the value function z_{h,k} has at most 2 ( k - h ) + 1 pieces, since
+ // each step of the recursion adds at most 2 of them to those of z_{h,k-1}
+ // (one in case 1, where the piece of the minimum of z_{h,k-1} is visited
+ // a second time, and one in case 2), hence at most 2 ( T - h ) for all the
+ // k of a run from h. The two halves of coeffs[] in which the recursion
+ // ping-pongs [see compute_costs()] then take 4 ( T - h ) entries, those
+ // of m[], with one endpoint more per function, 4 ( T - h ) + 2, which
+ // are the most for h = 0: buffers sized so serve the runs from every
+ // instant. The reserve term enters only compute_costs_reserve(), which
+ // carries its value functions as PQFun, hence it does not count here
  #if( COMPUTE_DUALS )
-  Index coeffsize = time_horizon * time_horizon + f_h * f_h -
-                    2 * f_h * time_horizon;
+  Index coeffsize = time_horizon * time_horizon;
  #else
-  // Index coeffsize = 4 * ( time_horizon - f_h + 1 );
-  // the theory says it should work, but it does not
-  Index coeffsize = f_rmul * 4 * time_horizon;
+  Index coeffsize = 4 * time_horizon;
  #endif
  if( coeffsize != coeffs.size() ) {
   coeffs.resize( coeffsize );
   #if( COMPUTE_DUALS )
-   m.resize( coeffsize + time_horizon - f_h );
+   m.resize( coeffsize + time_horizon );
    v.resize( time_horizon );
    pos.resize( time_horizon );
   #else
@@ -1665,7 +1621,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
  // (deliverability-correct) reserve reward into the ramp-window minimisation
  // (sliding_min_corr). The energy-only single-parabola sweep below covers
  // the unrewarded case
- if( ! f_solver->eff_disc.empty() ) {
+ if( f_solver->f_rewarded ) {
   compute_costs_reserve( costs );
   return;
   }
@@ -1718,6 +1674,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
    unc_p[ kk ] = con_p[ kk ] = min_power[ kk ];
    costs[ kk ] = TUDPINF;
    }
+  f_steps = 0;
   return;
   }
 
@@ -1728,9 +1685,12 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
   pos[ k ].begm = 0;
   pos[ k ].begt = 0;
  #else
-  Index coeffcnt = f_rmul * 2 * ( time_horizon - f_h );
+  // the two halves of coeffs[] start at 0 and at 2 ( T - h ), those of
+  // m[] at 0 and at 2 ( T - h ) + 1 [see resize()]
+  const Index half = 2 * ( time_horizon - f_h );
+  Index coeffcnt = half;
   // next free position in coeffs[]
-  Index mcnt = f_rmul * 2 * ( time_horizon - f_h ) + 1;
+  Index mcnt = half + 1;
   // next free position in m[]
   Index nextk = 1;     // next free position in v[], pos[]
   // since there are only two positions, nextk ping-pongs between 1 and 0
@@ -1772,7 +1732,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
 
   // the bound of set_bound(), with the minimum of z_{h,h} at unc_p[ k ]
   f_steps = 1;
-  if( f_bnd_g && ( k < time_horizon - 1 ) &&
+  if( f_bnd_g && ( k < time_horizon - 1 ) && ( k < f_last ) &&
       ( ( coeffs[ 0 ].alfa * unc_p[ k ] * unc_p[ k ] +
 	  coeffs[ 0 ].beta * unc_p[ k ] + f_bnd_g[ k ] >
 	  f_bnd_budget ) || wstop( 0 , 0 , 1 , k ) ) ) {
@@ -1784,7 +1744,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
 
  // outermost loop - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
  //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
- for( ; ++k < time_horizon ; ) {
+ for( ; ++k <= f_last ; ) {
   /* Building pieces: \bar{m}_0 is the first endpoint of the first piece of
    * the z_{hk}(\bar{p}) objective function. Such endpoint will be saved in
    * the m vector. */
@@ -2058,8 +2018,8 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
    const Index znp = v[ nextk ] + 1;
    q = qm - pos[ nextk ].begm + pos[ nextk ].begt;
    nextk = 1 - nextk;
-   coeffcnt = nextk * f_rmul * ( 2 * time_horizon - f_h );
-   mcnt = nextk * ( f_rmul * ( 2 * time_horizon - f_h ) + 1 );
+   coeffcnt = nextk * half;
+   mcnt = nextk * ( half + 1 );
   #endif
 
   costs[ k ] = coeffs[ q ].alfa * con_p[ k ] * con_p[ k ] +
@@ -2071,7 +2031,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
 
   // the bound of set_bound(), with the minimum of z_{h,k} at unc_p[ k ]
   f_steps = k - f_h + 1;
-  if( f_bnd_g && ( k < time_horizon - 1 ) ) {
+  if( f_bnd_g && ( k < time_horizon - 1 ) && ( k < f_last ) ) {
    const auto & cu = coeffs[ q + ( qu - qm ) ];
    if( ( cu.alfa * unc_p[ k ] * unc_p[ k ] + cu.beta * unc_p[ k ] +
 	 cu.gamma + f_bnd_g[ k ] > f_bnd_budget ) ||
@@ -2139,6 +2099,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
    unc_p[ kk ] = con_p[ kk ] = min_power[ kk ];
    costs[ kk ] = TUDPINF;
    }
+  f_steps = 0;
   return;
   }
 
@@ -2184,7 +2145,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
 
   // the bound of set_bound(), with the minimum of z_{h,h}
   f_steps = 1;
-  if( f_bnd_g && ( h < T - 1 ) &&
+  if( f_bnd_g && ( h < T - 1 ) && ( h < f_last ) &&
       ( ( uu.first + f_bnd_g[ h ] > f_bnd_budget ) ||
         wstop( z , h ) ) ) {
    for( Index kk = h + 1 ; kk < T ; ++kk )
@@ -2194,7 +2155,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   }
 
  // forward sweep k = h+1 .. T-1- - - - - - - - - - - - - - - - - - - - - - -
- for( Index k = h + 1 ; k < T ; ++k ) {
+ for( Index k = h + 1 ; k <= f_last ; ++k ) {
   const double plo = z.front().left , phi = z.back().right;
   const double lo_k = std::max( min_power[ k ] , plo - drd[ k ] );
   const double hi_k = std::min( max_power[ k ] , phi + dru[ k ] );
@@ -2264,7 +2225,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
 
   // the bound of set_bound(), with the minimum of z_{h,k}
   f_steps = k - h + 1;
-  if( f_bnd_g && ( k < T - 1 ) &&
+  if( f_bnd_g && ( k < T - 1 ) && ( k < f_last ) &&
       ( ( uu.first + f_bnd_g[ k ] > f_bnd_budget ) ||
         wstop( zk , k ) ) ) {
    for( Index kk = k + 1 ; kk < T ; ++kk )
@@ -2280,10 +2241,17 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
 /*--------------------------------------------------------------------------*/
 
 void ThermalUnitDPSolver::DPEDSolver::compute_power_variables(
- Index k , std::vector< double > & p )
+ Index k , Index e , std::vector< double > & p )
 {
  auto & delta_ramp_up = f_solver->delta_ramp_up;
  auto & delta_ramp_down = f_solver->delta_ramp_down;
+
+ // the single label 0, and the single move, of tag 0, but at a start-up
+ const bool src = ( f_h == 0 ) && ( f_solver->init_up_down_time > 0 );
+ for( Index t = f_h ; t <= k ; ++t ) {
+  f_solver->U_lab[ t ] = 0;
+  f_solver->U_move[ t ] = ( ( t == f_h ) && ( ! src ) ) ? -1 : 0;
+  }
 
  // reserve rewarded: corr-aware recovery. The energy-only backward
  // projection below would ignore the reserve reward, which shifts the
@@ -2293,7 +2261,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_power_variables(
  // with reserve_corr_argmin(), exactly as
  // ThermalUnitExtDPSolver::build_solution does (acap = the shut-down cap on
  // the closing step, interior otherwise)
- if( ! f_solver->eff_disc.empty() ) {
+ if( f_solver->f_rewarded ) {
   auto S = f_solver;
   const auto & min_power = S->min_power;
   const auto & max_power = S->max_power;
@@ -2373,6 +2341,331 @@ void ThermalUnitDPSolver::DPEDSolver::compute_power_variables(
     p[ t ] = p[ t + 1 ] + delta_ramp_down[ t + 1 ];
   }
  }  // end( ThermalUnitDPSolver::DPEDSolver::compute_power_variables )
+
+/*--------------------------------------------------------------------------*/
+/*---------- METHODS OF ThermalUnitDPSolver::LabelledEDSolver --------------*/
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::LabelledEDSolver::compute_costs(
+ std::vector< double > & costs )
+{
+ const Index T = f_solver->time_horizon;
+ const Index E = f_solver->f_E;
+ std::fill( costs.begin() + f_h * E , costs.begin() + T * E , TUDPINF );
+ sweep( & costs , false );
+
+ }  // end( ThermalUnitDPSolver::LabelledEDSolver::compute_costs )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::LabelledEDSolver::sweep(
+ std::vector< double > * costs , bool keep )
+{
+ auto S = f_solver;
+ const Index T = S->time_horizon;
+ const Index E = S->f_E;
+ const Index h = f_h;
+ const bool src = ( h == 0 ) && ( S->init_up_down_time > 0 );
+ const bool rew = S->f_rewarded;
+
+ // the first instant at which a run closes by an arc of the graph [see
+ // build_graph()]: the runs last at least mut instants, save that of the
+ // source, whose initial state has already been on
+ const Index mut = std::max( S->min_up_time , Index( 1 ) );
+ const Index kfirst = src ? 0 : h + mut - 1;
+
+ for( auto & f : f_F )
+  S->pool_give( f );
+ for( auto & f : f_nF )
+  S->pool_give( f );
+ f_F.clear();
+ f_S.clear();
+ f_nF.clear();
+ f_nS.clear();
+ for( auto & v : f_allF )
+  for( auto & f : v )
+   S->pool_give( f );
+ f_allF.clear();
+ f_allS.clear();
+ f_steps = 0;
+ f_built = f_kept = f_peak = 0;
+ f_sc_ok = false;  // the costs may have changed since the last sweep
+
+ // the states at h- - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+ if( src ) {
+  // the moves out of the initial state from InitialPower, the reserve of
+  // instant 0 within the ramps of the move [see initial_reserve_discount()]
+  f_mv.clear();
+  S->on_moves( 0 , S->init_label() , f_mv );
+  const PQFun disc0 = rew ? S->initial_reserve_discount( S->max_power[ 0 ] )
+                          : PQFun();
+  for( const auto & mv : f_mv ) {
+   const double lo = std::max( { double( S->min_power[ 0 ] ) ,
+                                 S->initial_power - mv.win_down , mv.lo } );
+   const double hi = std::min( { double( S->max_power[ 0 ] ) ,
+                                 S->initial_power + mv.win_up , mv.hi } );
+   if( lo < hi + 1e-12 ) {
+    PQFun F = S->pool_take();
+    F.push_back( { S->quad_term[ 0 ] , S->linear_term[ 0 ] ,
+                   S->const_term[ 0 ] + S->reactive_delta[ 0 ] + mv.cost ,
+                   lo , hi } );
+    S->add_pwq( F , disc0 );
+    f_F.push_back( std::move( F ) );
+    f_S.push_back( { mv , BAD } );
+    }
+   }
+  }
+ else {
+  // the start-up in the label of the on node, the power in its range
+  const double lo = std::max( double( S->min_power[ h ] ) , f_lo );
+  const double hi = std::min( { double( S->max_power[ h ] ) ,
+                                double( S->bound_on[ h ] ) , f_hi } );
+  if( lo <= hi + 1e-12 ) {
+   PQFun F = S->pool_take();
+   F.push_back( { S->quad_term[ h ] , S->linear_term[ h ] ,
+                  S->const_term[ h ] + S->reactive_delta[ h ] , lo , hi } );
+   if( rew )
+    S->add_pwq( F , S->eff_disc_su[ h ] );
+   f_F.push_back( std::move( F ) );
+   f_S.push_back( { OnMove{ f_lab , 0.0 , 0.0 , 0.0 , - TUDPINF , TUDPINF ,
+                            -1 } , BAD } );
+   }
+  }
+
+ // the costs of the runs that close at k, read before the domination: the
+ // closing transition under the shut-down cap needs the states as they are
+ // built [see closing()]
+ auto readout = [ & ]( Index k ) {
+  if( ! costs )
+   return;
+  auto & c = *costs;
+  if( k + 1 == T ) {             // the run to the end of the horizon
+   for( const auto & F : f_nF ) {
+    const double v = S->min_over( F , - TUDPINF , TUDPINF ).first;
+    if( v < c[ k * E ] )
+     c[ k * E ] = v;
+    }
+   return;
+   }
+  if( k < kfirst )
+   return;
+  for( std::size_t i = 0 ; i < f_nF.size() ; ++i ) {
+   const Index e = S->shut_label( k , f_nS[ i ].mv.lab );
+   if( e == NO_LABEL )          // the shut-down is forbidden
+    continue;
+   double p;
+   const double v = closing( k , i , p );
+   if( v < c[ k * E + e ] )
+    c[ k * E + e ] = v;
+   }
+  };
+
+ // the states of an instant, read and pruned, become the current ones
+ auto advance = [ & ]( Index k ) {
+  readout( k );
+  f_built += f_nF.size();
+  // the states at the last instant of a recovery are kept as built, as
+  // the closing runs are read from them
+  if( ! ( keep && ( k == f_last ) ) )
+   prune();
+  f_kept += f_nF.size();
+  f_peak = std::max< unsigned long >( f_peak , f_nF.size() );
+  for( auto & f : f_F )
+   S->pool_give( f );
+  f_F.swap( f_nF );
+  f_S.swap( f_nS );
+  f_nF.clear();
+  f_nS.clear();
+  if( keep ) {   // a copy, in buffers of the pool [see pool_take()]
+   f_allF.emplace_back();
+   for( const auto & F : f_F ) {
+    f_allF.back().push_back( S->pool_take() );
+    f_allF.back().back() = F;
+    }
+   f_allS.push_back( f_S );
+   }
+  f_steps = k - h + 1;
+  };
+
+ f_nF.swap( f_F );
+ f_nS.swap( f_S );
+ advance( h );
+
+ // the forward sweep k = h + 1 , ... , f_last- - - - - - - - - - - - - - - -
+ for( Index k = h + 1 ; ( k <= f_last ) && ( ! f_F.empty() ) ; ++k ) {
+  for( std::size_t i = 0 ; i < f_F.size() ; ++i ) {
+   f_mv.clear();
+   S->on_moves( k , f_S[ i ].mv.lab , f_mv );
+   if( f_mv.empty() )
+    continue;
+   S->move_steps( f_F[ i ] , k , f_mv , S->min_power[ k ] ,
+                  S->max_power[ k ] , -1.0 , f_out );
+   for( std::size_t m = 0 ; m < f_mv.size() ; ++m )
+    if( f_out[ m ].empty() )
+     S->pool_give( f_out[ m ] );
+    else {
+     f_nF.push_back( std::move( f_out[ m ] ) );
+     f_nS.push_back( { f_mv[ m ] , i } );
+     }
+   }
+  advance( k );
+  }
+
+ }  // end( ThermalUnitDPSolver::LabelledEDSolver::sweep )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::LabelledEDSolver::prune( void )
+{
+ // the domination of ThermalUnitExtDPSolver [see prune_states()], all the
+ // states having the same run-length
+ auto S = f_solver;
+ if( f_nF.size() < 2 )
+  return;
+ PruneCount cnt;
+ // the answers of label_dominates() are kept for all the sweeps of this
+ // solver until the parameters are loaded again, if there are not too many
+ // labels
+ const Index NL = S->on_labels();
+ const bool glob = ( NL <= 4096 );
+ if( glob && ( ( f_ldom_epoch != S->f_load_epoch ) ||
+               ( f_ldom.size() != std::size_t( NL ) * NL ) ) ) {
+  f_ldom.assign( std::size_t( NL ) * NL , -1 );
+  f_ldom_epoch = S->f_load_epoch;
+  }
+ S->prune_states( f_nF ,
+		  [ & ]( std::size_t i ) { return( f_nS[ i ].mv.lab ); } ,
+		  []( std::size_t , std::size_t ) { return( true ); } ,
+		  [ & ]( std::size_t i , std::pair< double , double > ) {
+		   f_nS.push_back( f_nS[ i ] ); } ,
+		  []( std::size_t , std::pair< double , double > ) {} ,
+		  f_ws , glob ? & f_ldom : nullptr , NL , 0.0 , cnt );
+
+ const auto & keep = f_ws.keep;
+ std::size_t m = 0;
+ for( std::size_t i = 0 ; i < f_nF.size() ; ++i )
+  if( ! keep[ i ] )
+   S->pool_give( f_nF[ i ] );
+  else {
+   if( m != i ) {
+    f_nF[ m ] = std::move( f_nF[ i ] );
+    f_nS[ m ] = f_nS[ i ];
+    }
+   ++m;
+   }
+ f_nF.resize( m );
+ f_nS.resize( m );
+
+ }  // end( ThermalUnitDPSolver::LabelledEDSolver::prune )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolver::LabelledEDSolver::closing( Index k ,
+                                                       std::size_t i ,
+                                                       double & p )
+{
+ // the readouts of ThermalUnitDPSolverBase under the shut-down cap, as in
+ // ThermalUnitExtDPSolver [see shut_cap()], prepared once per instant
+ auto S = f_solver;
+ if( ( ! f_sc_ok ) || ( f_sc_k != k ) ) {
+  S->shut_cap( k , f_sc );
+  f_sc_k = k;
+  f_sc_ok = true;
+  }
+ const State & st = f_nS[ i ];
+ const bool src0 = ( k == 0 ) && ( f_h == 0 ) &&
+                   ( S->init_up_down_time > 0 );
+
+ std::pair< double , double > vp;
+ if( st.back == BAD )   // the start-up at k, or the run from before the
+  vp = src0 ? S->shut_read_first( f_sc , f_nF[ i ] )        // horizon at 0
+            : S->shut_read_start( f_sc , f_nF[ i ] );
+ else
+  vp = S->shut_read_moved( f_sc , k , & f_nF[ i ] , f_F[ st.back ] , st.mv ,
+                           f_tmp );
+ p = vp.second;
+ return( vp.first );
+
+ }  // end( ThermalUnitDPSolver::LabelledEDSolver::closing )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::LabelledEDSolver::compute_power_variables(
+ Index k , Index e , std::vector< double > & p )
+{
+ auto S = f_solver;
+ const Index T = S->time_horizon;
+ const Index h = f_h;
+
+ // the sweep again up to k, all the states kept, those at k as built
+ f_last = k;
+ sweep( nullptr , true );
+ if( f_allF.size() != k - h + 1 )  // no state at k: nothing to recover
+  return;
+
+ // the state at k of the cost of the arc, the first one that attains it:
+ // that of the run to the end, or that of the run that closes into e
+ const auto & Fk = f_allF[ k - h ];
+ const auto & Sk = f_allS[ k - h ];
+ double best = TUDPINF , pk = 0;
+ std::size_t bi = BAD;
+ if( k + 1 == T ) {
+  for( std::size_t i = 0 ; i < Fk.size() ; ++i ) {
+   const auto vp = S->min_over( Fk[ i ] , - TUDPINF , TUDPINF );
+   if( vp.first < best ) {
+    best = vp.first;
+    pk = vp.second;
+    bi = i;
+    }
+   }
+  }
+ else {
+  // closing() reads the states at k as f_nF, f_nS and their predecessors
+  // as f_F
+  f_nF.swap( f_allF[ k - h ] );
+  f_nS.swap( f_allS[ k - h ] );
+  if( k > h )
+   f_F.swap( f_allF[ k - h - 1 ] );
+  for( std::size_t i = 0 ; i < f_nF.size() ; ++i ) {
+   if( S->shut_label( k , f_nS[ i ].mv.lab ) != e )
+    continue;
+   double pi;
+   const double v = closing( k , i , pi );
+   if( v < best ) {
+    best = v;
+    pk = pi;
+    bi = i;
+    }
+   }
+  f_nF.swap( f_allF[ k - h ] );
+  f_nS.swap( f_allS[ k - h ] );
+  if( k > h )
+   f_F.swap( f_allF[ k - h - 1 ] );
+  }
+ if( bi == BAD )
+  return;
+
+ // the walk backwards by the minimizers of the transitions [see
+ // reserve_corr_argmin()], the closing one under the shut-down cap
+ double acap = ( ( k + 1 < T ) &&
+                 ( S->bound_down[ k + 1 ] < S->max_power[ k ] - 1e-12 ) )
+               ? double( S->bound_down[ k + 1 ] ) : -1.0;
+ for( Index t = k ; ; --t ) {
+  const State & st = f_allS[ t - h ][ bi ];
+  p[ t ] = pk;
+  S->U_lab[ t ] = st.mv.lab;
+  S->U_move[ t ] = st.mv.tag;
+  if( st.back == BAD )
+   break;
+  pk = S->reserve_corr_argmin( f_allF[ t - 1 - h ][ st.back ] ,
+                               S->delta_ramp_up[ t ] ,
+                               S->delta_ramp_down[ t ] , t , pk , acap ,
+                               st.mv.win_up , st.mv.win_down );
+  acap = -1.0;   // only the closing step carries the shut-down cap
+  bi = st.back;
+  }
+
+ }  // end( ThermalUnitDPSolver::LabelledEDSolver::compute_power_variables )
 
 /*--------------------------------------------------------------------------*/
 /*----------------- End File ThermalUnitDPSolver.cpp -----------------------*/

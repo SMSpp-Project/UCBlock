@@ -165,6 +165,10 @@
 
 #include "ThermalUnitBlock.h"
 
+#include <algorithm>
+
+#include <typeinfo>
+
 #include <cmath>
 #include <vector>
 
@@ -202,6 +206,41 @@ class ThermalUnitDPSolverBase : public Solver
  ThermalUnitDPSolverBase( void ) {}
 
  ~ThermalUnitDPSolverBase() override = default;
+
+/*--------------------------------------------------------------------------*/
+ /// sets the Block that the Solver has to solve
+ /** The Block must be of the class block_class(), exactly, and the data are
+  * loaded at once [see load_parameters()]. */
+ void set_Block( Block * block ) override;
+
+ /// writes the current solution in the Block
+ void get_var_solution( Configuration * solc ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// returns the schedule the DP has found as a ThermalUnitBlockSolution
+ /** Returns the schedule the dynamic programming has found as a
+  * ThermalUnitBlockSolution [see ThermalUnitBlock.h], filled straight out of
+  * the data structures of the Solver rather than by writing it in the
+  * Variable of the ThermalUnitBlock and having it read back from there: no
+  * abstract representation is therefore required to exist, and the
+  * ThermalUnitBlock is not written into at all, hence it is not lock()-ed
+  * and any number of Solver attached to it can produce their own Solution at
+  * the same time.
+  *
+  * The active power, the commitment and the dimensioning variable are always
+  * saved; the spinning reserves and the reactive power only if the unit has
+  * them, which is the same rule get_var_solution() follows by only writing
+  * the Variable that exist. */
+
+ [[nodiscard]] Solution * get_Solution( Configuration * solc = nullptr )
+  override;
+
+/*--------------------------------------------------------------------------*/
+ /// the Solution is filled from the data of the DP, not from the Variable
+
+ [[nodiscard]] bool is_get_Solution_physical( void ) const override {
+  return( true );
+  }
 
 /*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED PART OF THE CLASS -------------------------*/
@@ -289,6 +328,65 @@ class ThermalUnitDPSolverBase : public Solver
 /*--------------------------------------------------------------------------*/
 /*----------------------- PROTECTED METHODS --------------------------------*/
 /*--------------------------------------------------------------------------*/
+
+ /// what a Modification changes [see invalidate()]
+ enum change_kind {
+  eCosts ,      ///< the costs of the power at each instant
+  eStructure ,  ///< anything else the DP is built on
+  eHistory      ///< the initial state or the fixings
+  };
+
+ /// the class of the Block the Solver is for, exactly [see set_Block()]
+ virtual const std::type_info & block_class( void ) const {
+  return( typeid( ThermalUnitBlock ) );
+  }
+
+ /// read all the parameters from the Block
+ /** Loads the shared data via load_common_parameters() and then resets the
+  * state of the DP; a derived solver loads its own data on top. */
+ virtual void load_parameters( void ) = 0;
+
+ /// what the DP has computed is invalid after a change of the kind \p what
+ /** Called by guts_of_process_modifications() after it has read the new
+  * data: each DP drops the stages that depend on them. */
+ virtual void invalidate( change_kind what ) = 0;
+
+ /// process the queue of Modifications
+ void process_modifications( void );
+
+ /// process one Modification; returns true if a full reload is required
+ /** Reads the data that the Modification changes and tells the DP [see
+  * invalidate()]; virtual, so that a derived solver can intercept its own
+  * Modifications. */
+ virtual bool guts_of_process_modifications( const p_Mod mod );
+
+ /// read the fixed status of the Variable of the ThermalUnitBlock
+ /** Reads which commitment (and design) Variable are fixed, translating the
+  * commitment fixings into the nxt_off / nxt_on tables that the DP uses to
+  * prune the incompatible arcs or states, the instants of forced_on()
+  * included; throws std::logic_error if any Variable that the DP cannot
+  * honor (active power, reserves, start-up, shut-down, reactive, or a
+  * Variable of an extended formulation [see fixed_extended_variable()]) is
+  * fixed. virtual, so that a derived solver can read the fixings of its own
+  * Variable first. */
+ virtual void load_fixings( void );
+
+ /// true if the rules of a derived unit need it on at \p t
+ /** E.g., because a Variable that implies the commitment is fixed to 1 at
+  * \p t; load_fixings() then takes the commitment as fixed ON there. The
+  * default false is that of a thermal unit. */
+ virtual bool forced_on( Index t ) const { return( false ); }
+
+ /// recovers the schedule the DP has found
+ /** Writes the active power \p p, the commitment \p u, the reserves \p pr
+  * and \p sr at the recovered schedule, the reactive power \p q, and
+  * whether the unit is \p built, out of P and U and of the design. */
+ void recover_schedule( std::vector< double > & p ,
+                        std::vector< double > & u ,
+                        std::vector< double > & pr ,
+                        std::vector< double > & sr ,
+                        std::vector< double > & q ,
+                        bool & built ) const;
 
  /// load the data shared by both solvers from the ThermalUnitBlock
  /** Reads (under a read-lock) the scalar parameters, the power/ramp/cost
@@ -393,6 +491,70 @@ class ThermalUnitDPSolverBase : public Solver
   * \min\{ K_0 , p_{-1} + \Delta^+_0 \} - p \}
   * \f$ [see build_reserve_discount()]. */
  PQFun initial_reserve_discount( double cap ) const;
+
+ /// the reserve terms of the instants with no on predecessor, as PQFuns
+ /** Computes eff_disc[ t ] and eff_disc_su[ t ], i.e.,
+  * build_reserve_discount() at \p t with the cap \f$ P^{mx}_t \f$ and \f$ P^{su}_t \f$, empty where
+  * no reserve cost is negative, and f_rewarded, which says whether some
+  * reserve cost is negative anywhere. */
+ void build_reserve_discounts( void );
+
+ /// the data of the readout of the runs that close at \p k [see
+ /// shut_read_start()]
+ struct ShutCap {
+  double lo;         ///< \f$ P^{mn}_k \f$
+  double hi;         ///< the shut-down cap \f$ P^{sd}_{k+1} \f$
+  bool cap_bites;    ///< the cap is below \f$ P^{mx}_k \f$, rewarded
+  bool use_delta1;   ///< the cap is below \f$ P^{su}_k \f$, rewarded
+  PQFun delta1;      ///< the reserve term under the cap less that of a
+                     ///< start-up, for a run of one instant
+  bool use_delta0;   ///< the cap bites at \f$ k = 0 \f$
+  PQFun delta0;      ///< the same, for the run from before the horizon
+  };
+
+ /// prepares the readout of the runs that close at \p k < T - 1
+ /** The unit is off at \p k + 1, hence its power at \p k is at most
+  * \f$ P^{sd}_{k+1} \f$, which is also the cap \f$ K_k \f$ of the reserve
+  * band (3) of instant \p k when a reserve is rewarded there. */
+ void shut_cap( Index k , ShutCap & sc ) const;
+
+ /// the minimum of \p G + \p d over [ \p lo , \p hi ], \p d being defined
+ /// only there, with its minimiser
+ static std::pair< double , double > read_capped( const PQFun & G ,
+                                                  const PQFun & d ,
+                                                  double lo , double hi );
+
+ /// the readout of a run of one instant, the start-up at \p k
+ /** Returns the minimum, and the minimiser, over \f$ [ P^{mn}_k ,
+  * P^{sd}_{k+1} ] \f$ of the on-state \p F of the start-up at \p k, whose
+  * band, priced under \f$ P^{su}_k \f$, is also capped by the shut-down cap:
+  * the function \p sc.delta1 fixes it exactly, there being no transition. */
+ std::pair< double , double > shut_read_start( const ShutCap & sc ,
+                                               const PQFun & F ) const;
+
+ /// the readout of the run from before the horizon that closes at 0
+ /** As shut_read_start(), for the on-state at 0 of a unit on before the
+  * horizon, the band being that of the move from InitialPower [see
+  * initial_reserve_discount()]. */
+ std::pair< double , double > shut_read_first( const ShutCap & sc ,
+                                               const PQFun & F ) const;
+
+ /// the readout of a run that closes at \p k >= 1 by a move
+ /** The run reaches \p k by the move \p mv out of the on-state \p Fp at
+  * \p k - 1, and \p Fk is the result (nullptr if it is not known). If the
+  * cap bites, the closing transition is redone under it [see move_step()],
+  * \p tmp as its scratch, unless the minimum of \p Fk over \f$ [ P^{mn}_k
+  * , \min\{ P^{sd}_{k+1} , \bar{p} \} ] \f$, \f$ \bar{p} = ( P^{mn}_k +
+  * P^{sd}_{k+1} ) / 2 \f$, is before the right end: where \f$ p \leq
+  * \bar{p} \f$ the band \f$ \min\{ p - P^{mn}_k , K_k - p \} \f$ is
+  * \f$ p - P^{mn}_k \f$ for both caps, hence the two transitions coincide
+  * there, and a local minimum of the closing one, which is convex, is its
+  * minimum. Otherwise, the readout of \p Fk. */
+ std::pair< double , double > shut_read_moved( const ShutCap & sc , Index k ,
+                                               const PQFun * Fk ,
+                                               const PQFun & Fp ,
+                                               const OnMove & mv ,
+                                               PQFun & tmp );
 
  /// the value \f$ g_t( p , H ) \f$ of (2), without the reserves
  /** Returns \f$ g_t( p , H ) \f$, which is 0 when \f$ H \leq 0 \f$ or
@@ -607,8 +769,17 @@ class ThermalUnitDPSolverBase : public Solver
   return( f );
   }
 
+ /// the most PQFun the pool keeps, the others being freed
+ static constexpr std::size_t POOL_MAX = std::size_t( 1 ) << 15;
+
  /// return a PQFun's storage to the pool for later reuse
+ /** The pool keeps at most POOL_MAX of them, so that it does not grow with
+  * the buffers that a caller makes outside of it. */
  void pool_give( PQFun & f ) {
+  if( m_pqpool.size() >= POOL_MAX ) {
+   PQFun().swap( f );
+   return;
+   }
   f.clear();  // keeps capacity
   m_pqpool.push_back( std::move( f ) );
   }
@@ -650,6 +821,218 @@ class ThermalUnitDPSolverBase : public Solver
   * is not below its graph). */
  static void hull_with_point( PQFun & H , double x0 , double y0 );
 
+ /// the intervals of [ a , b ] where G is not larger than F
+ /** The intervals of \f$ [ a , b ] \f$ (within the domains of both) where
+  * \f$ G \leq F \f$, up to a tolerance, in increasing order and merged when
+  * contiguous. On each segment on which both are a single quadratic piece
+  * the difference is a quadratic, whose sign changes at most at its two
+  * roots. */
+ static void not_larger( const PQFun & F , const PQFun & G , double a ,
+                         double b ,
+                         std::vector< std::pair< double , double > > & out );
+
+/*--------------------------------------------------------------------------*/
+ /// the scratch of prune_states(), one for each list being pruned at a time
+ struct PruneScratch {
+  std::vector< char > keep;   ///< whether each state is kept
+  std::vector< Index > labs;  ///< the distinct labels of the list
+  std::vector< std::size_t > lid , cand;
+  std::vector< std::vector< std::size_t > > members;
+  std::vector< signed char > ldom;
+  std::vector< std::pair< double , double > > cover , rest;
+  };
+
+ /// the counters of prune_states()
+ struct PruneCount {
+  unsigned long long pairs = 0;      ///< the states compared
+  unsigned long long dominated = 0;  ///< the states removed
+  unsigned long long trimmed = 0;    ///< the domains trimmed
+  unsigned long long split = 0;      ///< the states added by the trimming
+  };
+
+ /// the domination of the on-states of an instant
+ /** Marks in \p ws.keep the states of the list whose value functions are
+  * \p F (in parallel with the data of the caller) that the domination keeps:
+  * a state \f$ i \f$ is removed if a state \f$ j \f$ whose label is at least
+  * as good [see label_dominates()], and which \p gate( j , i ) allows, is
+  * not larger on the whole domain of \f$ i \f$ (up to \p domeps), or at the
+  * point of a domain narrower than \f$ 10^{-9} \f$; if trim_domination(),
+  * \f$ i \f$ also loses the part of its domain where such a \f$ j \f$ is not
+  * larger, what remains being one or two intervals, i.e., one or two states,
+  * each with the restriction of the (convex) function of \f$ i \f$. The
+  * argument is pointwise in the power, and the states so removed are
+  * dominated downstream too. A state is only compared with the states whose
+  * label dominates its own and whose domain meets its own, in increasing
+  * order: the others change nothing. The states added by the trimming are
+  * appended to \p F, and \p split( i , m ) appends the data of the caller of
+  * the new state, a copy of \f$ i \f$ whose minimum and minimiser are
+  * \p m; \p shrink( i , m ) is called when the domain of \f$ i \f$ is
+  * trimmed. The label of state \f$ i \f$ is \p lab_of( i ); whether a label
+  * dominates another one is asked once for each pair, the answers being
+  * kept in \p gcache, by the codes of the labels (\p NL of them), if it is
+  * not nullptr, and otherwise in \p ws for the call. The caller compacts its
+  * lists by \p ws.keep. */
+
+ template< class LabOf , class Gate , class Split , class Shrink >
+ void prune_states( std::vector< PQFun > & F , LabOf lab_of , Gate gate ,
+                    Split split , Shrink shrink , PruneScratch & ws ,
+                    std::vector< signed char > * gcache , Index NL ,
+                    double domeps , PruneCount & cnt ) {
+  const bool trim = trim_domination();
+  ws.keep.assign( F.size() , 1 );
+  auto & keep = ws.keep;
+  ws.labs.clear();
+  for( std::size_t i = 0 ; i < F.size() ; ++i )
+   ws.labs.push_back( lab_of( i ) );
+  std::sort( ws.labs.begin() , ws.labs.end() );
+  ws.labs.erase( std::unique( ws.labs.begin() , ws.labs.end() ) ,
+                 ws.labs.end() );
+  const std::size_t K = ws.labs.size();
+  const auto lab_id = [ & ]( Index lab ) {
+   return( std::size_t( std::lower_bound( ws.labs.begin() , ws.labs.end() ,
+                                          lab ) - ws.labs.begin() ) );
+   };
+  // the answers are cached for the whole run, by the codes of the labels,
+  // if there are not too many labels, and otherwise for the call, by their
+  // indices (if there are not too many of them either)
+  const bool glob = ( gcache != nullptr ) && ( ! gcache->empty() );
+  const bool cache = glob || ( K <= 2048 );
+  if( ! glob )
+   ws.ldom.assign( cache ? K * K : 0 , -1 );
+  if( ws.members.size() < K )
+   ws.members.resize( K );
+  for( std::size_t k = 0 ; k < K ; ++k )
+   ws.members[ k ].clear();
+  ws.lid.resize( F.size() );
+  for( std::size_t i = 0 ; i < F.size() ; ++i ) {
+   ws.lid[ i ] = lab_id( lab_of( i ) );
+   ws.members[ ws.lid[ i ] ].push_back( i );
+   }
+  const auto ldom = [ & ]( std::size_t kj , std::size_t ki ) {
+   if( ! cache )
+    return( label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) );
+   signed char & d = glob ? ( *gcache )[ std::size_t( ws.labs[ kj ] ) * NL +
+                                         ws.labs[ ki ] ]
+                          : ws.ldom[ kj * K + ki ];
+   if( d < 0 )
+    d = label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) ? 1 : 0;
+   return( d > 0 );
+   };
+  for( std::size_t i = 0 ; i < F.size() ; ++i ) {
+   if( ! keep[ i ] ) continue;
+   // a domain narrower than the parts that the trimming below drops is a
+   // point, at which the values of the states are totally ordered: the
+   // test of is_dominated_by() piece by piece would see the rounding of
+   // the pieces of two equal functions (which shift by the ramps and are
+   // clamped to the bounds, and hence land as slivers of different bits at
+   // the same bound), find each one smaller somewhere and keep them all
+   const bool point = ( F[ i ].back().right - F[ i ].front().left <= 1e-9 );
+   const double xi = 0.5 * ( F[ i ].front().left + F[ i ].back().right );
+   const double fi = point ? eval( F[ i ] , xi ) : 0.0;
+   // the candidates: the states there are now whose label dominates that
+   // of i and whose domain meets that of i (which can only shrink in the
+   // loop), then those that the trimming of i adds at the end of the list
+   const double ci = F[ i ].front().left , di = F[ i ].back().right;
+   ws.cand.clear();
+   for( std::size_t k = 0 ; k < K ; ++k ) {
+    if( ! ldom( k , ws.lid[ i ] ) )
+     continue;
+    for( const auto j : ws.members[ k ] )
+     if( keep[ j ] && ( j != i ) &&
+         ( F[ j ].back().right >= ci - 1e-9 ) &&
+         ( F[ j ].front().left <= di + 1e-9 ) )
+      ws.cand.push_back( j );
+    }
+   std::sort( ws.cand.begin() , ws.cand.end() );
+   const std::size_t n_old = F.size();
+   for( std::size_t c = 0 ; ; ++c ) {
+    std::size_t j;
+    if( c < ws.cand.size() )
+     j = ws.cand[ c ];
+    else {
+     j = n_old + ( c - ws.cand.size() );
+     if( j >= F.size() )
+      break;
+     if( ! ldom( ws.lid[ j ] , ws.lid[ i ] ) )
+      continue;
+     }
+    if( j == i ) continue;
+    if( ! keep[ j ] ) continue;
+    if( ! gate( j , i ) )
+     continue;
+    ++cnt.pairs;
+    if( is_dominated_by( F[ i ] , F[ j ] , domeps ) ||
+        ( point && ( eval( F[ j ] , xi ) <= fi ) ) ) {
+     keep[ i ] = 0;
+     ++cnt.dominated;
+     break;
+     }
+    if( point )
+     continue;
+    if( ! trim )
+     continue;
+    // the part of the domain of i where j is not larger
+    const double li = F[ i ].front().left , ri = F[ i ].back().right;
+    const double oa = std::max( li , F[ j ].front().left );
+    const double ob = std::min( ri , F[ j ].back().right );
+    if( ob - oa <= 1e-9 )
+     continue;
+    not_larger( F[ i ] , F[ j ] , oa , ob , ws.cover );
+    if( ws.cover.empty() )
+     continue;
+    // what remains of [ li , ri ]: its first part stays in i, the others
+    // become new states at the end of the list (they will be checked too)
+    // a part narrower than 1e-9 is dropped only where j is defined (and not
+    // larger than i up to that sliver): beyond the domain of j it may be
+    // the only output from which a move lands on a bound exactly, and it is
+    // kept down to 1e-12, the precision of the moves
+    const auto narrow = [ & ]( double l , double r ) {
+     return( ( ( r <= oa + 1e-12 ) || ( l >= ob - 1e-12 ) ) ? 1e-12 : 1e-9 );
+     };
+    ws.rest.clear();
+    double from = li;
+    for( const auto & iv : ws.cover ) {
+     if( iv.first > from + narrow( from , iv.first ) )
+      ws.rest.emplace_back( from , iv.first );
+     from = std::max( from , iv.second );
+     }
+    if( ri > from + narrow( from , ri ) )
+     ws.rest.emplace_back( from , ri );
+    if( ws.rest.empty() ) {       // dominated on the whole domain
+     keep[ i ] = 0;
+     ++cnt.dominated;
+     break;
+     }
+    ++cnt.trimmed;
+    for( std::size_t k = 1 ; k < ws.rest.size() ; ++k ) {
+     PQFun Fr = pool_take();
+     Fr = F[ i ];
+     clamp_domain( Fr , ws.rest[ k ].first , ws.rest[ k ].second );
+     if( Fr.empty() ) {
+      pool_give( Fr );
+      continue;
+      }
+     const auto vp = min_over( Fr , ws.rest[ k ].first ,
+                               ws.rest[ k ].second );
+     F.push_back( std::move( Fr ) );
+     split( i , vp );
+     keep.push_back( 1 );
+     ws.lid.push_back( ws.lid[ i ] );
+     ws.members[ ws.lid[ i ] ].push_back( F.size() - 1 );
+     ++cnt.split;
+     }
+    clamp_domain( F[ i ] , ws.rest[ 0 ].first , ws.rest[ 0 ].second );
+    if( F[ i ].empty() ) {
+     keep[ i ] = 0;
+     break;
+     }
+    shrink( i , min_over( F[ i ] , ws.rest[ 0 ].first ,
+                          ws.rest[ 0 ].second ) );
+    }
+   }
+  }
+
+/*--------------------------------------------------------------------------*/
  /// the most pieces of a function of build_ramp_ctg()
  static constexpr std::size_t WCTG_PIECES = 64;
 
@@ -740,7 +1123,7 @@ class ThermalUnitDPSolverBase : public Solver
  * thermal unit needs none, and all its states have label 0; a nuclear unit
  * labels its states by its mode, by how long it is still locked out from
  * modulating, by the band of its output and by the counters of the day
- * [see NuclearUnitExtDPSolver]. Each DP is the same for every unit: it only
+ * [see NuclearUnitRules]. Each DP is the same for every unit: it only
  * asks the methods below which labels exist, which moves leave an
  * on-state, how a label evolves across the off-states and which label is
  * at least as good as another one. Every move is a sliding minimum over its
@@ -752,6 +1135,14 @@ class ThermalUnitDPSolverBase : public Solver
  * taken at \f$ t \f$, i.e., the one entering \f$ t + 1 \f$; the same holds
  * for the label of an off-state.
  *  @{ */
+
+ /// true if the unit has rules on top of those of a thermal unit
+ /** True if the methods below are those of a derived unit, i.e., if the
+  * states carry labels and the moves out of them are not only the single
+  * move of a thermal unit; ThermalUnitDPSolver then prices its on-runs by
+  * the labelled economic dispatch [see ThermalUnitDPSolver]. The default
+  * false is that of a thermal unit. */
+ virtual bool has_labels( void ) const { return( false ); }
 
  /// the label that forbids a shut-down or a restart
  /** Returned by shut_label() when the unit cannot shut down after being on
@@ -930,6 +1321,17 @@ class ThermalUnitDPSolverBase : public Solver
  bool f_no_build{ false };      ///< the design variable is fixed to 0
 
  double eps{ 1e-10 };         ///< numerical tolerance
+
+ /// the reserve terms of the instants with no on predecessor [see
+ /// build_reserve_discounts()], and whether a reserve cost is negative
+ std::vector< PQFun > eff_disc;
+ std::vector< PQFun > eff_disc_su;  ///< the start-up variant of eff_disc
+ bool f_rewarded{ false };
+
+ /// the number of times the data have been loaded [see
+ /// load_common_parameters()], which tells the caches of what depends on
+ /// them, the labels included, whether they are still valid
+ unsigned long f_load_epoch{ 0 };
 
  // -- the cost-to-go of build_ramp_ctg() ------------------------------- //
  /// \f$ W_t \f$ for each instant t (empty vector if not computed, empty

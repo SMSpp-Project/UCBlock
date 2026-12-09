@@ -4,8 +4,9 @@ A tester for the `UCBlock` module that needs nothing but the core SMS++
 library, all of its instances being built in memory.
 
 The dynamic programming solvers of the module, i.e., `ThermalUnitDPSolver` and
-`ThermalUnitExtDPSolver` on a `ThermalUnitBlock` and `NuclearUnitExtDPSolver`
-on a `NuclearUnitBlock`, are compared with each other and with a brute force
+`ThermalUnitExtDPSolver` on a `ThermalUnitBlock` and `NuclearUnitDPSolver`
+(serial and on 1, 2 and 8 threads) and `NuclearUnitExtDPSolver` on a
+`NuclearUnitBlock`, are compared with each other and with a brute force
 that enumerates the commitment and runs a dynamic programming over the integer
 power levels, which is exact when the costs are linear and the data integer
 (the economic dispatch of a fixed commitment has integer vertices then). The

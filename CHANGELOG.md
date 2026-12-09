@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `NuclearUnitDPSolver`, the Solver of a `NuclearUnitBlock` by the dynamic
+  programme of `ThermalUnitDPSolver` over the on-intervals, whose states
+  carry the labels of the operating rules: the graph has one off node per
+  instant and off label and one on node per instant, label and range of the
+  start-up power that a start-up reaches, and the runs from an on node are
+  priced by the labelled economic dispatch, which carries the on-states of
+  the run with their labels and value functions; the economic dispatches
+  of an on node are solved when the shortest path reaches it, those of the
+  on nodes of an instant by the workers at once if there are more than
+  one, with the same path as one worker. An on node
+  is not expanded when another one of the same instant has a label at
+  least as good, a range of the start-up power that contains its own and a
+  label of the shortest path not larger, and the bounds of `intBoundPrune`
+  hold under the rules, the arcs having the fixed costs and the least costs
+  of the moves in their bound. Its value is that of `NuclearUnitExtDPSolver`;
+  on the 200 units of `nuclear/48` the dominated nodes halve the on nodes
+  expanded in the families with daily limits and bands, and the bounds
+  leave 25 to 263 of them out of 769 to 5485
+
+- `NuclearUnitRules< Algo >`, the rules of a `NuclearUnitBlock` as the
+  labels, the moves and the fixings of the states of a dynamic programme of
+  a thermal unit `Algo`, instantiated for `ThermalUnitDPSolver`
+  (`NuclearUnitDPSolver`) and for `ThermalUnitExtDPSolver`
+  (`NuclearUnitExtDPSolver`), and `ThermalUnitDPSolverBase::has_labels()`,
+  which says whether the states of a unit carry labels
+
 - the data (version 2026-12-02b) hold also the cases of Man0euVRE as
   `SDDPBlock`s of pypsa2smspp at the capacities of their two-stage optimum,
   with one stage and with 12 (`man0euvre_<case>_sddp1` and
@@ -97,6 +123,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`DATA_VERSION_<fmt>`] and is downloaded only by the tests that read it
 
 ### Changed
+
+- `ThermalUnitDPSolver` solves the economic dispatches of its on nodes by a
+  single solver whose buffers are those of the longest run, one per worker
+  when they run in parallel, and solves again those of the on-runs of the
+  optimal path to recover their dispatch, instead of keeping one solver per
+  instant: the peak memory of a unit of 2976 instants goes from 2.56 GB to
+  0.23 GB, with the value and the schedule unchanged to the last bit
+
+- the domination of the on-states of `ThermalUnitExtDPSolver`, with the
+  trimming of the domains, is `ThermalUnitDPSolverBase::prune_states()`,
+  with `ThermalUnitDPSolverBase::not_larger()`, which the labelled economic
+  dispatch of `ThermalUnitDPSolver` uses too; the states, the values and the
+  schedules of `ThermalUnitExtDPSolver` are unchanged
+
+- the `ParallelFor` of `ThermalUnitDPSolver` has the workers that
+  `intMaxThread` asks for, instead of one per core, and it is made again if
+  more are asked later
+
+- `NuclearUnitExtDPSolver` is `NuclearUnitRules< ThermalUnitExtDPSolver >`
+  with its bound of the completion, the rules being in `NuclearUnitRules`;
+  its results are unchanged
 
 - `ThermalUnitExtDPSolver` keeps fewer states, with the same optimal value
   and schedule: an on-state is also dominated by one with a longer run that

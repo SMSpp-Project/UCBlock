@@ -43,6 +43,8 @@ thread_local ThermalUnitDPSolverBase::PQFun
 
 void ThermalUnitDPSolverBase::load_common_parameters( void )
 {
+ ++f_load_epoch;  // what depends on the data is no longer valid
+
  // the deviation from a reference schedule is a term of the Objective of the
  // unit that this Solver does not have, i.e., it would answer for a unit
  // that pays nothing to depart from its schedule: rather than a value that
@@ -209,6 +211,8 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
 
  if( ! owned )
   f_Block->read_unlock();
+
+ fill_reactive_delta();  // the reactive increment of being on
 
 }  // end( ThermalUnitDPSolverBase::load_common_parameters )
 
@@ -2097,6 +2101,694 @@ void ThermalUnitDPSolverBase::on_moves( Index t , Index lab ,
  mv.push_back( { 0 , delta_ramp_up[ t ] , delta_ramp_down[ t ] , 0.0 ,
                  - TUEDPINF , TUEDPINF , 0 } );
  }
+
+/*--------------------------------------------------------------------------*/
+
+// The intervals of [ a , b ] (within the domains of both) where G <= F, up to
+// a tolerance, in increasing order and merged when contiguous. On each
+// segment on which both are a single quadratic piece the difference is a
+// quadratic, whose sign changes at most at its two roots.
+
+void ThermalUnitDPSolverBase::not_larger( const PQFun & F , const PQFun & G ,
+                                         double a , double b ,
+                                         std::vector< std::pair< double ,
+                                                      double > > & out )
+{
+ out.clear();
+ auto add = [ & ]( double l , double r ) {
+  if( r - l <= 1e-12 )
+   return;
+  if( ( ! out.empty() ) && ( l <= out.back().second + 1e-12 ) )
+   out.back().second = std::max( out.back().second , r );
+  else
+   out.emplace_back( l , r );
+  };
+ std::size_t i = 0 , j = 0;
+ while( ( i < F.size() ) && ( F[ i ].right <= a + 1e-12 ) ) ++i;
+ while( ( j < G.size() ) && ( G[ j ].right <= a + 1e-12 ) ) ++j;
+ double p = a;
+ while( ( p < b - 1e-12 ) && ( i < F.size() ) && ( j < G.size() ) ) {
+  const double q = std::min( { F[ i ].right , G[ j ].right , b } );
+  // D = F - G on [ p , q ]: G <= F where D >= - tol
+  const double da = F[ i ].alfa - G[ j ].alfa;
+  const double db = F[ i ].beta - G[ j ].beta;
+  const double dc = F[ i ].gamma - G[ j ].gamma;
+  auto D = [ & ]( double x ) { return( ( da * x + db ) * x + dc ); };
+  // a tolerance much below the gap of any reference: F carries the cost of
+  // the whole prefix, and what a state loses where it is trimmed adds up
+  // along the horizon
+  const double tol = 1e-12 * std::max( 1.0 , std::abs( eval_piece( F[ i ] ,
+                                                                    p ) ) );
+  // the candidate sign changes: the roots of D inside ( p , q )
+  double cut[ 4 ] = { p , 0 , 0 , q };
+  int nc = 1;
+  if( std::abs( da ) > 1e-14 ) {
+   const double disc = db * db - 4 * da * dc;
+   if( disc > 0 ) {
+    const double sq = std::sqrt( disc );
+    double r1 = ( - db - sq ) / ( 2 * da ) , r2 = ( - db + sq ) / ( 2 * da );
+    if( r1 > r2 ) std::swap( r1 , r2 );
+    if( ( r1 > p ) && ( r1 < q ) ) cut[ nc++ ] = r1;
+    if( ( r2 > p ) && ( r2 < q ) ) cut[ nc++ ] = r2;
+    }
+   }
+  else
+   if( std::abs( db ) > 1e-14 ) {
+    const double r = - dc / db;
+    if( ( r > p ) && ( r < q ) ) cut[ nc++ ] = r;
+    }
+  cut[ nc ] = q;
+  // D has one sign between consecutive cuts, but it may be close to 0 only
+  // at one point of a segment (e.g., at the vertex of a parabola that stays
+  // below 0): the segment is not larger where the minimum of D over it, at
+  // its ends or at the vertex inside it, is
+  const double xv = ( da > 1e-14 ) ? - db / ( 2 * da ) : p;
+  for( int k = 0 ; k < nc ; ++k ) {
+   double m = std::min( D( cut[ k ] ) , D( cut[ k + 1 ] ) );
+   if( ( da > 1e-14 ) && ( xv > cut[ k ] ) && ( xv < cut[ k + 1 ] ) )
+    m = std::min( m , D( xv ) );
+   if( m >= - tol )
+    add( cut[ k ] , cut[ k + 1 ] );
+   }
+  p = q;
+  if( F[ i ].right <= p + 1e-12 ) ++i;
+  if( G[ j ].right <= p + 1e-12 ) ++j;
+  }
+
+ }  // end( ThermalUnitDPSolverBase::not_larger )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::build_reserve_discounts( void )
+{
+ // once per solve, the reserve term g^0_t( p ) of the capacity band of the
+ // instants with no on predecessor, as convex piecewise-linear PQFuns: with
+ // the interior cap max_power[ t ] and with the start-up cap bound_on[ t ];
+ // each is empty where no reserve cost is negative
+ eff_disc.resize( time_horizon );
+ eff_disc_su.resize( time_horizon );
+ for( Index t = 0 ; t < time_horizon ; ++t ) {
+  eff_disc[ t ] = build_reserve_discount( t , max_power[ t ] );
+  eff_disc_su[ t ] = build_reserve_discount( t , bound_on[ t ] );
+  }
+ f_rewarded = false;
+ for( auto c : primary_reserve_cost )
+  if( c < 0 )
+   f_rewarded = true;
+ for( auto c : secondary_reserve_cost )
+  if( c < 0 )
+   f_rewarded = true;
+
+ }  // end( ThermalUnitDPSolverBase::build_reserve_discounts )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::shut_cap( Index k , ShutCap & sc ) const
+{
+ sc.lo = min_power[ k ];
+ sc.hi = bound_down[ k + 1 ];
+ const bool rew = ( k < eff_disc.size() ) && ( ! eff_disc[ k ].empty() );
+ sc.cap_bites = rew && ( sc.hi < max_power[ k ] - 1e-12 );
+
+ // the difference g_sd - g of two reserve terms, the one under the cap and
+ // the one the state carries
+ auto delta = [ & ]( PQFun d , const PQFun & g ) {
+  PQFun neg = g;
+  for( auto & pc : neg ) {
+   pc.beta = - pc.beta;
+   pc.gamma = - pc.gamma;
+   }
+  add_pwq( d , neg );
+  return( d );
+  };
+
+ // a run of one instant opens and closes at k: its band, priced under
+ // bound_on[ k ], is also capped by the shut-down cap
+ sc.use_delta1 = rew && ( sc.hi < bound_on[ k ] - 1e-12 );
+ sc.delta1.clear();
+ if( sc.use_delta1 )
+  sc.delta1 = delta( build_reserve_discount( k , sc.hi ) , eff_disc_su[ k ] );
+
+ // at 0 there is no transition within the horizon: the cap bites only the
+ // term of the instant, both terms being those of the move from
+ // InitialPower for the run that continues from before the horizon
+ sc.use_delta0 = sc.cap_bites && ( k == 0 );
+ sc.delta0.clear();
+ if( sc.use_delta0 ) {
+  if( init_up_down_time > 0 )
+   sc.delta0 = delta( initial_reserve_discount( sc.hi ) ,
+                      initial_reserve_discount( max_power[ 0 ] ) );
+  else
+   sc.delta0 = delta( build_reserve_discount( 0 , sc.hi ) , eff_disc[ 0 ] );
+  }
+
+ }  // end( ThermalUnitDPSolverBase::shut_cap )
+
+/*--------------------------------------------------------------------------*/
+
+std::pair< double , double > ThermalUnitDPSolverBase::read_capped(
+ const PQFun & G , const PQFun & d , double lo , double hi )
+{
+ // G is first cut to [ lo , hi ] (a single point if that is all there is),
+ // or a piece of G starting at hi, which d leaves untouched, would reach
+ // the readout with the value of the uncapped band
+ PQFun F;
+ for( const auto & pc : G ) {
+  const double l = std::max( pc.left , lo );
+  const double r = std::min( pc.right , hi );
+  if( ( l < r - 1e-15 ) || ( F.empty() && ( l <= r + 1e-12 ) ) )
+   F.push_back( { pc.alfa , pc.beta , pc.gamma , l , std::max( l , r ) } );
+  }
+ add_pwq( F , d );
+ return( min_over( F , lo , hi ) );
+
+ }  // end( ThermalUnitDPSolverBase::read_capped )
+
+/*--------------------------------------------------------------------------*/
+
+std::pair< double , double > ThermalUnitDPSolverBase::shut_read_start(
+ const ShutCap & sc , const PQFun & F ) const
+{
+ if( ! sc.use_delta1 )
+  return( min_over( F , sc.lo , sc.hi ) );
+ return( read_capped( F , sc.delta1 , sc.lo , sc.hi ) );
+
+ }  // end( ThermalUnitDPSolverBase::shut_read_start )
+
+/*--------------------------------------------------------------------------*/
+
+std::pair< double , double > ThermalUnitDPSolverBase::shut_read_first(
+ const ShutCap & sc , const PQFun & F ) const
+{
+ if( ! sc.use_delta0 )
+  return( min_over( F , sc.lo , sc.hi ) );
+ return( read_capped( F , sc.delta0 , sc.lo , sc.hi ) );
+
+ }  // end( ThermalUnitDPSolverBase::shut_read_first )
+
+/*--------------------------------------------------------------------------*/
+
+std::pair< double , double > ThermalUnitDPSolverBase::shut_read_moved(
+ const ShutCap & sc , Index k , const PQFun * Fk , const PQFun & Fp ,
+ const OnMove & mv , PQFun & tmp )
+{
+ if( ! sc.cap_bites )
+  return( min_over( *Fk , sc.lo , sc.hi ) );
+
+ const double mid = 0.5 * ( sc.lo + sc.hi );
+ const double rr = std::min( sc.hi , mid );
+ if( Fk && ( rr >= sc.lo - 1e-12 ) ) {
+  const auto vp = min_over( *Fk , sc.lo , std::max( rr , sc.lo ) );
+  if( ( vp.first < TUEDPINF ) &&
+      ( ( sc.hi <= mid ) || ( vp.second < rr - 1e-9 ) ) )
+   return( vp );
+  }
+
+ // the closing transition, redone under the cap (the cap of the band of
+ // the instant being folded into the transition)
+ if( ! move_step( Fp , k , mv , sc.lo , sc.hi , sc.hi , tmp ) )
+  return( std::make_pair( TUEDPINF , 0.0 ) );
+ return( min_over( tmp , sc.lo , sc.hi ) );
+
+ }  // end( ThermalUnitDPSolverBase::shut_read_moved )
+
+/*--------------------------------------------------------------------------*/
+/*------------------- THE SOLVER INTERFACE AND THE DATA --------------------*/
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::set_Block( Block * block )
+{
+ if( block == f_Block )
+  return;
+
+ Solver::set_Block( block );
+
+ if( block ) {
+  // note that we do not use dynamic_cast<>, since we want to avoid that the
+  // check succeeds for possible derived classes of the expected Block which
+  // may have other features / constraints that the Solver does not know
+  // about and therefore cannot properly handle. typeid() works in this case
+  // since the Block is a polymorphic object, i.e., it has at least one
+  // virtual method
+  if( block_class() != typeid( *f_Block ) )
+   throw( std::runtime_error( classname() + "::set_Block: the Block is not "
+                              "of the class the Solver is for" ) );
+  load_parameters();
+  }
+
+ }  // end( ThermalUnitDPSolverBase::set_Block )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::recover_schedule( std::vector< double > & p ,
+                                            std::vector< double > & u ,
+                                            std::vector< double > & pr ,
+                                            std::vector< double > & sr ,
+                                            std::vector< double > & q ,
+                                            bool & built ) const
+{
+ auto b = static_cast< ThermalUnitBlock * >( f_Block );
+
+ // design (investment): when the unit is not built the whole schedule is
+ // zero, overriding the DP's (P, U) which were computed assuming the unit
+ // exists. "built" is true when there is no design at all.
+ built = ( ! has_design ) || design_on;
+
+ p.resize( time_horizon );
+ u.resize( time_horizon );
+ pr.resize( time_horizon );
+ sr.resize( time_horizon );
+ q.resize( time_horizon );
+
+ // canonical part: the schedule the DP produced, (P, U)
+ for( Index i = 0 ; i < time_horizon ; ++i ) {
+  p[ i ] = built ? P[ i ] : 0;
+  u[ i ] = ( built && U[ i ] ) ? 1 : 0;
+  }
+
+ // spinning reserve variables (if present): the optimal pr/sr provision
+ // given the active power P[i]. The reserve band must be the SAME the DP
+ // priced, or the recovered solution would disagree with the reported
+ // optimal value: the residual-ramp band H = min( capacity band , ramp
+ // room ). The capacity band uses the cap that matches the period's role in
+ // its on-interval (bound_on at a start-up, bound_down[i+1] at a shut-down,
+ // max_power at an interior / on-to-end period); at an interior transition
+ // (both i-1 and i on) it is intersected with the ramp tent around the
+ // scheduled move, exactly as the on->on transition (sliding_min_corr) does,
+ // and at i == 0 with the unit on before the horizon with the ramp left
+ // after the move from InitialPower. No ramp term at a start-up
+ auto res_band = [ & ]( Index i ) -> double {
+  if( ! ( built && U[ i ] ) )
+   return( 0.0 );                                    // off: no reserve
+  const bool is_su = ( i == 0 ) ? ( init_up_down_time <= 0 )
+                                : ( ! U[ i - 1 ] );
+  double cap = is_su ? double( bound_on[ i ] )       // start-up
+                     : max_power[ i ];               // interior / on-to-end
+  if( ( i + 1 < time_horizon ) && ( ! U[ i + 1 ] ) &&
+      ( bound_down[ i + 1 ] < cap ) )
+   cap = bound_down[ i + 1 ];                        // shut-down (off at i+1),
+                                                     // also after a start-up
+  // capacity band
+  double H = std::min( P[ i ] - min_power[ i ] , cap - P[ i ] );
+  if( i ? bool( U[ i - 1 ] ) : ( init_up_down_time > 0 ) ) {
+   // interior transition, or the move from InitialPower at 0
+   const double d = P[ i ] - ( i ? P[ i - 1 ] : initial_power );
+   H = std::min( H , std::min( delta_ramp_up[ i ] - d ,
+                               delta_ramp_down[ i ] + d ) );
+   }
+  return( std::max( H , 0.0 ) );
+  };
+
+ for( Index i = 0 ; i < time_horizon ; ++i )
+  reserve_alloc_band( i , p[ i ] , res_band( i ) , pr[ i ] , sr[ i ] );
+
+ // reactive power variables (AC instances): q[t] in [ Qmin(t) , Qmax(t) ] is
+ // separable from the DP; under a dualizing Solver it carries the linear
+ // cost reactive_linear_term[t] and the optimal q*[t] is the box endpoint
+ // minimising c*q (lower if c>0, upper if c<0, else feasible 0). This
+ // matches the contribution the DP adds to the value.
+ // the box is state-dependent: [Qmin_off,Qmax_off] when off, widened by the
+ // commitment coefficients [Qmin_on,Qmax_on] when on (U[i]), the same box
+ // the per-period contribution prices (Q_star on the off box, reactive_delta
+ // on the on increment). Off/not built collapses to the off box
+ for( Index i = 0 ; i < time_horizon ; ++i ) {
+   double qi = 0;  // not built: q is forced to 0 as all operational variables
+   if( built ) {
+    const bool on = U[ i ];
+    const double qlo = b->get_min_reactive_power( i ) +
+                       ( on ? b->get_min_reactive_power_on( i ) : 0.0 );
+    const double qhi = b->get_max_reactive_power( i ) +
+                       ( on ? b->get_max_reactive_power_on( i ) : 0.0 );
+    const double c = reactive_linear_term.empty() ? 0.0
+                                                  : reactive_linear_term[ i ];
+    if( c > 0 )
+     qi = qlo;
+    else if( c < 0 )
+     qi = qhi;
+    else
+     qi = std::min( std::max( 0.0 , qlo ) , qhi );
+    }
+   q[ i ] = qi;
+   }
+
+ }  // end( ThermalUnitDPSolverBase::recover_schedule )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::get_var_solution( Configuration * solc )
+{
+ // lock the Block
+ bool owned = f_Block->is_owned_by( f_id );
+ if( ( ! owned ) && ( ! f_Block->lock( f_id ) ) )
+  throw( std::runtime_error(
+   classname() + "::get_var_solution: unable to lock the Block." ) );
+
+ std::vector< double > p , u , pr , sr , q;
+ bool built;
+ recover_schedule( p , u , pr , sr , q , built );
+
+ auto b = static_cast< ThermalUnitBlock * >( f_Block );
+
+ if( has_design )
+  b->get_design().set_value( design_on ? 1 : 0 );
+
+ if( auto pow_it = b->get_active_power( 0 ) )
+  for( Index i = 0 ; i < time_horizon ; ++i )
+   ( pow_it++ )->set_value( p[ i ] );
+
+ if( auto com_it = b->get_commitment( 0 ) )
+  for( Index i = 0 ; i < time_horizon ; ++i )
+   ( com_it++ )->set_value( u[ i ] );
+
+ if( auto pr_it = b->get_primary_spinning_reserve( 0 ) )
+  for( Index i = 0 ; i < time_horizon ; ++i )
+   ( pr_it++ )->set_value( pr[ i ] );
+
+ if( auto sr_it = b->get_secondary_spinning_reserve( 0 ) )
+  for( Index i = 0 ; i < time_horizon ; ++i )
+   ( sr_it++ )->set_value( sr[ i ] );
+
+ if( auto q_it = b->get_reactive_power( 0 ) )
+  for( Index i = 0 ; i < time_horizon ; ++i )
+   ( q_it++ )->set_value( q[ i ] );
+
+ // formulation-specific bookkeeping (start_up / shut_down indicators,
+ // perspective-cut auxiliaries, ...) is delegated to the Block, which
+ // knows which variables exist in the current formulation and how they
+ // relate to (p, u). This way the DP stays formulation-agnostic.
+ b->set_solution();
+
+ // unlock the Block
+ if( ! owned )
+  f_Block->unlock( f_id );
+
+ }  // end( ThermalUnitDPSolverBase::get_var_solution )
+
+/*--------------------------------------------------------------------------*/
+
+Solution * ThermalUnitDPSolverBase::get_Solution( Configuration * solc )
+{
+ std::vector< double > p , u , pr , sr , q;
+ bool built;
+ recover_schedule( p , u , pr , sr , q , built );
+
+ // only the parts the unit actually has are saved, exactly as only the
+ // Variable that exist are written by get_var_solution()
+ if( primary_rho.empty() )
+  pr.clear();
+ if( secondary_rho.empty() )
+  sr.clear();
+ if( ! has_reactive_power() )
+  q.clear();
+
+ return( pack_Solution( p , u , pr , sr , q , built ? 1 : 0 ) );
+
+ }  // end( ThermalUnitDPSolverBase::get_Solution )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::load_fixings( void )
+{
+ f_has_fixings = f_must_build = f_no_build = false;
+
+ // locking the Block
+ bool owned = f_Block->is_owned_by( f_id );
+ if( ( ! owned ) && ( ! f_Block->read_lock() ) )
+  throw( std::runtime_error(
+   classname() + "::load_fixings: unable to lock the Block." ) );
+
+ auto b = static_cast< ThermalUnitBlock * >( f_Block );
+
+ // commitment fixings, translated into the "first instant >= t fixed
+ // OFF / ON" tables that the DP uses to prune the arcs or the states
+ if( auto u = b->get_commitment( 0 ) ) {
+  nxt_off.assign( time_horizon + 1 , time_horizon );
+  nxt_on.assign( time_horizon + 1 , time_horizon );
+  for( Index t = time_horizon ; t-- > 0 ; ) {
+   nxt_off[ t ] = nxt_off[ t + 1 ];
+   nxt_on[ t ] = nxt_on[ t + 1 ];
+   if( u[ t ].is_fixed() ) {
+    f_has_fixings = true;
+    if( u[ t ].get_value() >= 0.5 ) {
+     nxt_on[ t ] = t;
+     f_must_build = true;  // an ON instant requires the unit to exist
+     }
+    else
+     nxt_off[ t ] = t;
+    }
+   }
+  }
+
+ // the instants at which the rules of a derived unit need it on [see
+ // forced_on()] are fixed ON as well
+ for( Index t = time_horizon ; t-- > 0 ; )
+  if( forced_on( t ) ) {
+   if( nxt_on.size() != time_horizon + 1 ) {
+    nxt_on.assign( time_horizon + 1 , time_horizon );
+    nxt_off.assign( time_horizon + 1 , time_horizon );
+    }
+   for( Index s = t + 1 ; s-- > 0 ; )
+    if( forced_on( s ) )
+     nxt_on[ s ] = s;
+    else
+     if( nxt_on[ s ] != s )
+      nxt_on[ s ] = nxt_on[ s + 1 ];
+   f_has_fixings = f_must_build = true;
+   break;
+   }
+
+ // the design variable can be fixed, too
+ if( has_design ) {
+  const auto & d = b->get_const_design();
+  if( d.is_fixed() ) {
+   if( d.get_value() >= 0.5 )
+    f_must_build = true;
+   else
+    f_no_build = true;
+   }
+  }
+
+ // fixings of any other Variable cannot be honored by the DP, save the
+ // structural ones that ThermalUnitBlock itself makes when generating the
+ // variables to encode the initial conditions (the pre-t_init instants and
+ // the start-up / shut-down windows right after them), which the DP
+ // enforces anyway
+ auto refuse = [ & ]( const ColVariable * v , Index n , const char * name ,
+		      auto && structural ) {
+  for( Index t = 0 ; v && ( t < n ) ; ++t )
+   if( v[ t ].is_fixed() && ( ! structural( t , v[ t ].get_value() ) ) ) {
+    if( ! owned )
+     f_Block->read_unlock();
+    throw( std::logic_error(
+     std::string( "ThermalUnitDPSolver: fixed " ) + name +
+     " Variable not supported (yet)" ) );
+    }
+  };
+
+ const bool init_on = init_up_down_time > 0;
+ auto never = []( Index , double ) { return( false ); };
+ auto pre_horizon_zero = [ & ]( Index t , double val ) {
+  return( ( ! init_on ) && ( t < t_init ) && ( val == 0 ) );
+  };
+
+ const Index nsd = time_horizon > t_init ? time_horizon - t_init : 0;
+ refuse( b->get_active_power( 0 ) , time_horizon , "active power" ,
+	 pre_horizon_zero );
+ refuse( b->get_reactive_power( 0 ) , time_horizon , "reactive power" ,
+	 never );
+ refuse( b->get_primary_spinning_reserve( 0 ) , time_horizon ,
+	 "primary reserve" , pre_horizon_zero );
+ refuse( b->get_secondary_spinning_reserve( 0 ) , time_horizon ,
+	 "secondary reserve" , pre_horizon_zero );
+ refuse( b->get_start_up() , nsd , "start-up" ,
+	 [ & ]( Index k , double val ) {
+	  return( init_on && ( k < min_down_time ) && ( val == 0 ) ); } );
+ refuse( b->get_shut_down() , nsd , "shut-down" ,
+	 [ & ]( Index k , double val ) {
+	  return( ( ! init_on ) && ( k < min_up_time ) && ( val == 0 ) ); } );
+
+ // nor can a fixing of a Variable of an extended formulation be honoured,
+ // and ThermalUnitBlock makes none
+ const auto ext = fixed_extended_variable();
+ if( ! ext.empty() ) {
+  if( ! owned )
+   f_Block->read_unlock();
+  throw( std::logic_error( classname() + "::load_fixings: fixed Variable "
+			   "of the group " + ext + " not supported" ) );
+  }
+
+ // unlock the Block
+ if( ! owned )
+  f_Block->read_unlock();
+
+ force_on_fixed_to_maximum();
+
+ }  // end( ThermalUnitDPSolverBase::load_fixings )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::process_modifications( void )
+{
+ bool reload = false;
+
+ // note: since processing the Modification is fast, we don't bother with
+ // being nice to other processes and do it all with v_mod under lock
+  // try to acquire lock, spin on failure
+ while( f_mod_lock.test_and_set( std::memory_order_acquire ) )
+  ;
+
+ // process all the Modifications
+ for( auto mod : v_mod )
+  if( guts_of_process_modifications( mod.get() ) ) {
+   reload = true;  // a reset must be done
+   break;          // ignore all the remaining Modifications
+   }
+
+ v_mod.clear();  // all Modifications tackled, clear the list
+
+ f_mod_lock.clear( std::memory_order_release );  // release lock
+
+ if( reload )
+  load_parameters();
+
+ }  // end( ThermalUnitDPSolverBase::process_modifications )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
+{
+ // NBModification
+ if( memo_cast< NBModification * >( mod ) )
+  return( true );
+
+ // GroupModification
+ if( const auto gm = memo_cast< GroupModification * >( mod ) ) {
+  bool reload = false;
+  for( const auto & submod : gm->sub_Modifications() )
+   if( guts_of_process_modifications( submod.get() ) )
+    reload = true;
+
+  return( reload );
+  }
+
+ // ThermalUnitBlockMod
+ if( const auto tubm = memo_cast< ThermalUnitBlockMod * >( mod ) ) {
+   auto b = static_cast< ThermalUnitBlock * >( f_Block );
+
+   switch( tubm->type() ) {
+    case( ThermalUnitBlockMod::eSetMaxP ):
+     return( true );  // the bounds and the default ramps are derived
+
+    case( ThermalUnitBlockMod::eSetInitP ):
+     if( ( ! has_ramp_up ) || ( ! has_ramp_down ) )
+      return( true );  // the default ramps depend on InitialPower
+     initial_power = b->get_initial_power();
+     invalidate( eHistory );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetInitUD ):
+     init_up_down_time = b->get_init_up_down_time();
+     min_up_time = b->get_min_up_time();
+     min_down_time = b->get_min_down_time();
+     if( init_up_down_time > 0 )
+      if( min_up_time > init_up_down_time )
+       t_init = std::min( time_horizon , min_up_time - init_up_down_time );
+      else
+       t_init = 0;
+     else
+      if( min_down_time > - init_up_down_time )
+       t_init = std::min( time_horizon , min_down_time + init_up_down_time );
+      else
+       t_init = 0;
+     invalidate( eHistory );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetAv ):
+     return( true );  // the operational bounds are reloaded
+
+    case( ThermalUnitBlockMod::eSetSUC ):
+     startup_costs = b->get_start_up_cost();
+     invalidate( eStructure );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetSDC ):
+     shutdown_costs = b->get_shut_down_cost();
+     invalidate( eStructure );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetLinT ):
+     retrieve_term( linear_term , b->get_linear_term() );
+     invalidate( eCosts );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetQuadT ):
+     retrieve_term( quad_term , b->get_quad_term() );
+     invalidate( eCosts );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetConstT ):
+     retrieve_term( const_term , b->get_const_term() );
+     invalidate( eStructure );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetPrSpResCost ):
+     // a unit without the reserve has neither its rows nor its cost, as
+     // when the data are loaded [see load_common_parameters()]
+     if( b->has_primary_reserve() )
+      primary_reserve_cost = b->get_primary_spinning_reserve_cost();
+     invalidate( eCosts );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetSecSpResCost ):
+     // a unit without the reserve has neither its rows nor its cost, as
+     // when the data are loaded [see load_common_parameters()]
+     if( b->has_secondary_reserve() )
+      secondary_reserve_cost = b->get_secondary_spinning_reserve_cost();
+     invalidate( eCosts );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetReactiveLinT ):
+     // the reactive price feeds the off-box constant and, when the box is
+     // commitment-gated, the per-on-period increment reactive_delta [see
+     // fill_reactive_delta()], which is part of the fixed costs; a unit
+     // without reactive power (no box) keeps it empty
+     if( ! reactive_min.empty() ) {
+      retrieve_term( reactive_linear_term , b->get_reactive_linear_term() );
+      fill_reactive_delta();
+      }
+     invalidate( eStructure );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetInvCost ): {
+     // the cost of the design (investment) variable has (possibly) changed,
+     // e.g. because a dualizing Solver pushed a multiplier into its
+     // Objective coefficient. Refresh the copy from get_design_cost(); only
+     // invalidate the cached state when the value actually changed, since
+     // this is issued whenever the Objective is touched (the design index
+     // is always in range)
+     auto nc = b->get_design_cost();
+     if( nc != design_cost ) {
+      design_cost = nc;
+      invalidate( eStructure );
+      }
+     return( false );
+     }
+
+    case( ThermalUnitBlockMod::eFixVars ):
+     // the fixed status of some Variable changed: the DP is done again from
+     // scratch, as it re-reads the fixings [see load_fixings()]
+     invalidate( eHistory );
+     return( false );
+
+    }  // end( switch )
+
+  return( true );
+
+  }  // end( ThermalUnitBlockMod )
+
+ return( false );  // any other Modification: I assume it's harmless
+
+ }  // end( ThermalUnitDPSolverBase::guts_of_process_modifications )
 
 /*--------------------------------------------------------------------------*/
 /*--------------- End File ThermalUnitDPSolverBase.cpp ---------------------*/

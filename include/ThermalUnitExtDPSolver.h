@@ -420,53 +420,11 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 /*--------------------- DERIVED METHODS OF BASE CLASS ----------------------*/
 /*--------------------------------------------------------------------------*/
 
- /// sets the Block that the Solver has to solve
- void set_Block( Block * block ) override;
-
  /// solves the constructed problem
  int compute( bool changedvars = true ) override;
 
  /// tells whether a solution is available
  bool has_var_solution( void ) override { return( f_solved ); }
-
- /// writes the current solution in the Block
- void get_var_solution( Configuration * solc ) override;
-
-/*--------------------------------------------------------------------------*/
- /// returns the schedule the DP has found as a ThermalUnitBlockSolution
- /** Returns the schedule the dynamic programming has found as a
-  * ThermalUnitBlockSolution [see ThermalUnitBlock.h], filled straight out of
-  * the data structures of the Solver rather than by writing it in the
-  * Variable of the ThermalUnitBlock and having it read back from there: no
-  * abstract representation is therefore required to exist, and the
-  * ThermalUnitBlock is not written into at all. See the analogous method of
-  * ThermalUnitDPSolver for which parts of the solution are saved. */
-
- [[nodiscard]] Solution * get_Solution( Configuration * solc = nullptr )
-  override;
-
-/*--------------------------------------------------------------------------*/
- /// the Solution is filled from the data of the DP, not from the Variable
-
- [[nodiscard]] bool is_get_Solution_physical( void ) const override {
-  return( true );
-  }
-
-/*--------------------------------------------------------------------------*/
- /// recovers the schedule the DP has found
- /** Recovers the schedule the dynamic programming has found: the active
-  * power \p p, the commitment \p u, the primary and secondary spinning
-  * reserve \p pr and \p sr, the reactive power \p q, and whether the unit
-  * is \p built at all. It is what both get_var_solution() and
-  * get_Solution() write, respectively into the Variable of the
-  * ThermalUnitBlock and into the Solution. */
-
- virtual void recover_schedule( std::vector< double > & p ,
-                                std::vector< double > & u ,
-                                std::vector< double > & pr ,
-                                std::vector< double > & sr ,
-                                std::vector< double > & q ,
-                                bool & built ) const;
 
  /// returns a valid lower bound on the optimal objective function value
  OFValue get_lb( void ) override { return( f_best_cost ); }
@@ -553,29 +511,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 /*--------------------------------------------------------------------------*/
 
  /// read all the parameters from the ThermalUnitBlock
- /** Loads the shared data via load_common_parameters() and then resets the
-  * state of this solver; virtual, so that a derived solver (e.g.,
-  * NuclearUnitExtDPSolver) can load its own data on top. */
- virtual void load_parameters( void );
+ void load_parameters( void ) override;
 
- /// process the queue of Modifications
- void process_modifications( void );
-
- /// process one Modification; returns true if a full reload is required
- /** virtual so that a derived solver can intercept its own Modifications. */
- virtual bool guts_of_process_modifications( const p_Mod mod );
-
-/*--------------------------------------------------------------------------*/
-
- /// read the fixed status of the Variable of the ThermalUnitBlock
- /** Reads which commitment (and design) Variable are fixed, translating the
-  * commitment fixings into the nxt_off / nxt_on tables that run_DP() uses
-  * to kill the incompatible DP states; throws std::logic_error if any
-  * Variable that the DP cannot honor (active power, reserves, start-up,
-  * shut-down, reactive, or a Variable of an extended formulation [see
-  * fixed_extended_variable()]) is fixed. virtual so that a derived solver
-  * can check its own Variable [see reads_group()]. */
- virtual void load_fixings( void );
+ /// drops the stages that the change \p what invalidates
+ void invalidate( change_kind what ) override;
 
 /*--------------------------------------------------------------------------*/
 
@@ -625,10 +564,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   * first instant with an on-state. */
  virtual std::size_t completion_bound_after( void ) const { return( 0 ); }
 
- /// the intervals of [ a , b ] where G is not larger than F
- static void not_larger( const PQFun & F , const PQFun & G , double a ,
-                         double b ,
-                         std::vector< std::pair< double , double > > & out );
 
 /** @} ---------------------------------------------------------------------*/
 /*-------------------- PROTECTED FIELDS OF THE CLASS -----------------------*/
@@ -687,15 +622,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >
   m_start_labs;   ///< scratch for on_moves()
- /// scratch of the domination with trimming
- std::vector< std::pair< double , double > > m_cover , m_rest;
- /// scratch of the domination: the distinct labels of a list, the label of
- /// each state, the states of each label, whether a label dominates another
- /// one and the states a state is compared with
- std::vector< Index > m_labs;
- std::vector< std::size_t > m_lid , m_cand;
- std::vector< std::vector< std::size_t > > m_members;
- std::vector< signed char > m_ldom;
+ /// scratch of the domination [see prune_states()]
+ PruneScratch m_prune;
  /// whether a label dominates another one, by their codes, for all the runs
  /// until the parameters are loaded again (empty with too many labels)
  std::vector< signed char > m_ldom_g;

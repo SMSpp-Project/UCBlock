@@ -114,6 +114,8 @@ target_sources(${modName} PRIVATE
         src/ThermalUnitDPSolverBase.cpp
         src/ThermalUnitDPSolver.cpp
         src/ThermalUnitExtDPSolver.cpp
+        src/NuclearUnitRules.cpp
+        src/NuclearUnitDPSolver.cpp
         src/NuclearUnitExtDPSolver.cpp
         src/HydroUnitBlock.cpp
         src/IntermittentUnitBlock.cpp

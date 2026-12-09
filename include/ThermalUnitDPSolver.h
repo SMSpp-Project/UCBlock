@@ -44,6 +44,10 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <deque>
+
+#include <mutex>
+
 #include <memory>
 
 #include "Solver.h"
@@ -237,6 +241,88 @@ namespace SMSpp_di_unipi_it
  * different on nodes are independent, and hence they are solved in parallel
  * when intMaxThread != 1 and the horizon is long enough [see intParMinN].
  *
+ * <b>Labels.</b> For a derived unit whose states carry labels [see
+ * ThermalUnitDPSolverBase::has_labels()], e.g., the rules of a
+ * NuclearUnitBlock [see NuclearUnitRules], the nodes are split by label.
+ * With \f$ E \f$ = off_labels(), there is an off node \f$ ( k , e ) \f$
+ * for each instant \f$ k \f$ and off label \f$ e \f$, the label of the
+ * off-state entering \f$ k \f$ (the off node of a thermal unit being
+ * \f$ ( k , 0 ) \f$, \f$ E = 1 \f$), and an on node \f$ ( h , \ell ,
+ * [ p^{lo} , p^{hi} ] ) \f$ for each instant \f$ h \f$, label \f$ \ell
+ * \f$ of the on-state of the start-up and range of the start-up power
+ * that a start-up at \f$ h \f$ may land in [see
+ * ThermalUnitDPSolverBase::start_labels()]. The arcs out of the off node
+ * \f$ ( k , e ) \f$ are those of a thermal unit into the on nodes at
+ * \f$ j \geq k + \tau^- \f$ whose label and range are those of a start-up
+ * out of the off label \f$ e' \f$ entering \f$ j \f$ after the idle
+ * instants \f$ k , \ldots , j - 1 \f$ [see
+ * ThermalUnitDPSolverBase::idle_label()], and into \f$ d \f$; the source
+ * of a unit off before the horizon is the off node of the label
+ * \f$ e_0 \f$ = shut_label( 0 , init_label() ). The arcs out of an on node
+ * at \f$ h \f$ are those into the off nodes \f$ ( k + 1 , e ) \f$, for
+ * \f$ k \geq h + \tau^+ - 1 \f$ and the off labels \f$ e \f$ into which
+ * an on-state at \f$ k \f$ reached from \f$ \ell \f$ by the moves [see
+ * ThermalUnitDPSolverBase::on_moves()] may shut down [see
+ * ThermalUnitDPSolverBase::shut_label()], regardless of the power, and into
+ * \f$ d \f$; the source of a unit on before the horizon is the on node of
+ * init_label() at 0, whose runs start from InitialPower by the moves out of
+ * it, and whose empty run goes into \f$ ( 0 , e_0 ) \f$. Only the nodes
+ * that the arcs reach are built. The cost of the arc into \f$ ( k + 1 , e
+ * ) \f$ is the shut-down cost plus the least cost of a run from the on
+ * node to an on-state at \f$ k \f$ that shuts down into \f$ e \f$, which
+ * the labelled economic dispatch computes for all \f$ k \f$ and \f$ e \f$
+ * at once by the on-states of the run, each with its label and its value
+ * function [see LabelledEDSolver]; the moves being sliding minima over
+ * their windows, these are convex piecewise quadratic, and the cost is
+ * exact. Hence the shortest path is the optimum of the rows of the derived
+ * unit, which the labels encode. As many on nodes may not be reached by
+ * any path, the economic dispatches of an on node are solved when the
+ * shortest path scans it, and only if it is reached and not dominated (see
+ * below); the labels of the on nodes of an instant being final when the
+ * first of them is scanned, those of an instant are solved by the workers
+ * at once, if there are more than one, before they are scanned, which
+ * gives the same path as one worker.
+ *
+ * Moreover, an on node \f$ v = ( h , \ell , [ p^{lo} , p^{hi} ] ) \f$ is
+ * not expanded when another on node \f$ w = ( h , \ell' , [ q^{lo} ,
+ * q^{hi} ] ) \f$ of the same instant has a label \f$ \ell' \f$ at least as
+ * good as \f$ \ell \f$ [see ThermalUnitDPSolverBase::label_dominates()],
+ * a range \f$ [ q^{lo} , q^{hi} ] \supseteq [ p^{lo} , p^{hi} ] \f$ and
+ * \f$ \Lambda( w ) \leq \Lambda( v ) \f$ (of two nodes that satisfy this
+ * both ways, the first one built is kept) [see dominated()]. In fact, the
+ * runs from \f$ v \f$ and \f$ w \f$ start at \f$ h \f$ in an on-state of
+ * run-length 1 whose value function is \f$ \Lambda \f$ plus the cost of
+ * the instant \f$ h \f$ on the range, the latter being the same function,
+ * and hence the start-up state of \f$ v \f$ is dominated by that of
+ * \f$ w \f$ as in the domination of the states [see
+ * ThermalUnitDPSolverBase::prune_states()]: every schedule through \f$ v
+ * \f$ has one through \f$ w \f$ that costs no more, and the value is
+ * unchanged. All the labels of the on nodes of \f$ h \f$ being final when
+ * the first of them is scanned in the topological order, the test is made
+ * then, whatever the workers; the A* search makes it with the labels as they
+ * are when the node is taken, which can only decrease later.
+ *
+ * The bounds of intBoundPrune are valid with labels as well. The rules of
+ * the labels only restrict the schedules of the thermal unit and add the
+ * costs of the moves, which are at least min_move_cost() at each instant
+ * [see ThermalUnitDPSolverBase::min_move_cost()]: the economic dispatch of
+ * an on-run \f$ i , \ldots , k \f$ of a labelled on node, which comprises
+ * the fixed costs and the costs of the moves, is at least \f$ \sum_{ t =
+ * i }^{ k } ( \underline{c}_t + c_t + \min\{ 0 , \underline{c}^{mv}_t \}
+ * ) \f$, with \f$ \underline{c}^{mv}_t \f$ = min_move_cost( t ), which is
+ * then the bound of the arc in place of that of a thermal unit; the
+ * cost-to-go \f$ W \f$ of ThermalUnitDPSolverBase::build_ramp_ctg() is that
+ * of a relaxation whose moves have the windows of the ramps, which contain
+ * those of every move [see ThermalUnitDPSolverBase::OnMove], and whose
+ * instants cost \f$ \min\{ 0 , \underline{c}^{mv}_t \} \f$ for the move,
+ * hence a relaxation of the rules too, whose value is not larger than the
+ * cost of any continuation of an off node or of an on node of any label
+ * (the minimum over the start-up powers of all the ranges being at most
+ * that over the range of the node). Hence \f$ h \f$ is consistent with the
+ * labels too, and the search by bounds gives the value of intBoundPrune =
+ * 0. The economic dispatch with labels is not stopped by the bound [see
+ * EDSolver::set_bound()]: only the nodes are.
+ *
  * <b>Complexity.</b> The graph has \f$ O( T ) \f$ nodes and \f$ O( T^2 )
  * \f$ arcs, and the shortest path costs \f$ O( T^2 ) \f$. Without the
  * reserves, the value function of the economic dispatch of the on-interval
@@ -247,7 +333,12 @@ namespace SMSpp_di_unipi_it
  * costs \f$ O( T^2 ) \f$, and the \f$ T \f$ sweeps cost \f$ O( T^3 )
  * \f$, which dominates. With intBoundPrune nonzero the sweeps of the nodes
  * that cannot be on an optimal path are skipped or stopped, which does not
- * change the worst case.
+ * change the worst case. As for the memory, the arcs take \f$ O( T^2 )
+ * \f$, while the sweeps, which are independent, are done one at a time by
+ * a single solver of the economic dispatches (one per worker when they run
+ * in parallel) whose buffers take \f$ O( T ) \f$; the sweeps of the
+ * on-runs of the optimal path are done again, up to the end of each run,
+ * to recover its dispatch, which costs \f$ O( T^2 ) \f$ more.
  *
  * <b>Bounding.</b> If intBoundPrune is nonzero the graph is searched as in a
  * branch-and-bound: the economic dispatches of the nodes that cannot be on
@@ -388,43 +479,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /** @name Public methods derived from base classes
  * @{ */
 
- /// sets the Block that the Solver has to solve
- void set_Block( Block * block ) override;
-
  /// solves the constructed problem
  int compute( bool changedvars = true ) override;
 
  /// tells whether a solution is available
  bool has_var_solution( void ) override { return( f_end.pred ); }
-
- /// writes the current solution in the Block
- void get_var_solution( Configuration * solc ) override;
-
-/*--------------------------------------------------------------------------*/
- /// returns the schedule the DP has found as a ThermalUnitBlockSolution
- /** Returns the schedule the dynamic programming has found as a
-  * ThermalUnitBlockSolution [see ThermalUnitBlock.h], filled straight out of
-  * the data structures of the Solver rather than by writing it in the
-  * Variable of the ThermalUnitBlock and having it read back from there: no
-  * abstract representation is therefore required to exist, and the
-  * ThermalUnitBlock is not written into at all, hence it is not lock()-ed
-  * and any number of Solver attached to it can produce their own Solution at
-  * the same time.
-  *
-  * The active power, the commitment and the dimensioning variable are always
-  * saved; the spinning reserves and the reactive power only if the unit has
-  * them, which is the same rule get_var_solution() follows by only writing
-  * the Variable that exist. */
-
- [[nodiscard]] Solution * get_Solution( Configuration * solc = nullptr )
-  override;
-
-/*--------------------------------------------------------------------------*/
- /// the Solution is filled from the data of the DP, not from the Variable
-
- [[nodiscard]] bool is_get_Solution_physical( void ) const override {
-  return( true );
-  }
 
  /// returns a valid lower bound on the optimal objective function value
  OFValue get_lb( void ) override { return( f_end.lab ); }
@@ -454,7 +513,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * order, skipping the nodes that the bound of the class comment proves
    * useless and stopping the economic dispatches likewise; 2 (as any other
    * value) does the same in the order of the bound, i.e., A*. The value and
-   * the schedule are those of 0. */
+   * the schedule are those of 0 (with labels, the value, the dominated on
+   * nodes making ties go otherwise; see the class comment). */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 
@@ -536,6 +596,17 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// the EDPs and the min-path at once, by bounds [see intBoundPrune]
  void bound_search( void );
 
+ /// the EDPs and the min-path at once, the sweeps of the reached on nodes
+ /// only [see the class comment]
+ void lazy_path( void );
+
+ /// read all the parameters from the ThermalUnitBlock
+ void load_parameters( void ) override;
+
+ /// drops the stages that the change \p what invalidates
+ void invalidate( change_kind what ) override;
+
+
 /*--------------------------------------------------------------------------*/
 /*-------------------- PRIVATE FIELDS OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -579,34 +650,70 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
 
-  EDSolver( Index h , ThermalUnitDPSolver * s )
-   : f_h( h ) , f_solver( s ) {}
+  explicit EDSolver( ThermalUnitDPSolver * s ) : f_solver( s ) {}
 
   virtual ~EDSolver() = default;
 
 /*--------------------- PUBLIC METHODS OF THE CLASS ------------------------*/
 
+  /// sizes the buffers for the current time horizon
+  /** Called whenever the time horizon changes: the buffers are those of a
+   * run that starts at 0, the longest one, and they serve the runs from
+   * every instant. */
+
+  virtual void resize( void ) = 0;
+
+  /// the runs of the next compute_costs() start at \p h
+  /** Sets the instant \p h of the start of the runs, the label \p lab of
+   * the on-state they start in and the range [ \p lo , \p hi ] of their
+   * power at \p h [see ThermalUnitDPSolverBase::start_labels()], which
+   * only the labelled economic dispatch reads, and the last instant that
+   * the next compute_costs() reaches to \f$ T - 1 \f$ [see set_last()].
+   * The runs that start at 0 of a unit on before the horizon are those of
+   * the source, which continue from InitialPower. */
+
+  void set_start( Index h , Index lab = 0 , double lo = - TUDPINF ,
+                  double hi = TUDPINF ) {
+   f_h = h;
+   f_lab = lab;
+   f_lo = lo;
+   f_hi = hi;
+   f_last = f_solver->time_horizon ? f_solver->time_horizon - 1 : 0;
+   }
+
+  /// the next compute_costs() stops after the instant \p k
+  /** The costs of the runs that end after \p k are not computed, and
+   * compute_power_variables() may then be asked for the runs that end at
+   * \p k or before; this is what the recovery of the schedule needs. */
+
+  void set_last( Index k ) { f_last = k; }
+
   /// compute the dispatch costs of all the runs that start at h
-  /** Writes in \p costs[ k ], for \f$ k = h , \ldots , T - 1 \f$, the
-   * value \f$ \mathrm{ED}( h , k ) \f$ of (2) of the class comment, i.e.,
-   * the power-dependent cost of the arc from \f$ ( h , 1 ) \f$ to
-   * \f$ ( k + 1 , 0 ) \f$ for \f$ k < T - 1 \f$, with
-   * \f$ p_k \leq P^{sd}_{k+1} \f$, and of the arc from \f$ ( h , 1 ) \f$
-   * to \f$ d \f$ for \f$ k = T - 1 \f$, with no shut-down limit since the
-   * unit is not shut down within the horizon. For the source of a unit on
-   * before the horizon the run starts at \f$ h = 0 \f$ from InitialPower,
-   * rather than from a start-up. */
+  /** Writes in \p costs[ k E + e ], for \f$ k = h , \ldots , T - 1 \f$
+   * and \f$ E \f$ = off_labels(), the value \f$ \mathrm{ED}( h , k ) \f$
+   * of (2) of the class comment, i.e., the power-dependent cost of the arc
+   * from \f$ ( h , 1 ) \f$ to the off node \f$ ( k + 1 , 0 ) \f$ with
+   * label \f$ e \f$ for \f$ k < T - 1 \f$, with \f$ p_k \leq
+   * P^{sd}_{k+1} \f$, and of the arc from \f$ ( h , 1 ) \f$ to \f$ d \f$
+   * for \f$ k = T - 1 \f$ (in costs[ ( T - 1 ) E ]), with no shut-down
+   * limit since the unit is not shut down within the horizon; a thermal
+   * unit has \f$ E = 1 \f$. For the source of a unit on before the horizon
+   * the run starts at \f$ h = 0 \f$ from InitialPower, rather than from a
+   * start-up. The vector is at least \f$ T E \f$ long. */
 
   virtual void compute_costs( std::vector< double > & costs ) = 0;
 
 /*--------------------------------------------------------------------------*/
   /// compute the optimal powers of the run from h to k
   /** After compute_costs(), writes in \p p[ h ], ..., \p p[ k ] an optimal
-   * dispatch of the run \f$ h , \ldots , k \f$, i.e., a minimizer of
+   * dispatch of the run \f$ h , \ldots , k \f$ that shuts down into the off
+   * node with label \p e if \f$ k < T - 1 \f$, i.e., a minimizer of
    * \f$ \mathrm{ED}( h , k ) \f$, by walking the recursion of the class
-   * comment backwards from the minimizer of \f$ z_{h,k} \f$. */
+   * comment backwards from the minimizer of \f$ z_{h,k} \f$; it also writes
+   * the label of each on instant and the tag of the move that reaches it
+   * in U_lab and U_move of ThermalUnitDPSolverBase. */
 
-  virtual void compute_power_variables( Index k ,
+  virtual void compute_power_variables( Index k , Index e ,
                                         std::vector< double > & p ) = 0;
 
 /*--------------------------------------------------------------------------*/
@@ -625,6 +732,17 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
   [[nodiscard]] Index steps( void ) const { return( f_steps ); }
 
+  /// the states that the last compute_costs() built and kept, summed over
+  /// its instants, and the most it kept at an instant (0 for the solvers
+  /// that carry no list of states)
+
+  void states( unsigned long & built , unsigned long & kept ,
+               unsigned long & peak ) const {
+   built = f_built;
+   kept = f_kept;
+   peak = f_peak;
+   }
+
 /*--------------------------------------------------------------------------*/
 /*-------------------- PRIVATE FIELDS OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -634,11 +752,18 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   /// the ThermalUnitDPSolver using this EDSolver
   ThermalUnitDPSolver * f_solver;
 
-  Index f_h;  ///< the initial time instant for this EDSolver
+  Index f_h{ 0 };     ///< the instant the runs start at [see set_start()]
+  Index f_lab{ 0 };   ///< the label they start in [see set_start()]
+  double f_lo{ 0 };   ///< the range of their power at f_h [see set_start()]
+  double f_hi{ 0 };
+  Index f_last{ 0 };  ///< the last instant of compute_costs() [see set_last()]
 
   const double * f_bnd_g{ nullptr };  ///< the bound of set_bound()
   double f_bnd_budget{ 0 };           ///< the budget of set_bound()
   Index f_steps{ 0 };                 ///< the instants of compute_costs()
+  unsigned long f_built{ 0 };         ///< the states of compute_costs()
+  unsigned long f_kept{ 0 };          ///< [see states()]
+  unsigned long f_peak{ 0 };
 
  };  // end( class( EDSolver ) )
 
@@ -662,7 +787,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
 
-  DPEDSolver( Index h , ThermalUnitDPSolver * s );
+  explicit DPEDSolver( ThermalUnitDPSolver * s ) : EDSolver( s ) {}
 
   virtual ~DPEDSolver() = default;
 
@@ -670,9 +795,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /*----------------------- PUBLIC METHODS OF THE CLASS ----------------------*/
 /*--------------------------------------------------------------------------*/
 
+  void resize( void ) override;
+
   void compute_costs( std::vector< double > & costs ) override;
 
-  void compute_power_variables( Index k ,
+  void compute_power_variables( Index k , Index e ,
                                 std::vector< double > & p ) override;
 
 /*--------------------------------------------------------------------------*/
@@ -710,10 +837,6 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   std::vector< double > m;
   std::vector< int > v;
 
-  /// size multiplier of the buffers: 1 without reserves, 2 with them, the
-  /// reserve term splitting the pieces of the value functions
-  Index f_rmul{ 1 };
-
   /// the recursion of the class comment when a reserve cost is negative
   /** Used by compute_costs() when some reserve cost is negative: it carries
   * \f$ z_{h,k} \f$ as a PQFun and computes each step by
@@ -723,6 +846,117 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   void compute_costs_reserve( std::vector< double > & costs );
 
  };  // end( class( DPEDSolver ) );
+
+/*--------------------------------------------------------------------------*/
+/*----------------------- CLASS LabelledEDSolver ---------------------------*/
+/*--------------------------------------------------------------------------*/
+/*--------------------------- GENERAL NOTES --------------------------------*/
+/*--------------------------------------------------------------------------*/
+ /// the economic dispatches of the runs from one on node with a label
+ /** LabelledEDSolver computes the economic dispatches of the runs that
+  * start at an on node \f$ ( h , \ell , [ p^{lo} , p^{hi} ] ) \f$ of a
+  * unit whose states carry labels [see the class comment]. It carries,
+  * for each instant \f$ k \geq h \f$, the list of the on-states of the
+  * run, each with its label and its value function, a convex piecewise
+  * quadratic PQFun of the power at \f$ k \f$: the states at \f$ h \f$
+  * are the start-up in \f$ \ell \f$ with the power in \f$ [ \max\{
+  * P^{mn}_h , p^{lo} \} , \min\{ P^{mx}_h , P^{su}_h , p^{hi} \} ] \f$
+  * (for the source, those of the moves out of init_label() from
+  * InitialPower), and those at \f$ k \f$ are the images of those at
+  * \f$ k - 1 \f$ by their moves [see ThermalUnitDPSolverBase::on_moves()
+  * and ThermalUnitDPSolverBase::move_steps()]. A state is removed when
+  * another one of the same instant, whose label is at least as good [see
+  * ThermalUnitDPSolverBase::label_dominates()], has a value function not
+  * larger on the whole domain of the former, and it loses the part of its
+  * domain where the other one is not larger if trim_domination() [see
+  * ThermalUnitDPSolverBase::prune_states()]. The cost of the run that
+  * closes at \f$ k < T - 1 \f$ into the off label \f$ e \f$ is the least
+  * minimum over \f$ [ P^{mn}_k , P^{sd}_{k+1} ] \f$ of the states at
+  * \f$ k \f$ whose label shuts down into \f$ e \f$ [see
+  * ThermalUnitDPSolverBase::shut_label()], taken before the domination,
+  * with the reserve band under the cap \f$ P^{sd}_{k+1} \f$ as in
+  * ThermalUnitExtDPSolver; that of the run to the end is the least minimum
+  * of the states at \f$ T - 1 \f$. Unlike DPEDSolver, the value
+  * functions comprise the fixed costs \f$ c_t \f$ of the instants and
+  * the costs of the moves. */
+
+ class LabelledEDSolver : public EDSolver
+ {
+
+/*--------------------------------------------------------------------------*/
+/*----------------------- PUBLIC PART OF THE CLASS -------------------------*/
+/*--------------------------------------------------------------------------*/
+
+  public:
+
+/*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
+
+  explicit LabelledEDSolver( ThermalUnitDPSolver * s ) : EDSolver( s ) {}
+
+  virtual ~LabelledEDSolver() = default;
+
+/*--------------------------------------------------------------------------*/
+/*----------------------- PUBLIC METHODS OF THE CLASS ----------------------*/
+/*--------------------------------------------------------------------------*/
+
+  void resize( void ) override {}
+
+  void compute_costs( std::vector< double > & costs ) override;
+
+  void compute_power_variables( Index k , Index e ,
+                                std::vector< double > & p ) override;
+
+/*--------------------------------------------------------------------------*/
+/*-------------------- PRIVATE FIELDS OF THE CLASS -------------------------*/
+/*--------------------------------------------------------------------------*/
+
+  protected:
+
+  /// an on-state of the run: its label is that of mv, the move out of the
+  /// state back at the previous instant that reaches it (the tag -1 for the
+  /// start-up at h)
+  struct State {
+   OnMove mv;
+   std::size_t back;
+  };
+
+  static constexpr std::size_t BAD = std::size_t( -1 );
+
+  /// the sweep from f_h to f_last, the costs of the closing runs in
+  /// \p costs if it is not nullptr; with \p keep all the states are kept
+  /// in f_allF and f_allS, otherwise only those of the current instant
+  void sweep( std::vector< double > * costs , bool keep );
+
+  /// the cost of the run that closes at \p k by the state \p i of f_nF,
+  /// f_nS (the states at \p k), whose predecessors are f_F, f_S, with its
+  /// minimizer in \p p; +INF if it cannot close there
+  double closing( Index k , std::size_t i , double & p );
+
+  /// the domination of the states f_nF, f_nS of an instant [see
+  /// ThermalUnitDPSolverBase::prune_states()]
+  void prune( void );
+
+  /// the states of the current instant and of the next one
+  std::vector< PQFun > f_F , f_nF;
+  std::vector< State > f_S , f_nS;
+
+  /// all the states of the sweep, by instant from f_h [see sweep()]
+  std::vector< std::vector< PQFun > > f_allF;
+  std::vector< std::vector< State > > f_allS;
+
+  std::vector< OnMove > f_mv;    ///< scratch of the moves
+  std::vector< PQFun > f_out;    ///< scratch of the move_steps()
+  PQFun f_tmp;                   ///< scratch of closing()
+  ShutCap f_sc;                  ///< the readout at f_sc_k [see closing()]
+  Index f_sc_k{ 0 };
+  bool f_sc_ok{ false };
+  PruneScratch f_ws;             ///< scratch of prune()
+  /// the answers of label_dominates() [see prune()], valid for the loading
+  /// of the parameters f_ldom_epoch [see f_load_epoch]
+  std::vector< signed char > f_ldom;
+  unsigned long f_ldom_epoch{ 0 };
+
+ };  // end( class( LabelledEDSolver ) );
 
 /*--------------------------------------------------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -753,14 +987,22 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  {
   public:
 
-  node( void ) : lab( 0 ) , pred( nullptr ) , DPS( nullptr ) {}
+  node( void ) : lab( 0 ) , pred( nullptr ) , on( false ) {}
 
   ~node() = default;
 
   double lab;                 ///< the label of the node
   node * pred;                ///< the predecessor of the node in the path
-  EDSolver * DPS;             ///< the ED solver of the node (non-owning: the
-                              ///< solvers are owned by the solver's pool)
+  bool on;                    ///< true for an on node, and for the source
+                              ///< of a unit on before the horizon
+  Index h{ 0 };               ///< the instant of the node (T for d)
+  Index elab{ 0 };            ///< the label of the on-state the runs of an
+                              ///< on node start in, or of the off-state of
+                              ///< an off node (that entering h)
+  double lo{ 0 };             ///< the range of the power at h of the runs
+  double hi{ 0 };             ///< of an on node [see start_labels()]
+  Index id{ 0 };              ///< the index in v_on_nodes or v_off_nodes
+  Index topo{ 0 };            ///< the index in the topological order
   std::vector< arc > v_arcs;  ///< the Forward Star of the node
 
  };  // end( class( node ) )
@@ -769,16 +1011,10 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /*---------------------- PRIVATE METHODS OF THE CLASS ----------------------*/
 /*--------------------------------------------------------------------------*/
 
- Index h_of_node( node * n ) {
-  if( n == &f_start )  // the source should be "-1", but we make it 0
-   return( 0 );
-  if( n == &f_end )    // the destination
-   return( time_horizon );
-  if( n->DPS )          // an ON-node
-   return( n - v_on_nodes.data() );
-  // else it must be an OFF-node, this is never called on the destination
-  return( n - v_off_nodes.data() );
- }
+ // the instant of a node: 0 for the source (it should be "-1", but we
+ // make it 0), T for the destination
+
+ static Index h_of_node( const node * n ) { return( n->h ); }
 
 /*--------------------------------------------------------------------------*/
 
@@ -791,22 +1027,93 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
- // reset a node for a fresh build_graph(), reusing its arc storage and the
- // pooled ED solvers; lab == 0 means "not yet proved reachable from s"
+ // reset a node for a fresh build_graph(), reusing its arc storage; lab
+ // == 0 means "not yet proved reachable from s"
 
  static void reset_node( node & nde ) {
   nde.lab = 0;
   nde.pred = nullptr;
-  nde.DPS = nullptr;
   nde.v_arcs.clear();  // keeps the allocated capacity
  }
 
 /*--------------------------------------------------------------------------*/
 
- // return the pooled ED solver for the ON node at instant i, allocating it
- // the first time (and reusing it, buffers included, on later re-solves)
+ /// sizes the economic dispatch solvers for the current time horizon
+ /** The solver f_ed of the sweeps done one at a time, and the f_wed[ w ]
+  * of the workers of compute_EDPs() when there are \p nw > 1 of them, are
+  * created the first time and sized again only when the time horizon
+  * changes [see EDSolver::resize()]. */
 
- DPEDSolver * get_on_ed( Index i );
+ void size_eds( long nw = 1 );
+
+/*--------------------------------------------------------------------------*/
+
+ /// the workers of compute_EDPs(): 1 if it is serial [see intMaxThread]
+ long workers( void ) const;
+
+/*--------------------------------------------------------------------------*/
+
+ /// prepares the \p nw > 1 workers of the economic dispatches: the
+ /// ParallelFor, their solvers and their scratch
+ void make_workers( long nw );
+
+/*--------------------------------------------------------------------------*/
+
+ /// the on node at \p h with label \p lab and range [ \p lo , \p hi ]
+ /** Returns the on node of build_graph() with these data, which it creates
+  * the first time, reachable [see reset_node()]. */
+
+ node & on_node( Index h , Index lab , double lo , double hi );
+
+/*--------------------------------------------------------------------------*/
+
+ /// whether the on node \p nd is dominated by another one [see the class
+ /// comment]
+ bool dominated( const node & nd ) const;
+
+/*--------------------------------------------------------------------------*/
+
+ /// the off labels the runs from an on node may close into, by labels
+ /** Writes in f_exit, for each instant \f$ k \f$ from \p h to \p last,
+  * the off labels that the runs from the on node at \p h with label
+  * \p lab (from the initial state at 0 if \p src) may shut down into at
+  * \f$ k \f$, following the labels of the moves regardless of the power
+  * (f_exit_beg[ k - h ] is the first of those at k in f_exit), and in
+  * f_exit_end whether some label reaches \p last. */
+
+ void label_exits( Index h , Index lab , bool src , Index last );
+
+/*--------------------------------------------------------------------------*/
+
+ /// the arcs of an on node of a unit with labels
+ /** Builds the arcs of the on node \p nd (or of the source of a unit on
+  * before the horizon) into the off nodes \f$ ( j , e ) \f$ for \f$ j \f$
+  * from \p jbeg to \p jend - 1 and the off labels \f$ e \f$ that the runs
+  * may close into at \f$ j - 1 \f$ [see label_exits()], the empty run of
+  * the source into \f$ ( 0 , e_0 ) \f$ if \p jbeg is 0, and into \f$ d
+  * \f$ if \p darc and some label reaches \f$ T - 1 \f$; the cost of each
+  * arc is the shut-down cost, the economic dispatch comprising the fixed
+  * costs. */
+
+ void on_arcs( node & nd , Index jbeg , Index jend , bool darc );
+
+ /// the arcs of an off node of a unit with labels
+ /** Builds the arcs of the off node \p nd (or of the source of a unit off
+  * before the horizon) into the on nodes of the start-ups at \f$ j \f$ from
+  * \p jbeg to \p jend - 1, one per label and range of start_labels() out
+  * of the off label after the idle instants [see idle_label()], at the
+  * start-up cost, and into \f$ d \f$ if \p darc. */
+
+ void off_arcs( node & nd , Index jbeg , Index jend , bool darc );
+
+/*--------------------------------------------------------------------------*/
+
+ /// the economic dispatches of the runs from the on node \p nd by \p ed
+ /** Computes by \p ed the economic dispatches of the runs that start at the
+  * on node \p nd, writes them in the arcs of \p nd with \p cost as the
+  * scratch, and returns the instants that the sweep went through. */
+
+ Index solve_node( EDSolver & ed , node & nd , std::vector< double > & cost );
 
 /*--------------------------------------------------------------------------*/
 
@@ -824,15 +1131,6 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
- void load_parameters( void );
-
-/*--------------------------------------------------------------------------*/
-
- /// the reserve terms eff_disc and eff_disc_su of the current costs
- void build_reserve_discounts( void );
-
-/*--------------------------------------------------------------------------*/
-
  /// writes the economic dispatches \p cost in the arcs of the on node \p nd
  void set_arc_costs( node & nd , const std::vector< double > & cost );
 
@@ -847,40 +1145,6 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  void close_path( void );
 
 /*--------------------------------------------------------------------------*/
-
- /// read the fixed status of the Variable of the ThermalUnitBlock
- /** Reads which commitment (and design) Variable are fixed, translating the
-  * commitment fixings into the nxt_off / nxt_on tables that build_graph()
-  * uses to prune the incompatible arcs; throws std::logic_error if any
-  * Variable that the DP cannot honor (active power, reserves, start-up,
-  * shut-down, reactive, or a Variable of an extended formulation [see
-  * fixed_extended_variable()]) is fixed. */
- void load_fixings( void );
-
-/*--------------------------------------------------------------------------*/
-
- void process_modifications( void );
-
- // returns true if everything needs to be reset
- bool guts_of_process_modifications( const p_Mod mod );
-
-/*--------------------------------------------------------------------------*/
-
- /// recovers the schedule the DP has found
- /** Writes the active power \p p, the commitment \p u, the reserves \p pr
-  * and \p sr at the recovered schedule, the reactive power \p q, and
-  * whether the unit is \p built. */
- void recover_schedule( std::vector< double > & p ,
-                        std::vector< double > & u ,
-                        std::vector< double > & pr ,
-                        std::vector< double > & sr ,
-                        std::vector< double > & q ,
-                        bool & built ) const;
-
- /// true if some reserve cost is negative
- /** When true the economic dispatch takes compute_costs_reserve(), when
-  * false the plain sweep of the quadratic costs. */
- bool reserve_rewarded( void ) const;
 
 /*--------------------------------------------------------------------------*/
 
@@ -925,29 +1189,42 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  // reactive_delta[t] = r_on - r_off of ThermalUnitDPSolverBase is added to
  // the fixed cost of every on-period [see fill_reactive_delta()].
 
- /// the reserve terms of the instants with no on predecessor, as PQFuns
- /** eff_disc[ t ] and eff_disc_su[ t ] are
-  * ThermalUnitDPSolverBase::build_reserve_discount() at \p t with the cap
-  * \f$ P^{mx}_t \f$ and \f$ P^{su}_t \f$, respectively, computed once per
-  * compute_EDPs(); both are empty when no reserve cost is negative. */
- std::vector< PQFun > eff_disc;
- std::vector< PQFun > eff_disc_su;  ///< the start-up variant of eff_disc
 
  char stage;                       ///< what has been computed
 
  node f_start;                     ///< starting node
  node f_end;                       ///< ending node
 
- std::vector< node > v_on_nodes;   ///< vector of ON nodes
- std::vector< node > v_off_nodes;  ///< vector of OFF nodes
+ /// the on nodes: those at h are v_on_nodes[ i ] for the i in
+ /// v_on_at[ h ], in the order of their creation, and only the first
+ /// f_non of them belong to the current graph (the others keep the
+ /// storage of their arcs for the next build_graph())
+ std::deque< node > v_on_nodes;
+ std::vector< std::vector< Index > > v_on_at;
+ Index f_non{ 0 };
+ /// the off nodes, v_off_nodes[ k E + e ] with label e at k, E = f_E
+ std::vector< node > v_off_nodes;
+ Index f_E{ 1 };                   ///< off_labels() at build_graph()
+ bool f_labelled{ false };         ///< has_labels() at build_graph()
+ bool f_lazy{ false };             ///< whether the last path is lazy_path()
+ std::vector< node * > v_topo;     ///< the nodes in the topological order
 
- /// pool of ED solvers, one slot per time instant, reused across re-solves
- /// so that the (dominant) cost of allocating their O(n) buffers is paid
- /// only once per time horizon rather than at every structural re-solve
- std::vector< std::unique_ptr< DPEDSolver > > v_on_eds;
- std::unique_ptr< DPEDSolver > f_start_ed;  ///< ED solver of the source when
-                                            ///< it acts as an ON node
- Index ed_pool_th{ 0 };            ///< time horizon the ED pool was built for
+ /// scratch of label_exits()
+ std::vector< Index > f_exit , f_exit_beg , f_lcur , f_lnext;
+ std::vector< char > f_lmark , f_emark;
+ bool f_exit_end{ false };
+ std::vector< std::pair< Index , std::pair< double , double > > > f_ls;
+
+ /// the economic dispatch solver of the sweeps done one at a time: those of
+ /// the serial compute_EDPs(), of bound_search() and of the recovery of the
+ /// schedule; the sweeps are independent, hence one solver, whose buffers
+ /// are those of the longest run, serves them all
+ std::unique_ptr< EDSolver > f_ed;
+ /// the economic dispatch solvers of the workers of the parallel
+ /// compute_EDPs(), one per worker
+ std::vector< std::unique_ptr< EDSolver > > f_wed;
+ Index ed_pool_th{ 0 };          ///< time horizon the ED solvers are sized for
+ bool f_ed_labelled{ false };    ///< whether they are the labelled ones
 
  int f_max_thread{ 1 };  ///< intMaxThread: 1 = serial, 0 = all the cores
  int f_par_min_n{ TUDPS_PAR_MIN_N };  ///< intParMinN: min horizon for parallel
@@ -965,18 +1242,25 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  double f_bscale{ 0 };  ///< the sigma of the class comment
 
  /// what the last solve did: the on and off nodes expanded, the nodes not
- /// expanded by the bound, the nodes expanded again, and the instants that
- /// the economic dispatches went through
+ /// expanded by the bound, the nodes expanded again, the instants that the
+ /// economic dispatches went through, the states that they built and
+ /// kept, with the most kept at an instant [see EDSolver::states()], and
+ /// the on nodes not expanded as dominated [see dominated()]
  unsigned long f_on_exp{ 0 } , f_off_exp{ 0 } , f_bounded{ 0 } ,
    f_reopen{ 0 } ,
-   f_ed_steps{ 0 };
+   f_ed_steps{ 0 } , f_st_built{ 0 } , f_st_kept{ 0 } , f_st_peak{ 0 } ,
+   f_ndom{ 0 };
 
 #if TUDPS_PARALLEL
  /// FastFlow parallel-for engine for compute_EDPs(), one per solver instance
  /// (created on first parallel use); its worker threads are reused across
- /// re-solves, and the per-worker cost scratch lives in f_tcost
+ /// re-solves, and the per-worker cost scratch lives in f_tcost, the
+ /// instants of the sweeps of each worker in f_tsteps
  std::unique_ptr< ff::ParallelFor > f_pf;
+ long f_pf_nw{ 0 };  ///< the workers of f_pf
  std::vector< std::vector< double > > f_tcost;
+ std::vector< unsigned long > f_tsteps;
+ std::mutex f_st_mutex;  ///< guards the counters of the states of the workers
 #endif
 
  // the schedule recovered (P, U) is that of ThermalUnitDPSolverBase
