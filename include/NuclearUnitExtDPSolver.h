@@ -217,16 +217,18 @@
  * has \f$ G = \min\{ 128 , \max\{ 16 , 2^{18} / ( T K M ) \} \} \f$
  * cells, \f$ K \f$ and \f$ M \f$ being the numbers of cores and of values
  * of the counter, so that building the bound takes \f$ O( 2^{18} ) \f$
- * operations unless the grid is at its coarsest.
+ * operations unless the grid is at its coarsest; it replaces the bound of
+ * ThermalUnitExtDPSolver that depends on the run-length, and it is built
+ * once more than 256 on-states are kept at an instant [see
+ * completion_bound_after()].
  *
  * <b>Exactness.</b> Move by move, (1) and the rules on the start-ups, the
  * shut-downs and the idle instants are the rows of NuclearUnitBlock at a
  * fixed schedule, and the value functions of the states are exact convex
  * piecewise quadratic functions. Hence, the value of the dynamic program is
  * the optimal value of the rows of NuclearUnitBlock, with the exceptions of
- * ThermalUnitDPSolverBase.h (a ReferenceSchedule, which it refuses, and the
- * parts of the transitions computed by interpolation; the shut-down at 0 is
- * not one, since a NuclearUnitBlock has the ramps). Furthermore, the rule on
+ * ThermalUnitDPSolverBase.h (a ReferenceSchedule, which it refuses).
+ * Furthermore, the rule on
  * the extreme bands at the end of the horizon is also written as rows of
  * NuclearUnitBlock, and therefore its abstract representation and this solver
  * have the same optimal value there too. As for the fixings, the fixed
@@ -409,8 +411,12 @@ class NuclearUnitExtDPSolver : public ThermalUnitExtDPSolver
  void prepare_completion_bound( const std::vector< PQFun > & disc ,
                                 const std::vector< double > & qd ) override;
 
- bool completion_bound( Index t , Index lab , const PQFun & F ,
+ bool completion_bound( Index t , Index tau , Index lab , const PQFun & F ,
                         const OnSlot & m , double lev ) const override;
+
+ std::size_t completion_bound_after( void ) const override {
+  return( 256 );
+  }
 
  /// the least cost of being on at s with the output in [ a , b ]
  double least_on_cost( Index s , const PQFun & disc , double qd , double a ,

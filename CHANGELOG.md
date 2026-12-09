@@ -98,6 +98,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `ThermalUnitExtDPSolver` keeps fewer states, with the same optimal value
+  and schedule: an on-state is also dominated by one with a longer run that
+  has not yet reached the minimum up time, the run-length only gating the
+  shut-down, as `NuclearUnitExtDPSolver` already did; and the bounding of
+  the states adds to the minimum of a state the cost-to-go of the
+  commitment with the minimum up and down times, the start-up and shut-down
+  costs and the fixings, each instant on at its least cost and no ramps,
+  computed backwards in O(T), in place of the sum of the least per-instant
+  costs; `completion_bound()` takes the run-length of the state, and
+  `completion_bound_after()` says from how many states at an instant the
+  bound is prepared (0, from the first instant; 256 for
+  `NuclearUnitExtDPSolver`, whose bound is unchanged)
+
+- the bounds of `ThermalUnitDPSolver` (with `intBoundPrune`) and of
+  `ThermalUnitExtDPSolver` see the ramps, with the same optimal value and
+  schedule: `ThermalUnitDPSolverBase::build_ramp_ctg()` computes backwards,
+  one sliding minimum per instant, the convex cost-to-go of the power of a
+  unit on, and that of a unit off, of a relaxation that keeps the ramps,
+  the start-up and shut-down costs and the fixings and drops the minimum up
+  and down times, the reward of the reserves on a band capped by the half
+  sum of the ramps or, with intervals of the power, by their tent.
+  `ThermalUnitDPSolver` takes the maximum of its heuristic and of this
+  bound, and stops the economic dispatch of a node also when the minimum of
+  the value function plus the bound exceeds the budget, with `T / 8`
+  intervals (none below 16): on the units of the Lagrangian of a UC with
+  rewarded reserves the economic dispatches go through 85% fewer instants
+  over a week and 82% fewer over a month.
+  `ThermalUnitExtDPSolver`, from the first instant with more than 4
+  on-states to bound, removes the states whose minimum plus the bound
+  exceeds the best schedule seen so far and cuts the domain of the others
+  to the interval where it does not, which keeps 18% fewer states over a
+  week and 14% fewer over a month
+
+- `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` do not compute again
+  the transition into the last instant k of a run with the cap of the
+  shut-down on the reserve band when the minimum of the interior transition
+  over [P^mn_k , min( P^sd_k+1 , ( P^mn_k + P^sd_k+1 ) / 2 )] is before the
+  right end, the two transitions coinciding there and the one with the cap
+  being convex; `ThermalUnitDPSolver` does not compute it again either when
+  no reserve is rewarded at k, as `ThermalUnitExtDPSolver` already did
+
+- the closed-form transition of `ThermalUnitDPSolverBase` with rewarded
+  reserves emits fewer pieces, the same function: the reward of a cell is
+  the sum over the reserves of the affine form of the band, or of the tent
+  of the ramps, that is active there, rather than the sum of terms that
+  cancel, whose rounding made two copies of a piece; the consecutive cells
+  with the same piece of the value function, the same line of the
+  minimiser and the same reward are one piece; and `add_quadratic()` merges
+  two consecutive pieces that the sum makes the same quadratic
+
+- the transition into an on instant at which a reserve is rewarded,
+  `ThermalUnitDPSolverBase::sliding_min_corr()`, which `ThermalUnitDPSolver`,
+  `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver` share, is computed
+  in closed form, exactly: the minimiser over the power at t-1 is the
+  projection of the minimiser of the value function on nested intervals
+  given by the ramps and by the fractions of the reserves, which is affine
+  in the power at t between the crossings of O(1) lines, and the pieces of
+  the value function at t follow from it; it replaces the sweep that
+  identified the pieces by finite differences and covered the parts where
+  it failed by linear interpolation, the value functions are no longer
+  approximated there, and `reserve_corr_argmin()` returns the same
+  minimiser. A piece whose chord is within the rounding error of its
+  evaluation is replaced by the chord, which keeps the curvatures that the
+  repeated compressions by the loci of slope 2 would give within what a
+  quadratic can represent
+
 - the default of `intMaxThread` of `ThermalUnitDPSolver` is 1, as for every
   Solver, i.e., the economic dispatches stay on the calling thread, where
   it was 0, i.e., all the cores, and hence with the defaults the horizons of

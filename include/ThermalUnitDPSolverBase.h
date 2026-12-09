@@ -117,13 +117,9 @@
  * (2) whose right-hand side is affine in \f$ ( p , q ) \f$ (which the
  * convention would break across \f$ H = 0 \f$ when a cost is negative);
  * \f$ G \f$ is then convex and piecewise quadratic. This function is computed
- * exactly by sliding_min() when no reserve cost is negative, and otherwise by
- * sliding_min_corr(). In this case the computation is exact except on the
- * parts of the domain that it covers by linear interpolation of exact values
- * of \f$ G \f$; these are secants of the convex \f$ G \f$, i.e., an
- * approximation from above within a tolerance of
- * \f$ 10^{-7} \max\{ 1 , | G | \} \f$ (or on intervals shorter than
- * \f$ 10^{-5} \f$) [see sliding_min_corr()]. For a
+ * exactly, piece by piece, by sliding_min() when no reserve cost is negative,
+ * and otherwise by sliding_min_corr(), which gives the minimiser of (4) in
+ * closed form. For a
  * thermal unit the window is the ramp \f$ [ -\Delta^-_t , \Delta^+_t ] \f$ of
  * the step, while for a derived unit it may be a narrower one (a
  * NuclearUnitBlock that does not modulate). However, the last two terms of
@@ -141,9 +137,7 @@
  *
  * - a fixed Variable other than the commitment and the design (and those
  *   that ThermalUnitBlock fixes for the initial state) is refused by the
- *   load_fixings() of each solver;
- *
- * - the parts of (4) computed by interpolation, above.
+ *   load_fixings() of each solver.
  *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
@@ -402,87 +396,94 @@ class ThermalUnitDPSolverBase : public Solver
 
  /// the value \f$ g_t( p , H ) \f$ of (2), without the reserves
  /** Returns \f$ g_t( p , H ) \f$, which is 0 when \f$ H \leq 0 \f$ or
-  * when no reserve cost is negative; used by sliding_min_corr(). */
+  * when no reserve cost is negative. */
  double reserve_reward( Index t , double p , double H ) const;
+
+ /// the data of the closed form of (4) at an instant [see sliding_min_corr()]
+ struct RampReward;
 
  /// the on-to-on transition (4) into instant t, reserves included
  /** Computes in \p out the function \f$ G \f$ of (4) on
   * \f$ [ \mbox{lo} , \mbox{hi} ] \f$, where the ramp terms of the band
   * (3) are those of \p ramp_up and \p ramp_down and the window of the move
   * is \f$ [ -\omega^- , \omega^+ ] \f$, \f$ \omega^+ \f$ being \p win_up and
-  * \f$ \omega^- \f$ being \p win_down. When no reserve cost is negative at
-  * \p t this is the plain sliding minimum [see sliding_min()].
+  * \f$ \omega^- \f$ being \p win_down, with \f$ \omega^\pm \leq
+  * \Delta^\pm_t \f$. When no reserve cost is negative at \p t this is the
+  * plain sliding minimum [see sliding_min()].
   *
-  * Otherwise \f$ G \f$ is built exactly, piece by piece, on the following
-  * grounds. Let \f$ \bar{\rho}_1 \f$ be the fraction \f$ \rho \f$ of the
-  * reserve with the most negative cost and, if both costs are negative,
-  * \f$ \bar{\rho}_2 = \rho^{pr}_t + \rho^{sc}_t \f$, so that
-  * \f$ H \mapsto g_t( p , H ) \f$ in (2) is piecewise linear, with the
-  * most negative cost as its slope on \f$ [ 0 , \bar{\rho}_1 p ] \f$, the
-  * other cost on \f$ [ \bar{\rho}_1 p , \bar{\rho}_2 p ] \f$ (if it is
-  * negative) and 0 beyond. For a
-  * fixed \f$ p \f$ the function
-  * \f$ \phi_p( q ) = F( q ) + g_t( p , \mathcal{H}_t( p , q ) ) \f$ is convex
-  * on the window (see the file comment), and on every set of \f$ p \f$ where
-  * the configuration of a minimizer \f$ q^*( p ) \f$ is fixed (the piece of
-  * \f$ F \f$ holding it, the term of (3) that gives \f$ H \f$, the segment
-  * of \f$ g_t \f$ and the active end of the window, if any) the optimality
-  * condition \f$ 0 \in \partial \phi_p( q ) \f$ is affine in
-  * \f$ ( p , q ) \f$. Hence \f$ q^* \f$ is either constant there (a kink of
-  * \f$ F \f$, the stationary point of a quadratic piece of \f$ F \f$ plus a
-  * slope of \f$ g_t \f$, an end of the domain of \f$ F \f$, or one of
-  * \f$ \Delta^-_t + P^{mn}_t \f$ and \f$ K_t - \Delta^+_t \f$, where a ramp
-  * term of (3) equals the band) or it runs on one of the lines
+  * Otherwise, let \f$ c_1 \leq \ldots \leq c_J < 0 \f$ be the negative ones
+  * among \f$ c^{pr}_t \f$ and \f$ c^{sc}_t \f$ (\f$ J \leq 2 \f$),
+  * \f$ \rho^{(j)} \f$ the sum of the fractions of the first \f$ j \f$
+  * reserves, \f$ w_j = c_j - c_{j+1} \leq 0 \f$ and \f$ w_J = c_J \f$, so
+  * that the greedy solution of (2) gives \f$ g_t( p , H ) = \sum_j w_j
+  * \min\{ \rho^{(j)} p , H \} \f$ for \f$ H \geq 0 \f$. With the capacity
+  * band \f$ \beta( p ) = \min\{ p - P^{mn}_t , K_t - p \} \f$, let
+  * \f$ a_j( p ) = \max\{ 0 , \min\{ \rho^{(j)} p , \beta( p ) \} \} \f$,
+  * and let \f$ B( p , q ) = \min\{ \Delta^+_t - ( p - q ) , \Delta^-_t +
+  * ( p - q ) \} \f$ be the ramp tent, which is nonnegative on the window
+  * and whose peak \f$ \bar{B} = ( \Delta^+_t + \Delta^-_t ) / 2 \f$ is at
+  * \f$ q = T( p ) = p - ( \Delta^+_t - \Delta^-_t ) / 2 \f$. Since
+  * \f$ \min\{ a , B \} = a - ( a - B )_+ \f$ and \f$ ( a_j - B )_+ =
+  * ( a_j - \bar{B} )_+ + \mbox{dist}( q , I_j( p ) ) \f$, with
   * \f[
-  *   q = p - \omega^+ \, , \;\; q = p + \omega^- \, , \;\;
-  *   q = p - \tfrac{1}{2} ( \Delta^+_t - \Delta^-_t ) \, , \;\;
-  *   q = 2 p - \Delta^+_t - P^{mn}_t \, , \;\;
-  *   q = 2 p + \Delta^-_t - K_t \, , \;\;
-  *   q = ( 1 \pm \bar{\rho}_m ) p \mp \Delta^\pm_t \tag{5}
+  *   I_j( p ) = [ \, \min\{ p - \Delta^+_t + a_j( p ) , T( p ) \} \, , \,
+  *                \max\{ p + \Delta^-_t - a_j( p ) , T( p ) \} \, ] \, ,
   * \f]
-  * (an end of the window, the peak of the two ramp terms of (3), a ramp
-  * term equal to the band, a ramp term equal to \f$ \bar{\rho}_m p \f$,
-  * \f$ m = 1 , 2 \f$, with \f$ \Delta^+_t \f$ for the upper sign and
-  * \f$ \Delta^-_t \f$ for the lower one). On such a set
-  * \f$ q^*( p ) = s p + c \f$, \f$ F \f$ is one quadratic and \f$ g_t \f$ is
-  * affine in \f$ ( p , H ) \f$ with \f$ H \f$ affine in \f$ ( p , q ) \f$,
-  * so that \f$ G( p ) = \phi_p( s p + c ) \f$ is a quadratic in \f$ p \f$
-  * with curvature \f$ s^2 \f$ times that of the piece of \f$ F \f$; and
-  * \f$ G \f$ is convex, being the minimum over \f$ q \f$ of a function
-  * jointly convex in \f$ ( p , q ) \f$ on the convex set
-  * \f$ p - \omega^+ \leq q \leq p + \omega^- \f$. The construction sweeps
-  * \f$ p \f$ upwards: it computes \f$ q^* \f$ exactly at two points just right
-  * of the current \f$ p \f$ and takes as the current set the line of (5)
-  * through both points, or the constant \f$ q^* \f$ if the measured slope is
-  * below \f$ 1 / 2 \f$ (a measured locus that matches no line is kept as it
-  * is). Then it emits the quadratic piece up to the next point where the
-  * configuration can change, and accepts it only if the optimality
-  * conditions of \f$ q^* \f$ hold at both ends of it; since these
-  * conditions are affine in \f$ p \f$ under a fixed configuration, they
-  * then hold in between. A slope
-  * below \f$ 1 / 2 \f$ is that of a constant only when every
-  * \f$ \bar{\rho}_m \f$ is at most \f$ 1 / 2 \f$: the line
-  * \f$ q = ( 1 - \bar{\rho}_m ) p + \Delta^-_t \f$ of a larger
-  * \f$ \bar{\rho}_m \in ( 1 / 2 , 1 ) \f$ (e.g., with both reserves
-  * rewarded and the ramp-down term of (3) binding) has a slope in
-  * \f$ ( 0 , 1 / 2 ) \f$, and it is taken whenever it fits the two points
-  * within the relative tolerance \f$ 10^{-6} \f$ and better than the
-  * constant does. The lines of a \f$ \bar{\rho}_m \geq 1 \f$, whose slope
-  * is not positive, are never tried, and need not be: if \f$ P^{mn}_t > 0
-  * \f$ such a locus is never active, since \f$ \mathcal{H}_t \leq p -
-  * P^{mn}_t < \bar{\rho}_m p \f$, i.e., the fraction never binds before the
-  * band, and if \f$ P^{mn}_t = 0 \f$ and \f$ \bar{\rho}_m = 1 \f$ the line
-  * \f$ q = \Delta^-_t \f$ is the constant \f$ \Delta^-_t + P^{mn}_t \f$
-  * above, and the other one the line of the band term. Wherever no set is
-  * identified, or the budget of steps of the sweep is spent, the rest of
-  * the domain is covered by linear pieces that interpolate exact values of
-  * \f$ G \f$, refined until the value at the midpoint is within
-  * \f$ 10^{-7} \max\{ 1 , | G | \} \f$ of the secant (\f$ G \f$ at the
-  * midpoint of the part covered) or the piece is shorter than
-  * \f$ 10^{-5} \f$, within a budget of \f$ 2 \cdot 10^5 \f$ bisections that
-  * the cases met so far never reach, so that the domain of \f$ G \f$, i.e.,
-  * the set of reachable powers at \p t, is not cut short, and \f$ G \f$ is
-  * approximated there from above (a secant of a convex function).
+  * the function minimised in (4) is, on the window,
+  * \f[
+  *   F( q ) + \sum_j | w_j | \, \mbox{dist}( q , I_j( p ) ) +
+  *   \sum_j \big( w_j a_j( p ) + | w_j | ( a_j( p ) - \bar{B} )_+ \big)
+  *   \tag{5}
+  * \f]
+  * (where \f$ \beta( p ) < 0 \f$, all the \f$ a_j \f$ are 0 and (5) is
+  * \f$ F( q ) \f$, as (2) is 0 there by its convention). The intervals are
+  * nested, \f$ I_1( p ) \supseteq \ldots \supseteq I_J( p ) \f$, and on the
+  * left (right) of \f$ I_j( p ) \f$ the terms \f$ j , \ldots , J \f$ of the
+  * first sum have the slope \f$ -| c_j | \f$ (\f$ | c_j | \f$). Hence, with
+  * \f$ \zeta( s ) \f$ the leftmost minimiser of \f$ F( q ) + s q \f$, which
+  * does not depend on \f$ p \f$, a minimiser of (5) over all \f$ q \f$ is
+  * obtained from \f$ x = \zeta( 0 ) \f$ by projecting \f$ x \f$, for
+  * \f$ j = J , \ldots , 1 \f$, first onto \f$ I_j( p ) \f$ and then onto
+  * \f$ [ \zeta( | c_j | ) , \zeta( - | c_j | ) ] \f$; the minimiser
+  * \f$ q^*( p ) \f$ over the window is the projection of \f$ x \f$ onto
+  * \f$ [ \max\{ p - \omega^+ , l_F \} , \min\{ p + \omega^- , r_F \} ] \f$,
+  * with \f$ [ l_F , r_F ] \f$ the domain of \f$ F \f$, since (5) is convex
+  * in \f$ q \f$.
+  *
+  * The ends of all these intervals are affine functions of \f$ p \f$ as
+  * long as the affine function that gives each \f$ a_j \f$ is fixed. Hence,
+  * between two consecutive crossings of the affine functions involved
+  * (those that give \f$ a_j \f$, with each other, with 0 and with
+  * \f$ \bar{B} \f$, and the lines that \f$ q^* \f$ may be on, i.e., the ends
+  * of the window and of the domain of \f$ F \f$, \f$ T \f$, the
+  * \f$ \zeta \f$ and the ends of \f$ I_j \f$ for each affine function that
+  * may give \f$ a_j \f$), \f$ q^*( p ) = \sigma p + \theta \f$, and the
+  * distances and the last sum of (5) are affine in \f$ p \f$; the line and
+  * the side of each \f$ I_j \f$ are those of the projections at the
+  * midpoint. Where \f$ q^* \f$ also stays in the same piece \f$ F_i \f$ of
+  * \f$ F \f$, \f$ G( p ) = F_i( \sigma p + \theta ) + r_1 p + r_0 \f$, a
+  * quadratic whose curvature is \f$ \sigma^2 \f$ times that of \f$ F_i \f$;
+  * there the reward is \f$ \sum_j w_j \min\{ a_j( p ) , B( p , q^*( p ) )
+  * \} \f$, each minimum being one affine form of \f$ a_j \f$ or of a side
+  * of the tent, which is taken as such rather than through the terms of (5)
+  * whose sum it is, so that the rounding of their cancellation does not
+  * make two copies of a piece. These are the pieces of \f$ G \f$, the
+  * consecutive cells with the same piece of \f$ F \f$, the same line of
+  * \f$ q^* \f$ and the same reward being one piece, as are the consecutive
+  * pieces that are the same quadratic, and \f$ G \f$ is exact up to the
+  * rounding.
+  * To keep it so, a piece on \f$ [ a , b ] \f$ with curvature \f$ \alpha
+  * \f$ whose chord is closer to it than the rounding error of its
+  * evaluation, i.e., \f$ \alpha ( b - a )^2 \leq 10^{-14} ( \alpha m^2 +
+  * | \beta | m + | \gamma | ) \f$ with \f$ m = \max\{ | a | , | b | \}
+  * \f$, is replaced by the chord, which keeps \f$ G \f$ convex: a line of
+  * slope 2 maps a piece of \f$ F \f$ into one of half the width and 4
+  * times the curvature, and repeated over the instants this would give
+  * curvatures that PieceQuad cannot evaluate accurately. Note that
+  * \f$ \sigma \in \{ 0 , 1 , 2 , 1 \pm \rho^{(j)} \} \f$, so that
+  * \f$ q^* \f$ need not be monotone when \f$ \rho^{(j)} > 1 \f$. The cost
+  * is \f$ O( | F | ) \f$ for the \f$ \zeta \f$, \f$ O( 1 ) \f$ for the
+  * mesh, and \f$ O( \log | F | ) \f$ per piece of \f$ G \f$.
   *
   * @param F the value function at \f$ t - 1 \f$, convex
   * @param ramp_up \f$ \Delta^+_t \f$ in the ramp terms of (3)
@@ -507,10 +508,12 @@ class ThermalUnitDPSolverBase : public Solver
                         double win_down = std::nan( "" ) );
 
  /// the minimizer \f$ q \f$ of (4) at a fixed power \p p at t
- /** Returns a \f$ q \f$ that attains the minimum in (4) at \p p, with the
-  * same arguments as sliding_min_corr(), i.e., the power at \f$ t - 1 \f$
-  * of the schedule the value \f$ G( p ) \f$ priced; the backward pass of
-  * the solvers uses it to recover the schedule. */
+ /** Returns the minimiser \f$ q^*( p ) \f$ of (4) at \p p of
+  * sliding_min_corr(), with the same arguments, i.e., the power at
+  * \f$ t - 1 \f$ of the schedule that the value \f$ G( p ) \f$ prices (the
+  * projection of a minimiser of \p F onto the window when no reserve cost
+  * is negative); the backward pass of the solvers uses it to recover the
+  * schedule. */
  double reserve_corr_argmin( const PQFun & F , double ramp_up ,
                              double ramp_down , Index t , double p ,
                              double acap = -1.0 ,
@@ -575,6 +578,8 @@ class ThermalUnitDPSolverBase : public Solver
  static void shift_by( PQFun & F , double c );
 
  /// pointwise addition of \f$ \alpha p^2 + \beta p + \gamma \f$ to F
+ /** Two consecutive pieces that the addition makes the same quadratic, to
+  * the last bit, are merged into one. */
  static void add_quadratic( PQFun & F ,
                             double alfa , double beta , double gamma );
 
@@ -626,6 +631,102 @@ class ThermalUnitDPSolverBase : public Solver
  void sliding_min( const PQFun & F ,
                    double ramp_up , double ramp_down ,
                    double lo , double hi , PQFun & out );
+
+ /// the minimum of F + G on the intersection of their domains
+ /** Returns the minimum of \f$ F + G \f$ on the intersection of the domains
+  * of the two convex PQFun, \f$ + \infty \f$ if it is empty, and writes in
+  * \p a and \p b the ends of the sublevel set \f$ \{ p : F( p ) + G( p )
+  * \leq \mbox{lev} \} \f$, an interval since \f$ F + G \f$ is convex
+  * (\p a \f$ > \f$ \p b if it is empty). The cost is
+  * \f$ O( | F | + | G | ) \f$. */
+ static double min_sum( const PQFun & F , const PQFun & G , double lev ,
+                        double & a , double & b );
+
+ /// the lower convex envelope of a convex PQFun and of a point, in place
+ /** Replaces \p H with the largest convex function that is not larger than
+  * \p H on its domain and than \p y0 at \p x0, on the hull of the domain
+  * of \p H and of \p x0: the lines through the point that touch the graph
+  * of \p H, and \p H beyond the points they touch (\p H itself if the point
+  * is not below its graph). */
+ static void hull_with_point( PQFun & H , double x0 , double y0 );
+
+ /// the most pieces of a function of build_ramp_ctg()
+ static constexpr std::size_t WCTG_PIECES = 64;
+
+ /// a convex piecewise linear minorant of a convex PQFun, in place
+ /** Replaces \p H with the maximum of its tangents at WCTG_PIECES + 1
+  * points evenly spaced on its domain, which is convex and not larger than
+  * \p H; the slope at a breakpoint is that of the piece on its right (on
+  * its left at the right end of the domain). */
+ static void tangent_minorant( PQFun & H );
+
+ /// the cost-to-go of a relaxation that keeps the ramps
+ /** Computes f_wctg and f_wctg_off, the cost-to-go of the relaxation of the
+  * problem of the file comment that drops the minimum up and down times
+  * and keeps the commitment, its start-up and shut-down costs, its fixings
+  * and the ramps. Let
+  * \f[
+  *   h^{in}_s( p ) = f_s( p ) + c^{qd}_s + \min\{ 0 , \underline{c}^{mv}_s
+  *     \} + g_s\bigl( p , \min\{ p - P^{mn}_s , P^{mx}_s - p , \bar{B}_s
+  *     \} \bigr) \, , \quad \bar{B}_s = ( \Delta^+_s + \Delta^-_s ) / 2 \, ,
+  * \f]
+  * on \f$ [ P^{mn}_s , P^{mx}_s ] \f$, with \f$ c^{qd}_s \f$ the reactive
+  * increment of being on [see fill_reactive_delta()] and
+  * \f$ \underline{c}^{mv}_s \f$ min_move_cost(). It is not larger than the
+  * cost of the instant \f$ s \f$ inside an on-run with power \f$ p \f$, the
+  * cost of the move included, since the two ramp terms of the band (3) sum
+  * to \f$ \Delta^+_s + \Delta^-_s \f$ and \f$ g_s \f$ is not increasing in
+  * the band. Likewise, \f$ h^{su}_s( p ) = f_s( p ) + c^{qd}_s + g_s( p ,
+  * \min\{ p - P^{mn}_s , P^{su}_s - p \} ) \f$ on \f$ [ P^{mn}_s , \min\{
+  * P^{mx}_s , P^{su}_s \} ] \f$ is the cost of the first instant of an
+  * on-run started at \f$ s \f$. Backwards from \f$ W^{on}_{T-1} \equiv 0
+  * \f$ on \f$ [ P^{mn}_{T-1} , P^{mx}_{T-1} ] \f$ and \f$ W^{off}_{T-1} = 0
+  * \f$, with \f$ s = t + 1 \f$,
+  * \f{align*}{
+  *   W^{off}_t &= \min\Bigl\{ \, W^{off}_s \, , \; c^{su}_s + \min_q \bigl(
+  *     h^{su}_s( q ) + W^{on}_s( q ) \bigr) \, \Bigr\} \, , \\
+  *   A_t( p ) &= \min\bigl\{ \, h^{in}_s( q ) + W^{on}_s( q ) \, : \,
+  *     p - \Delta^-_s \leq q \leq p + \Delta^+_s \, \bigr\} \, , \\
+  *   W^{on}_t &= \mbox{the lower convex envelope of } \min\bigl\{ A_t( p )
+  *     \, , \; c^{sd}_s + W^{off}_s \mbox{ if } p \leq P^{sd}_s \bigr\}
+  * \f}
+  * on \f$ [ P^{mn}_t , P^{mx}_t ] \f$, where the terms that the fixings
+  * forbid are \f$ + \infty \f$, and so are \f$ W^{on}_t \f$ and
+  * \f$ W^{off}_t \f$ if the commitment is fixed off, or on, at \f$ t \f$ (or
+  * if the unit cannot be on at \f$ t \f$). By induction on \f$ t \f$,
+  * \f$ W^{on}_t( p ) \f$ is not larger than the cost of the instants after
+  * \f$ t \f$ of any schedule that is on at \f$ t \f$ with power \f$ p \f$,
+  * and \f$ W^{off}_t \f$ than that of any schedule that is off at
+  * \f$ t \f$: the minima cover all the steps out of \f$ t \f$ but for the
+  * minimum up and down times, and the envelope is not larger than the
+  * minimum. Each \f$ W^{on}_t \f$ is convex, \f$ A_t \f$ being the sliding
+  * minimum of a convex function [see sliding_min()], and the recursion costs
+  * one sliding minimum per instant.
+  *
+  * If \p intervals is positive, \f$ A_t \f$ is replaced at each \f$ s \f$
+  * at which a reserve is rewarded by a function that keeps the ramp terms of
+  * the band. With \f$ B( d ) = \min\{ \Delta^+_s - d , \Delta^-_s + d \} \f$
+  * and \f$ [ P^{mn}_t , P^{mx}_t ] \f$ split into \p intervals equal
+  * intervals \f$ [ q_i , q_{i+1} ] \f$, let
+  * \f[
+  *   c_i = \min_p \Bigl( f_s( p ) + c^{qd}_s + \min\{ 0 ,
+  *     \underline{c}^{mv}_s \} + W^{on}_s( p ) + g_s\bigl( p , \min\{ p -
+  *     P^{mn}_s , P^{mx}_s - p , B_i( p ) \} \bigr) \Bigr) \, , \quad
+  *   B_i( p ) = \max_{ q_i \leq q \leq q_{i+1} } B( p - q ) \, ,
+  * \f]
+  * over \f$ p \in [ q_i - \Delta^-_s , q_{i+1} + \Delta^+_s ] \f$. As
+  * \f$ g_s \f$ is not increasing in the band, \f$ c_i \f$ is not larger
+  * than the least cost of the instant \f$ s \f$ inside an on-run with
+  * power \f$ p \f$ after the power \f$ q \f$ at \f$ t \f$, the band (3)
+  * with its ramp terms, plus \f$ W^{on}_s( p ) \f$, for any \f$ q \in
+  * [ q_i , q_{i+1} ] \f$; hence the lower convex envelope of the step
+  * function equal to \f$ c_i \f$ on \f$ [ q_i , q_{i+1} ] \f$ may take
+  * the place of \f$ A_t \f$, and it costs \f$ O( \mbox{intervals} ) \f$
+  * minimisations per instant. Finally, a
+  * \f$ W^{on}_t \f$ with more than WCTG_PIECES pieces is replaced by the
+  * minorant of tangent_minorant(). The rounding of the values is bounded by
+  * f_wctg_eps. */
+ void build_ramp_ctg( int intervals );
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- THE LABELS OF THE STATES -----------------------*/
@@ -829,6 +930,13 @@ class ThermalUnitDPSolverBase : public Solver
  bool f_no_build{ false };      ///< the design variable is fixed to 0
 
  double eps{ 1e-10 };         ///< numerical tolerance
+
+ // -- the cost-to-go of build_ramp_ctg() ------------------------------- //
+ /// \f$ W_t \f$ for each instant t (empty vector if not computed, empty
+ /// PQFun if the relaxation has no completion at t)
+ std::vector< PQFun > f_wctg;
+ std::vector< double > f_wctg_off;  ///< the cost-to-go of an instant off
+ double f_wctg_eps{ 0 };      ///< bound on the rounding of the \f$ W_t \f$
 
  // -- the recovered schedule ------------------------------------------ //
  // filled by the DP when it recovers the optimal schedule, and read by the

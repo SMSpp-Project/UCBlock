@@ -93,8 +93,7 @@ namespace SMSpp_di_unipi_it
  * ThermalUnitDPSolver and ThermalUnitExtDPSolver solve exactly, with the
  * exceptions listed in ThermalUnitDPSolverBase.h (a ReferenceSchedule and
  * the fixings of Variable other than the commitment and the design, which
- * they refuse, and the parts of their recursion that they compute by
- * interpolation). How the unit is composed with the other
+ * they refuse). How the unit is composed with the other
  * Blocks of a UCBlock (balance of the injections, reserve, inertia and
  * pollutant requirements, copies and design of the unit) is described in
  * \ref ucblock_model.

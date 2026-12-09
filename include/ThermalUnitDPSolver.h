@@ -196,7 +196,16 @@ namespace SMSpp_di_unipi_it
  * \f$ k < T - 1 \f$ the minimum is over \f$ p \leq P^{sd}_{k+1} \f$ and the
  * cap \f$ K_k \f$ of the reserve band of instant \f$ k \f$ is lowered to
  * \f$ P^{sd}_{k+1} \f$ (the last step of the recursion is redone with it when
- * it matters [see ThermalUnitDPSolverBase]). When no reserve cost is negative
+ * it matters [see ThermalUnitDPSolverBase], i.e., when a reserve cost is
+ * negative at \f$ k \f$ and \f$ P^{sd}_{k+1} < P^{mx}_k \f$). This is not
+ * needed when the minimum of \f$ z_{i,k} \f$ over \f$ [ P^{mn}_k , \min\{
+ * P^{sd}_{k+1} , \bar{p} \} ] \f$, with \f$ \bar{p} = ( P^{mn}_k +
+ * P^{sd}_{k+1} ) / 2 \f$, is attained before the right end of the interval,
+ * or if \f$ P^{sd}_{k+1} \leq \bar{p} \f$. In fact, the band
+ * \f$ \min\{ p - P^{mn}_k , K_k - p \} \f$ is \f$ p - P^{mn}_k \f$ for
+ * both caps where \f$ p \leq \bar{p} \f$, hence there the two functions
+ * coincide, and a local minimum of the convex function redone with the
+ * lower cap is its minimum. When no reserve cost is negative
  * \f$ g \equiv 0 \f$, and the recursion is the plain sliding minimum of the
  * quadratic costs. The labels of the shortest path are then computed in the
  * topological order \f$ s , ( 0 , 1 ) , ( 0 , 0 ) , ( 1 , 1 ) , \ldots ,
@@ -217,8 +226,8 @@ namespace SMSpp_di_unipi_it
  * continuous power (no discretization is involved), the value is the optimal
  * value of the rows of ThermalUnitBlock, with the exceptions stated in
  * ThermalUnitDPSolverBase.h (a ReferenceSchedule and the fixed Variable other
- * than the commitment and the design, which are refused, and the parts of the
- * transitions computed by interpolation). The reactive power, when the unit
+ * than the commitment and the design, which are refused). The reactive
+ * power, when the unit
  * has it, is separable and is added as a constant, while its
  * commitment-dependent part is added to \f$ c_t \f$. If the unit has an
  * InvestmentCost, the problem above is the one of the unit built, and the
@@ -291,7 +300,39 @@ namespace SMSpp_di_unipi_it
  * at some \f$ k' > k \f$ or it stays on to the end, and \f$ \min_p
  * z_{i,k'}( p ) \geq \min_p z_{i,k}( p ) + \sum_{ t = k + 1 }^{ k' }
  * \underline{c}_t \f$, hence any such run costs at least the left-hand
- * side. The nodes are expanded in the topological order of min_path() if
+ * side.
+ *
+ * The bounds above do not see the ramps, which make them weak for a unit
+ * that is on most of the time with slow ramps and rewarded reserves. Hence
+ * they are strengthened by the cost-to-go \f$ W^{on}_t \f$, \f$ W^{off}_t
+ * \f$ of the relaxation of ThermalUnitDPSolverBase::build_ramp_ctg(), which
+ * keeps the ramps and the start-up and shut-down costs and drops the
+ * minimum up and down times, with \f$ \lfloor T / 8 \rfloor \f$ intervals
+ * for the ramp terms of the band of the reserves (none if they would be
+ * fewer than 16). As \f$ W^{off}_k \f$ is not larger than the
+ * cost of the instants after \f$ k \f$ of a schedule off at \f$ k \f$,
+ * \f$ h( ( k , 0 ) ) \f$ is replaced by its maximum with \f$ W^{off}_k
+ * \f$, and \f$ h( ( i , 1 ) ) \f$ by its maximum with
+ * \f[
+ *   \min\bigl\{ \, a_i p^2 + b_i p + c_i + g_i( p , \min\{ p - P^{mn}_i ,
+ *     P^{su}_i - p \} ) + W^{on}_i( p ) \, : \, P^{mn}_i \leq p \leq
+ *     \min\{ P^{mx}_i , P^{su}_i \} \, \bigr\} \, ,
+ * \f]
+ * which is still consistent: \f$ W \f$ is the value function of a dynamic
+ * program over a relaxation, hence it is not larger than the cost of an arc
+ * plus its value at the head of the arc, and the maximum of two consistent
+ * functions is consistent. Likewise, the recursion of an expanded on node
+ * is also stopped after the first \f$ k \f$ at which
+ * \f$ \Lambda( v ) + \min_p ( z_{i,k}( p ) + W^{on}_k( p ) ) + \sum_{ t = i
+ * }^{ k } c_t > U + \epsilon \f$, since \f$ W^{on}_k( p ) \f$ is not
+ * larger than the cost of any continuation of the run from the power
+ * \f$ p \f$ at \f$ k \f$, a shut-down included (the values of
+ * \f$ W \f$ are lowered by a bound on their rounding). The cost of
+ * \f$ W \f$ is that of one sliding minimum per instant, or of one
+ * minimisation per interval and instant, which is small with respect to
+ * that of the economic dispatches it saves.
+ *
+ * The nodes are expanded in the topological order of min_path() if
  * intBoundPrune is 1, which makes the search a depth-first branch-and-bound
  * on the acyclic graph, and by increasing \f$ \Lambda( v ) + h( v ) \f$ if it
  * is 2, i.e., by the A* search, which stops when that value exceeds

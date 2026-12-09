@@ -56,6 +56,7 @@
 
 #include "ThermalUnitDPSolver.h"
 
+
 #include "ThermalUnitBlock.h"
 
 #include <mutex>
@@ -938,9 +939,34 @@ void ThermalUnitDPSolver::build_bounds( void )
   return( hv );
   };
 
+ // the cost-to-go of the relaxation with the ramps, whose intervals for the
+ // tent of the reserve band grow with the horizon, as the cost of the
+ // economic dispatches does faster (none below 16)
+ const int K = int( T / 8 );
+ build_ramp_ctg( K >= 16 ? K : 0 );
+ const bool wb = ! f_wctg.empty();
  for( Index i = T ; i-- > 0 ; ) {
   f_hoff[ i ] = dist( v_off_nodes[ i ] , i );
   f_hon[ i ] = dist( v_on_nodes[ i ] , i );
+  if( ! wb )
+   continue;
+  // off at i: W^off_i; on at i by a start-up: the least cost of the
+  // instant plus W^on_i
+  if( ( f_hoff[ i ] < TUDPINF ) && ( f_wctg_off[ i ] < TUDPINF ) )
+   f_hoff[ i ] = std::max( f_hoff[ i ] , f_wctg_off[ i ] - f_wctg_eps );
+  if( ( f_hon[ i ] < TUDPINF ) && ( min_power[ i ] <= max_power[ i ] ) ) {
+   const double hi = std::min( max_power[ i ] , bound_on[ i ] );
+   if( hi >= min_power[ i ] ) {
+    PQFun G{ { quad_term[ i ] , linear_term[ i ] , const_term[ i ] +
+	       reactive_delta[ i ] , double( min_power[ i ] ) , hi } };
+    if( ! eff_disc_su.empty() )
+     add_pwq( G , eff_disc_su[ i ] );
+    double a , b;
+    const double m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
+    if( m < TUDPINF )
+     f_hon[ i ] = std::max( f_hon[ i ] , m - f_wctg_eps );
+    }
+   }
   }
  f_hs = dist( f_start , 0 );
 
@@ -1646,6 +1672,24 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
 
  Index k = f_h;
 
+ // the stop by the cost-to-go of build_ramp_ctg() [see
+ // compute_costs_reserve()], with z_{h,k} given by its pieces in m[] and
+ // coeffs[]
+ PQFun zw;
+ const auto wstop = [ & ]( Index bm , Index bt , Index np , Index kk ) {
+  if( f_solver->f_wctg.empty() )
+   return( false );
+  zw.clear();
+  for( Index i = 0 ; i < np ; ++i )
+   zw.push_back( { coeffs[ bt + i ].alfa , coeffs[ bt + i ].beta ,
+                   coeffs[ bt + i ].gamma , m[ bm + i ] , m[ bm + i + 1 ] } );
+  const double lev = f_bnd_budget - f_solver->f_cf[ kk + 1 ] +
+                     f_solver->f_wctg_eps;
+  double a , b;
+  return( f_solver->min_sum( zw , f_solver->f_wctg[ kk ] , lev , a , b ) >
+          lev );
+  };
+
  coeffs[ 0 ].alfa = quad_term[ k ];
  coeffs[ 0 ].beta = linear_term[ k ];
  coeffs[ 0 ].gamma = 0;
@@ -1729,9 +1773,9 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
   // the bound of set_bound(), with the minimum of z_{h,h} at unc_p[ k ]
   f_steps = 1;
   if( f_bnd_g && ( k < time_horizon - 1 ) &&
-      ( coeffs[ 0 ].alfa * unc_p[ k ] * unc_p[ k ] +
+      ( ( coeffs[ 0 ].alfa * unc_p[ k ] * unc_p[ k ] +
 	  coeffs[ 0 ].beta * unc_p[ k ] + f_bnd_g[ k ] >
-	f_bnd_budget ) ) {
+	  f_bnd_budget ) || wstop( 0 , 0 , 1 , k ) ) ) {
    for( Index kk = k + 1 ; kk < time_horizon ; ++kk )
     costs[ kk ] = TUDPINF;
    return;
@@ -2006,8 +2050,12 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
     ++qu;
 
   #if( COMPUTE_DUALS )
+   const Index zbm = pos[ k ].begm , zbt = pos[ k ].begt;
+   const Index znp = v[ k ] + 1;
    q = qm - pos[ k ].begm + pos[ k ].begt;
   #else
+   const Index zbm = pos[ nextk ].begm , zbt = pos[ nextk ].begt;
+   const Index znp = v[ nextk ] + 1;
    q = qm - pos[ nextk ].begm + pos[ nextk ].begt;
    nextk = 1 - nextk;
    coeffcnt = nextk * f_rmul * ( 2 * time_horizon - f_h );
@@ -2025,9 +2073,9 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
   f_steps = k - f_h + 1;
   if( f_bnd_g && ( k < time_horizon - 1 ) ) {
    const auto & cu = coeffs[ q + ( qu - qm ) ];
-   if( cu.alfa * unc_p[ k ] * unc_p[ k ] + cu.beta * unc_p[ k ] + cu.gamma +
-	 f_bnd_g[ k ] >
-       f_bnd_budget ) {
+   if( ( cu.alfa * unc_p[ k ] * unc_p[ k ] + cu.beta * unc_p[ k ] +
+	 cu.gamma + f_bnd_g[ k ] > f_bnd_budget ) ||
+       wstop( zbm , zbt , znp , k ) ) {
     for( Index kk = k + 1 ; kk < time_horizon ; ++kk )
      costs[ kk ] = TUDPINF;
     return;
@@ -2094,6 +2142,16 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   return;
   }
 
+ // the stop by the cost-to-go of build_ramp_ctg(): no completion of the
+ // power p at k costs less than W^on_k( p )
+ const auto wstop = [ & ]( const PQFun & zz , Index k ) {
+  if( S->f_wctg.empty() )
+   return( false );
+  const double lev = f_bnd_budget - S->f_cf[ k + 1 ] + S->f_wctg_eps;
+  double a , b;
+  return( S->min_sum( zz , S->f_wctg[ k ] , lev , a , b ) > lev );
+  };
+
  PQFun z;
  z.push_back( PieceQuad{ quad[ h ] , lin[ h ] , 0.0 , lo0 , hi0 } );  // f^h
  // start-up capacity band, or that of the move from InitialPower if already
@@ -2127,7 +2185,8 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   // the bound of set_bound(), with the minimum of z_{h,h}
   f_steps = 1;
   if( f_bnd_g && ( h < T - 1 ) &&
-      ( uu.first + f_bnd_g[ h ] > f_bnd_budget ) ) {
+      ( ( uu.first + f_bnd_g[ h ] > f_bnd_budget ) ||
+        wstop( z , h ) ) ) {
    for( Index kk = h + 1 ; kk < T ; ++kk )
     costs[ kk ] = TUDPINF;
    return;
@@ -2164,18 +2223,32 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   unc_p[ k ] = uu.second;
 
   // readout ED(h,k) = shut-down at k. When bound_down[k+1] is a tighter cap
-  // and k is not the horizon end, re-solve the closing transition with the
-  // shut-down reserve cap over the capped domain; otherwise the interior
-  // value serves
+  // and k is not the horizon end, the closing transition has the shut-down
+  // reserve cap over the capped domain; otherwise the interior value serves
   if( ( k < T - 1 ) && ( bound_down[ k + 1 ] < max_power[ k ] - 1e-12 ) ) {
    const double shi = std::min( double( bound_down[ k + 1 ] ) , hi_k );
    if( shi >= lo_k - 1e-12 ) {         // nonempty, possibly a single point
     // (shut_down_limit == min_power, the default, collapses it to one)
-    PQFun zsd;
-    S->sliding_min_corr( z , dru[ k ] , drd[ k ] , lo_k , shi , k ,
-                         zsd , double( bound_down[ k + 1 ] ) );
-    S->add_quadratic( zsd , quad[ k ] , lin[ k ] , 0.0 );
-    auto cc = S->min_over( zsd , lo_k , shi );
+    // the band min( p - P^mn , cap - p ) is p - P^mn for both caps where
+    // p <= mid, hence there the closing transition equals zk (and
+    // everywhere if no reserve is rewarded at k): if the minimum of zk over
+    // [ lo_k , min( shi , mid ) ] is before the right end, it is a local,
+    // hence global, minimum of the closing transition, which is convex,
+    // and the latter need not be computed
+    const double mid = 0.5 * ( min_power[ k ] + bound_down[ k + 1 ] );
+    const bool same = f_solver->eff_disc[ k ].empty() || ( shi <= mid );
+    const double rr = same ? shi : mid;
+    std::pair< double , double > cc{ TUDPINF , 0.0 };
+    if( rr >= lo_k - 1e-12 )
+     cc = S->min_over( zk , lo_k , std::max( rr , lo_k ) );
+    if( ! ( ( cc.first < TUDPINF ) &&
+            ( same || ( cc.second < rr - 1e-9 ) ) ) ) {
+     PQFun zsd;
+     S->sliding_min_corr( z , dru[ k ] , drd[ k ] , lo_k , shi , k ,
+                          zsd , double( bound_down[ k + 1 ] ) );
+     S->add_quadratic( zsd , quad[ k ] , lin[ k ] , 0.0 );
+     cc = S->min_over( zsd , lo_k , shi );
+     }
     con_p[ k ] = cc.second;
     costs[ k ] = cc.first;
     }
@@ -2192,7 +2265,8 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   // the bound of set_bound(), with the minimum of z_{h,k}
   f_steps = k - h + 1;
   if( f_bnd_g && ( k < T - 1 ) &&
-      ( uu.first + f_bnd_g[ k ] > f_bnd_budget ) ) {
+      ( ( uu.first + f_bnd_g[ k ] > f_bnd_budget ) ||
+        wstop( zk , k ) ) ) {
    for( Index kk = k + 1 ; kk < T ; ++kk )
     costs[ kk ] = TUDPINF;
    return;

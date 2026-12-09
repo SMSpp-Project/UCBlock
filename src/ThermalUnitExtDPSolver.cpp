@@ -60,6 +60,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 
 #if TUEDPS_PROFILE
  #include <chrono>
@@ -845,6 +846,106 @@ void ThermalUnitExtDPSolver::not_larger( const PQFun & F , const PQFun & G ,
  }
 
 /*--------------------------------------------------------------------------*/
+
+// The cost-to-go of the relaxation of the file comment, which keeps the
+// commitment with its minimum up and down times, its start-up and shut-down
+// costs and its fixings, an instant on costing the least cost of being on
+// there (the reward of the reserves on the whole band included) and an
+// instant off 0. R[ k ] is the least cost of the instants after k of a
+// schedule on at k that may shut down after k, O[ k ] that of a schedule off
+// at k that may start up at k + 1; both are computed backwards, R[ k ] and
+// O[ k ] needing only the values at the instants after k.
+
+void ThermalUnitExtDPSolver::prepare_completion_bound(
+ const std::vector< PQFun > & disc , const std::vector< double > & qd )
+{
+ const Index n = time_horizon;
+ const Index mut = std::max( min_up_time   , Index( 1 ) );
+ const Index mdt = std::max( min_down_time , Index( 1 ) );
+ const auto fixed_on = [ & ]( Index s ) {
+  return( f_has_fixings && ( nxt_on[ s ] == s ) );
+  };
+ // no instant of [ a , b ] is fixed on
+ const auto free_off = [ & ]( Index a , Index b ) {
+  return( ( ! f_has_fixings ) || ( nxt_on[ a ] > b ) );
+  };
+
+ // the least cost of being on at each instant, + INF if it cannot be on
+ std::vector< double > on( n , TUEDPINF );
+ double mag = 0;   // the sum of the absolute values of all the terms
+ for( Index s = 0 ; s < n ; ++s ) {
+  if( f_has_fixings && ( nxt_off[ s ] == s ) )
+   continue;
+  PQFun G{ { quad_term[ s ] , linear_term[ s ] , const_term[ s ] + qd[ s ] ,
+             min_power[ s ] , max_power[ s ] } };
+  add_pwq( G , disc[ s ] );
+  const double m = min_over( G , min_power[ s ] , max_power[ s ] ).first;
+  if( m < TUEDPINF )
+   on[ s ] = m + std::min( 0.0 , min_move_cost( s ) );
+  }
+ f_ctg_ps.assign( n + 1 , 0.0 );
+ f_ctg_blk.assign( n + 1 , n );
+ for( Index s = 0 ; s < n ; ++s ) {
+  const bool can = on[ s ] < TUEDPINF;
+  f_ctg_ps[ s + 1 ] = f_ctg_ps[ s ] + ( can ? on[ s ] : 0.0 );
+  mag += ( can ? std::abs( on[ s ] ) : 0.0 ) +
+         ( startup_costs.empty() ? 0.0 : std::abs( startup_costs[ s ] ) ) +
+         ( shutdown_costs.empty() ? 0.0 : std::abs( shutdown_costs[ s ] ) );
+  }
+ for( Index s = n ; s-- > 0 ; )
+  f_ctg_blk[ s ] = ( on[ s ] < TUEDPINF ) ? f_ctg_blk[ s + 1 ] : s;
+
+ // each value is a sum of at most 2 n + 2 terms out of those counted in mag
+ f_ctg_eps = 4.0 * ( n + 1 ) * std::numeric_limits< double >::epsilon() *
+             mag;
+
+ // the sum of the costs of being on at a + 1 , ... , b, + INF if one of
+ // these instants cannot be on
+ const auto run = [ & ]( Index a , Index b ) {
+  if( f_ctg_blk[ a + 1 ] <= b )
+   return( TUEDPINF );
+  return( f_ctg_ps[ b + 1 ] - f_ctg_ps[ a + 1 ] );
+  };
+
+ f_ctg_R.assign( n , 0.0 );
+ std::vector< double > O( n , 0.0 );
+ for( Index k = n - 1 ; k-- > 0 ; ) {
+  // on at k: stay on at k + 1, or shut down, off at k + 1 , ... , k + mdt
+  const Index ko = std::min( k + mdt , n - 1 );
+  double sd = TUEDPINF;
+  if( free_off( k + 1 , ko ) )
+   sd = ( shutdown_costs.empty() ? 0.0 : shutdown_costs[ k + 1 ] ) +
+        ( k + mdt <= n - 1 ? O[ k + mdt ] : 0.0 );
+  f_ctg_R[ k ] = std::min( on[ k + 1 ] + f_ctg_R[ k + 1 ] , sd );
+  // off at k: stay off at k + 1, or start up at k + 1 and stay on until
+  // e = k + mut, the end of the minimum up time (or of the horizon)
+  const Index e = std::min( k + mut , n - 1 );
+  const double su = on[ k + 1 ] + run( k + 1 , e ) + f_ctg_R[ e ] +
+                    ( startup_costs.empty() ? 0.0 : startup_costs[ k + 1 ] );
+  O[ k ] = std::min( fixed_on( k + 1 ) ? TUEDPINF : O[ k + 1 ] , su );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitExtDPSolver::completion_bound( Index t , Index tau ,
+                                               Index , const PQFun & ,
+                                               const OnSlot & m ,
+                                               double lev ) const
+{
+ const Index n = time_horizon;
+ if( ( f_ctg_R.size() != n ) || ( t >= n ) )
+  return( true );
+ // the run stays on until it reaches the minimum up time
+ const Index mut = std::max( min_up_time , Index( 1 ) );
+ const Index k = std::min( t + ( tau < mut ? mut - tau : 0 ) , n - 1 );
+ if( f_ctg_blk[ t + 1 ] <= k )
+  return( false );
+ const double L = f_ctg_ps[ k + 1 ] - f_ctg_ps[ t + 1 ] + f_ctg_R[ k ];
+ return( m.min_val + L - f_ctg_eps <= lev );
+ }
+
+/*--------------------------------------------------------------------------*/
 /*------------------------- CORE DP ----------------------------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -1026,6 +1127,11 @@ void ThermalUnitExtDPSolver::run_DP( void )
   }
  bool cb_ready = false;
  double f_ub = TUEDPINF;
+ // the cost-to-go of build_ramp_ctg(), computed at the first instant with
+ // more than 4 on-states to bound (none of the intervals for the tent of the
+ // reserve band, which would cost more than the states they remove)
+ f_wctg.clear();
+ bool w_ready = false;
  // the schedule of the last run is still feasible if only the costs have
  // changed since [see guts_of_process_modifications()]: its cost at the
  // current costs, the reward of the reserves left out (it is not
@@ -1074,10 +1180,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    }
   };
- // remove the states whose minimum plus f_lbsuf[ t ] exceeds f_ub, up to a
- // relative tolerance (cutting the domains to the sublevel set would remove
- // more, but it changes the parts of the transitions that are interpolated
- // in the states that survive, hence their values in the last digits)
+ // remove the states whose minimum plus f_lbsuf[ t ], or plus the bound of
+ // completion_bound() that depends on the run-length, exceeds f_ub, up to a
+ // relative tolerance, and those for which F + W^on_t does; the domain of
+ // the others is cut to the sublevel set of F + W^on_t, an interval
  const auto bound = [ & ]( Index t , std::vector< PQFun > & v_F ,
                            std::vector< Index > & v_tau ,
                            std::vector< OnSlot > & v_on ,
@@ -1087,15 +1193,37 @@ void ThermalUnitExtDPSolver::run_DP( void )
                      f_lbsuf[ t ];
   std::size_t out = 0;
   const double ulev = lev + f_lbsuf[ t ];
-  if( ( ! cb_ready ) && ( v_F.size() > 256 ) ) {
+  if( ( ! cb_ready ) && ( v_F.size() > completion_bound_after() ) ) {
    prepare_completion_bound( eff_disc , reactive_delta );
    cb_ready = true;
    }
+  if( ( ! w_ready ) && ( v_F.size() > 4 ) ) {
+   build_ramp_ctg( 0 );
+   w_ready = true;
+   }
+  const bool wb = ( ! f_wctg.empty() ) && ( t + 1 < n );
+  const double wlev = ulev + f_wctg_eps;
   for( std::size_t i = 0 ; i < v_F.size() ; ++i ) {
-   if( ( v_on[ i ].min_val > lev ) ||
-       ( cb_ready &&
-         ( ! completion_bound( t , v_link[ i ].lab , v_F[ i ] , v_on[ i ] ,
-                               ulev ) ) ) ) {
+   bool drop = ( v_on[ i ].min_val > lev ) ||
+               ( cb_ready &&
+                 ( ! completion_bound( t , v_tau[ i ] , v_link[ i ].lab ,
+                                       v_F[ i ] , v_on[ i ] , ulev ) ) );
+   if( ( ! drop ) && wb ) {
+    double a , b;
+    const double m = min_sum( v_F[ i ] , f_wctg[ t ] , wlev , a , b );
+    if( m > wlev )
+     drop = true;
+    else
+     if( ( b - a > 1e-9 ) &&
+         ( ( a > v_F[ i ].front().left + 1e-9 ) ||
+           ( b < v_F[ i ].back().right - 1e-9 ) ) ) {
+      clamp_domain( v_F[ i ] , a , b );
+      const auto vp = min_over( v_F[ i ] , a , b );
+      v_on[ i ] = { vp.first , vp.second };
+      ++f_stats.trimmed;
+      }
+    }
+   if( drop ) {
     ++f_stats.bounded;
     pool_give( v_F[ i ] );
     continue;
@@ -1115,24 +1243,22 @@ void ThermalUnitExtDPSolver::run_DP( void )
   };
 
  // domination pruning (RRF+ of Wuijts et al. 2021, Prop. 6.1, extended to
- // the labels): an on-state is "irrelevant" if it is pointwise dominated by
- // another one whose label is at least as good (label_dominates()) and which
- // is interchangeable with it for the minimum up time, i.e., either both are
- // past it (tau >= mut) or they have the same run-length; if so its
+ // the labels and to the run-lengths): an on-state is "irrelevant" if it is
+ // pointwise dominated by another one whose label is at least as good
+ // (label_dominates()) and which reaches the minimum up time no later, i.e.,
+ // either both are past it (tau >= mut) or the other one has a run-length
+ // not smaller, the run-length only gating the shut-down; if so its
  // downstream states are dominated too, and it cannot appear in any optimal
- // schedule. A state with tau < mut is otherwise kept (it is the unique path
- // through that run-length signature).
+ // schedule.
  //
- // With trim_domination() a longer run-length also dominates a shorter one,
- // since it reaches the minimum up time no later. Moreover, the argument is
- // pointwise in the power p, and hence, if trim_domination(),
- // a state i whose domain only partly overlaps that of a dominating
- // candidate j, which is not larger on the overlap, loses the overlap: what
- // remains of its domain is one or two intervals, i.e., one or two states,
- // each with the restriction of the (convex) function of i. This keeps the
- // states few when the domains are narrow and shifted with respect to each
- // other, as with moves at the full ramp and a stable output that does not
- // change.
+ // Moreover, the argument is pointwise in the power p, and hence, if
+ // trim_domination(), a state i whose domain only partly overlaps that of a
+ // dominating candidate j, which is not larger on the overlap, loses the
+ // overlap: what remains of its domain is one or two intervals, i.e., one
+ // or two states, each with the restriction of the (convex) function of i.
+ // This keeps the states few when the domains are narrow and shifted with
+ // respect to each other, as with moves at the full ramp and a stable output
+ // that does not change.
  const bool trim = trim_domination();
  // the run-wide cache of label_dominates(), which only depends on the two
  // labels, kept from a run to the next one unless the labels change
@@ -1245,12 +1371,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
      }
     if( j == i ) continue;
     if( ! keep[ j ] ) continue;
-    // j can do what i can if it reaches the minimum up time no later; the
-    // thermal rule (Wuijts et al.) only compares equal run-lengths or
-    // run-lengths both past it
-    if( ! ( ( ( v_tau[ i ] >= mut ) && ( v_tau[ j ] >= mut ) ) ||
-            ( trim ? ( v_tau[ j ] >= v_tau[ i ] )
-                   : ( v_tau[ i ] == v_tau[ j ] ) ) ) )
+    // j can do what i can if it reaches the minimum up time no later, the
+    // run-length only gating the shut-down
+    if( ( v_tau[ j ] < v_tau[ i ] ) && ( v_tau[ j ] < mut ) )
      continue;
     ++f_stats.pairs;
     double domeps = 0.0;
@@ -1451,20 +1574,66 @@ void ThermalUnitExtDPSolver::run_DP( void )
    }
   else {                               // re-run the closing transition capped
    PQFun Fsd;   // g0 under sd_hi is folded into corr (acap=sd_hi)
+   // the band min( p - Plo , cap - p ) is p - Plo for both caps where
+   // p <= mid, hence there the closing transition equals the interior one,
+   // i.e., the successor of the move in f_F[ t ] (if the bounds have kept
+   // it); if the minimum of the latter over [ Plo , min( sd_hi , mid ) ] is
+   // before the right end, it is a local, hence global, minimum of the
+   // closing transition, which is convex, and this need not be re-run. The
+   // successors of each state of f_F[ t - 1 ] are contiguous in f_F[ t ],
+   // after the runs of one instant, in the order of the states
+   const double mid = 0.5 * ( Plo + sd_hi );
+   const double rr = std::min( sd_hi , mid );
+   const auto & Ft = f_F[ t ];
+   const auto & lkt = f_link[ t ];
+   std::size_t j = 0;
    for( std::size_t i = 0 ; i < f_F[ t - 1 ].size() ; ++i ) {
+    while( ( j < Ft.size() ) &&
+           ( ( f_tau[ t ][ j ] == 1 ) || ( lkt[ j ].back < i ) ) )
+     ++j;
+    std::size_t je = j;
+    while( ( je < Ft.size() ) && ( f_tau[ t ][ je ] > 1 ) &&
+           ( lkt[ je ].back == i ) )
+     ++je;
     const Index tau = f_tau[ t - 1 ][ i ] + 1;   // this closing period is on
     if( tau < mut ) continue;                    // run too short to shut down
     m_moves.clear();
     on_moves( t , f_link[ t - 1 ][ i ].lab , m_moves );
     for( std::size_t k = 0 ; k < m_moves.size() ; ++k ) {
      const OnMove & mv = m_moves[ k ];
+     const OnLink lk{ mv.lab , i , 0 , mv.tag , mv.win_up , mv.win_down };
+     // the successor is known by its label, tag and window, if no other
+     // move out of the state has the same ones
+     const auto same = [ & ]( const OnLink & a ) {
+      return( ( a.lab == lk.lab ) && ( a.move == lk.move ) &&
+              ( a.win_up == lk.win_up ) && ( a.win_down == lk.win_down ) );
+      };
+     std::size_t h = je , nh = 0;
+     for( std::size_t g = j ; g < je ; ++g )
+      if( same( lkt[ g ] ) ) {
+       h = g;
+       ++nh;
+       }
+     for( std::size_t k2 = 0 ; k2 < m_moves.size() ; ++k2 )
+      if( ( k2 != k ) && same( OnLink{ m_moves[ k2 ].lab , i , 0 ,
+                                       m_moves[ k2 ].tag ,
+                                       m_moves[ k2 ].win_up ,
+                                       m_moves[ k2 ].win_down } ) )
+       ++nh;
+     if( ( h < je ) && ( nh == 1 ) && ( rr >= Plo - 1e-12 ) ) {
+      const auto vp = min_over( Ft[ h ] , Plo , std::max( rr , Plo ) );
+      if( ( vp.first < TUEDPINF ) &&
+          ( ( sd_hi <= mid ) || ( vp.second < rr - 1e-9 ) ) ) {
+       upd( shut_label( t , mv.lab ) , vp.first , tau , vp.second , lk );
+       continue;
+       }
+      }
      // acap = sd_hi (shut-down band)
      if( ! move_step( f_F[ t - 1 ][ i ] , t , mv , Plo , sd_hi , sd_hi ,
                       Fsd ) )
       continue;
      auto [ v , p ] = min_over( Fsd , Plo , sd_hi );
-     upd( shut_label( t , mv.lab ) , v , tau , p ,
-          OnLink{ mv.lab , i , 0 , mv.tag , mv.win_up , mv.win_down } );
+     upd( shut_label( t , mv.lab ) , v , tau , p , lk );
      }
     }
    // tau == 1 (mut == 1: start-up and shut-down in the same period) is not
@@ -1619,7 +1788,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
 #if TUEDPS_PROFILE
  // CLEAN-REFERENCE on-run (TUEDPS_CLEANREF): propagate a pure all-on run
  // two ways from the SAME clean input each step: (1) the solver's
- // sliding_min_corr (mpQP if TUEDPS_MPQP), (2) a dense-grid BRUTE of the
+ // sliding_min_corr, (2) a dense-grid BRUTE of the
  // identical formula min_q[F(q)+reserve_reward(min(A,B))]. Reveals the
  // true per-transition drift (breaks the out=Gmin self-consistency).
  if( TUEDPS_ENV( "TUEDPS_CLEANREF" ) ) {
@@ -1687,12 +1856,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
      if( vm < TUEDPINF ) { const double dd = std::abs( vm - nf[ i ] );
       if( dd > maxdev ) { maxdev = dd; mx = p; } } } }
    std::cerr.precision( 10 );
-   std::cerr << "CLEANREF t=" << t << " maxdev(mpQP-brute)=" << maxdev
+   std::cerr << "CLEANREF t=" << t << " maxdev(corr-brute)=" << maxdev
              << " at p=" << mx << " |Fprev|=" << Fprev.size()
              << " |outM|=" << outM.size() << "\n";
    cf = nf;   // propagate the CLEAN (brute) F
    if( maxdev > crstop ) {
-    std::cerr << "CLEANREF STOP: mpQP diverges from brute at t=" << t
+    std::cerr << "CLEANREF STOP: corr diverges from brute at t=" << t
               << " by " << maxdev << " at p=" << mx << "\n";
     break; }
    }

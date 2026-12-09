@@ -696,8 +696,8 @@ void NuclearUnitExtDPSolver::prepare_completion_bound(
 
 /*--------------------------------------------------------------------------*/
 
-bool NuclearUnitExtDPSolver::completion_bound( Index t , Index lab ,
-                                               const PQFun & F ,
+bool NuclearUnitExtDPSolver::completion_bound( Index t , Index ,
+                                               Index lab , const PQFun & F ,
                                                const OnSlot & m ,
                                                double lev ) const
 {

@@ -86,10 +86,18 @@
  * the cap of the reserve band of instant \f$ h \f$ lowered to
  * \f$ P^{sd}_{h+1} \f$; this requires recomputing (1) at \f$ h \f$ (or
  * adjusting (2), for \f$ \tau = 1 \f$) when a reserve cost is negative and
- * the cap is below \f$ P^{mx}_h \f$. The minimum in (1) is the transition (4)
+ * the cap is below \f$ P^{mx}_h \f$. The recomputation of a move is not
+ * needed when the minimum of the state it gives at \f$ h \f$ by (1), if the
+ * bounds have kept it, over \f$ [ P^{mn}_h , \min\{ P^{sd}_{h+1} , \bar{p}
+ * \} ] \f$, with \f$ \bar{p} = ( P^{mn}_h + P^{sd}_{h+1} ) / 2 \f$, is
+ * attained before the right end of the interval, or if \f$ P^{sd}_{h+1}
+ * \leq \bar{p} \f$: the band \f$ \min\{ p - P^{mn}_h , K - p \} \f$ is
+ * \f$ p - P^{mn}_h \f$ for both caps where \f$ p \leq \bar{p} \f$, hence
+ * there the two functions coincide, and a local minimum of the convex
+ * function recomputed is its minimum. The minimum in (1) is the transition (4)
  * of ThermalUnitDPSolverBase, computed by
- * ThermalUnitDPSolverBase::sliding_min_corr() (exactly, save for the parts
- * that it interpolates; see there). Note that the ramp terms of the reserve
+ * ThermalUnitDPSolverBase::sliding_min_corr(), exactly. Note that the ramp
+ * terms of the reserve
  * band are always those of the ramp of the step, also when the window of the
  * move is narrower. The second set in (4) is the shut-down at
  * \f$ h = t - \tau^- \f$ followed by \f$ \tau^- \f$ idle instants, which
@@ -145,14 +153,21 @@
  * discarded if another state \f$ ( \tau' , \ell' , F' ) \f$ at \f$ t \f$ has
  * \f$ F' \leq F \f$ everywhere on the domain of \f$ F \f$, a label
  * \f$ \ell' \f$ at least as good as \f$ \ell \f$ [see label_dominates()], and
- * either \f$ \tau , \tau' \geq \tau^+ \f$ or \f$ \tau' = \tau \f$ (or, if
- * trim_domination(), \f$ \tau' \geq \tau \f$). This rule is exact. In fact,
+ * either \f$ \tau , \tau' \geq \tau^+ \f$ or \f$ \tau' \geq \tau \f$ (also
+ * when \f$ \tau < \tau^+ \f$, i.e., an older run dominates a younger one
+ * that has not yet reached the minimum up time). This rule is exact. In fact,
  * the moves, the start-ups and the shut-downs out of a state depend only on
  * \f$ t \f$, on its label and on the power, and on the run-length only
  * through the condition \f$ \tau \geq \tau^+ \f$ of (3), which \f$ \tau' \f$
- * satisfies whenever \f$ \tau \f$ does. Furthermore, a label at least as good
- * allows any sequence of moves of the other one, landing in labels that are
- * again at least as good, and (1) is monotone in
+ * satisfies, at \f$ t \f$ and at every later instant of the run, whenever
+ * \f$ \tau \f$ does. The value (3) of a shut-down at \f$ t \f$, in which
+ * \f$ \widetilde F \f$ differs from \f$ F \f$ by a different amount for each
+ * state (by the start-up band for \f$ \tau = 1 \f$), is read before the
+ * domination at \f$ t \f$, which therefore only acts on the continuations
+ * of the run after \f$ t \f$. Furthermore, a label at least as good allows
+ * any sequence of moves of the other one, landing in labels that are again
+ * at least as good, and (1), as well as the recomputation of (1) in (3), is
+ * monotone in
  * \f$ F^{\tau-1,\ell}_{t-1} \f$. Hence, any completion of a schedule through
  * \f$ ( \tau , \ell , p ) \f$ is also a completion through
  * \f$ ( \tau' , \ell' , p ) \f$, at no greater cost, and the optimal value
@@ -208,26 +223,84 @@
  * \f$ U \f$, which is not smaller than the optimal value, the optimal value
  * (6) does not change. The argument is pointwise, and it would also allow to
  * cut the domain of a state to the sublevel set
- * \f$ \{ p : F( p ) \leq U - L_t \} \f$; this is not done, since the parts
- * of the transitions that are interpolated [see
- * ThermalUnitDPSolverBase::sliding_min_corr()] depend on the domain, and the
- * values of the states that survive would then change in the last digits,
- * for few states less. This
+ * \f$ \{ p : F( p ) \leq U - L_t \} \f$, which is not done. This
  * matters when the prices make the unit costly: a unit that stays off has
  * \f$ U \leq 0 \f$ from the first instant at which it can be off, and
- * \f$ L_t \f$ close to 0, so that almost no on-state survives. A derived
- * unit may refine \f$ L_t \f$ by a bound that depends on the label and on
- * the output [see completion_bound()]: once more than 256 on-states are
- * kept at an instant, prepare_completion_bound() is called, and from then on
- * a state is also removed when that bound, plus \f$ F \f$, exceeds
- * \f$ U \f$ at every point of its domain.
+ * \f$ L_t \f$ close to 0, so that almost no on-state survives.
+ *
+ * Moreover, \f$ L_t \f$ is refined by a bound that depends on the
+ * run-length of the state [see completion_bound()], the cost-to-go of a
+ * relaxation that keeps the commitment with its minimum up and down times,
+ * its start-up and shut-down costs and its fixings, and drops the ramps,
+ * i.e., the coupling between the outputs of different instants: an instant
+ * on costs
+ * \f[
+ *   \underline{c}^{on}_s = \min_{ P^{mn}_s \leq p \leq P^{mx}_s } \bigl(
+ *     f_s( p ) + g_s( p , \min\{ p - P^{mn}_s , P^{mx}_s - p \} ) \bigr) +
+ *     \min\{ 0 , \underline{c}^{mv}_s \}
+ * \f]
+ * (\f$ + \infty \f$ if the commitment is fixed off at \f$ s \f$) and an
+ * instant off costs 0. Let \f$ R_{T-1} = O_{T-1} = 0 \f$, \f$ O_s = 0 \f$
+ * for \f$ s \geq T \f$ and, backwards for \f$ k = T - 2 , \ldots , 0 \f$,
+ * \f{align*}{
+ *   R_k &= \min\bigl\{ \, \underline{c}^{on}_{k+1} + R_{k+1} \, , \;
+ *     c^{sd}_{k+1} + O_{k+\tau^-} \, \bigr\} \, , \\
+ *   O_k &= \min\Bigl\{ \, O_{k+1} \, , \; c^{su}_{k+1} + \sum_{ s = k + 1
+ *     }^{ e } \underline{c}^{on}_s + R_e \, \Bigr\} \, , \quad
+ *     e = \min\{ k + \tau^+ , T - 1 \} \, ,
+ * \f}
+ * where the shut-down is \f$ + \infty \f$ if the commitment is fixed on at
+ * one of \f$ k + 1 , \ldots , \min\{ k + \tau^- , T - 1 \} \f$, and so is
+ * \f$ O_{k+1} \f$ in the minimum if it is fixed on at \f$ k + 1 \f$. Then
+ * \f$ R_k \f$ is not larger than the cost of the instants after \f$ k \f$
+ * of any schedule that is on at \f$ k \f$ and may shut down after
+ * \f$ k \f$, and \f$ O_k \f$ than that of any schedule that is off at
+ * \f$ k \f$ and may start up at \f$ k + 1 \f$, since the reward of the
+ * reserves is not positive and not increasing in the band. A state
+ * \f$ ( \tau , \ell , F ) \f$ at \f$ t \f$ must stay on until its run
+ * reaches \f$ \tau^+ \f$, hence the cost of its completion is at least
+ * \f[
+ *   L_t( \tau ) = \sum_{ s = t + 1 }^{ k } \underline{c}^{on}_s + R_k \, ,
+ *   \quad k = \min\{ \, t + \max\{ 0 , \tau^+ - \tau \} \, , \, T - 1 \,
+ *   \} \, ,
+ * \f]
+ * which is not smaller than \f$ L_t \f$, since in the relaxation each
+ * instant costs at least its term in \f$ L_t \f$, and the state is
+ * removed if \f$ \min_p F( p ) + L_t( \tau ) > U \f$ (with the same
+ * tolerance, and \f$ L_t( \tau ) \f$ lowered by a bound on the rounding of
+ * its sums). The values \f$ R_k \f$ and \f$ O_k \f$ and the prefix sums of
+ * \f$ \underline{c}^{on}_s \f$ are computed in \f$ O( T ) \f$ at the first
+ * instant that has states to bound in a run [see prepare_completion_bound()
+ * and completion_bound_after()]. A derived unit may replace this bound by one
+ * that depends on its labels and on the output: NuclearUnitExtDPSolver does,
+ * and it prepares its own once more than 256 on-states are kept at an
+ * instant; from then on a state is also removed when that bound, plus
+ * \f$ F \f$, exceeds \f$ U \f$ at every point of its domain.
+ *
+ * Neither bound sees the ramps. Hence, from the first instant of a run at
+ * which more than 4 on-states are bounded, the bounding also uses the
+ * cost-to-go \f$ W^{on}_t \f$ of the relaxation of
+ * ThermalUnitDPSolverBase::build_ramp_ctg(), which keeps the ramps and the
+ * start-up and shut-down costs and drops the minimum up and down times
+ * (with the band of the reserves capped by the half sum of the ramps, i.e.,
+ * with no intervals, which would cost more than the states they remove):
+ * \f$ W^{on}_t( p ) \f$ is not larger than the cost of any completion of
+ * the power \f$ p \f$ at \f$ t \f$, of every label, hence a state is
+ * removed if \f$ \min_p ( F( p ) + W^{on}_t( p ) ) > U \f$ and otherwise
+ * its domain is cut to the sublevel set \f$ \{ p : F( p ) + W^{on}_t( p )
+ * \leq U \} \f$ (with the same tolerance, and \f$ W^{on}_t \f$ lowered by a
+ * bound on its rounding), which is an interval since \f$ F + W^{on}_t \f$
+ * is convex. The cut is exact by the same pointwise argument: a schedule
+ * through a power that is cut costs more than \f$ U \f$, the values of the
+ * states on the parts that are kept do not change, the transitions being
+ * exact, and a shut-down read from a state that has been cut costs more
+ * only if the one it replaces costs more than \f$ U \f$.
  *
  * The minimum up and down times are taken to be at least 1, as in
  * ThermalUnitBlock, and therefore the value (6) is the optimal value of the
  * rows of ThermalUnitBlock, with the exceptions stated in
  * ThermalUnitDPSolverBase.h (a ReferenceSchedule and the fixed Variable other
- * than the commitment and the design, which are refused, and the parts of the
- * transitions computed by interpolation).
+ * than the commitment and the design, which are refused).
  *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
@@ -314,7 +387,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   *   their whole domain;
   *
   * - trimmed: the comparisons that removed a part of the domain of a
-  *   state;
+  *   state, and the states whose domain the bounding has cut;
   *
   * - bounded: the states removed by the bounding, because no completion
   *   of theirs costs less than a feasible schedule
@@ -522,23 +595,35 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  * methods below are those that the bounding of this DP adds to them.
  *  @{ */
 
- /// prepares the bound of completion_bound(), at the start of a run
- /** Called by run_DP() before the first instant with, for each instant,
-  * the reward of the reserves on the whole band (empty if none is
-  * rewarded) and the constant that being on adds for the reactive power. */
+ /// prepares the bound of completion_bound(), in the course of a run
+ /** Called by run_DP(), at most once per run, at the first instant at which
+  * more than completion_bound_after() on-states are bounded, with, for each
+  * instant, the reward of the reserves on the whole band (empty if none is
+  * rewarded) and the constant that being on adds for the reactive power.
+  * The default computes the values \f$ R_k \f$, \f$ O_k \f$ and the prefix
+  * sums of \f$ \underline{c}^{on}_s \f$ of the file comment, in
+  * \f$ O( T ) \f$. */
  virtual void prepare_completion_bound( const std::vector< PQFun > & disc ,
-                                        const std::vector< double > & qd ) {}
+                                        const std::vector< double > & qd );
 
  /// whether the schedules through an on-state may cost at most \p lev
  /** Returns false if a lower bound on the cost of any schedule that goes
-  * through the on-state at \p t with label \p lab, value function \p F
-  * and minimum \p m, its completion included, is larger than \p lev; the
-  * bounding then removes the state, on top of the bound of the file
-  * comment. The default true removes nothing. */
- virtual bool completion_bound( Index t , Index lab , const PQFun & F ,
-                                const OnSlot & m , double lev ) const {
-  return( true );
-  }
+  * through the on-state at \p t with run-length \p tau, label \p lab,
+  * value function \p F and minimum \p m, its completion included, is
+  * larger than \p lev; the bounding then removes the state, on top of the
+  * bound \f$ L_t \f$ of the file comment. The default is the test of
+  * \f$ \min_p F( p ) + L_t( \tau ) \f$ of the file comment. */
+ virtual bool completion_bound( Index t , Index tau , Index lab ,
+                                const PQFun & F , const OnSlot & m ,
+                                double lev ) const;
+
+ /// the number of on-states above which the bound is prepared
+ /** The bound of completion_bound() is prepared [see
+  * prepare_completion_bound()] and used from the first instant of a run at
+  * which more than this number of on-states are bounded. The default 0,
+  * for a bound that costs \f$ O( T ) \f$ to prepare, uses it from the
+  * first instant with an on-state. */
+ virtual std::size_t completion_bound_after( void ) const { return( 0 ); }
 
  /// the intervals of [ a , b ] where G is not larger than F
  static void not_larger( const PQFun & F , const PQFun & G , double a ,
@@ -620,6 +705,16 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// them, with the range of the outputs where it is allowed [see run_DP()]
  std::vector< double > f_lbsuf;
  std::vector< PieceQuad > f_hold;
+
+ /// the bound of completion_bound() [see prepare_completion_bound()]:
+ /// f_ctg_ps[ s ] is the sum of \f$ \underline{c}^{on}_r \f$ over the
+ /// instants r < s that can be on, f_ctg_blk[ s ] the first instant
+ /// \f$ \geq s \f$ that cannot (T if none), f_ctg_R[ k ] is \f$ R_k \f$,
+ /// and f_ctg_eps the bound on the rounding of the sums
+ std::vector< double > f_ctg_ps;
+ std::vector< Index > f_ctg_blk;
+ std::vector< double > f_ctg_R;
+ double f_ctg_eps{ 0 };
 
  // -- OFF-side values -------------------------------------------------- //
  // the arrays indexed by time and off label are flat, entry t * E + e with
