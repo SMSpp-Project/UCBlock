@@ -17,6 +17,12 @@
 #   least to the extent in which they are needed by the parts of SMS++       #
 #   used by the UCBlock project.                                             #
 #                                                                            #
+#   The headers of PBeFS and of ADS (ThermalUnitDPSolver runs its economic   #
+#   dispatches on a pool of threads of ADS) are found here at $(PBeFS_ROOT)  #
+#   and $(ADS_ROOT), set in extlib/makefile-default-paths-* (overridable     #
+#   via extlib/makefile-paths); only ThermalUnitDPSolver.cpp uses them,      #
+#   hence they are not in $(UCBckINC).                                       #
+#                                                                            #
 #   Input:  $(CC)       = compiler command                                   #
 #           $(SW)       = compiler options                                   #
 #           $(SMS++INC) = the -I$( core SMS++ directory )                    #
@@ -38,6 +44,10 @@
 UCBckINCdir = $(UCBckDIR)/include
 UCBckSRCdir = $(UCBckDIR)/src
 UCBckOdir = $(UCBckDIR)/obj
+
+# the headers of PBeFS and of ADS: $(libPBeFSINC) and $(libADSINC)
+include $(UCBckDIR)/../extlib/makefile-libPBeFS
+include $(UCBckDIR)/../extlib/makefile-libADS
 
 # macros to be exported- - - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -200,7 +210,7 @@ $(UCBckOdir)/ThermalUnitDPSolver.o: \
         $(UCBckINCdir)/ThermalUnitDPSolverBase.h \
         $(UCBckINCdir)/ThermalUnitBlock.h $(SMS++OBJ)
 	$(CC) -c $(UCBckSRCdir)/ThermalUnitDPSolver.cpp -o $@ \
-	$(SMS++INC) $(UCBckINC) $(SW)
+	$(SMS++INC) $(UCBckINC) $(libPBeFSINC) $(libADSINC) $(SW)
 
 $(UCBckOdir)/ThermalUnitExtDPSolver.o: \
 	$(UCBckSRCdir)/ThermalUnitExtDPSolver.cpp \

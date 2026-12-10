@@ -57,6 +57,14 @@ if (NOT hasParent)
     find_package(SMS++ REQUIRED)
 endif ()
 
+# PBeFS, the library of parallel best-first searches, and ADS, on which its
+# parallel searches run and whose pool of threads runs the economic
+# dispatches of ThermalUnitDPSolver: only their headers are used, so nothing
+# of them is linked, nor needed by whoever finds the module [see
+# cmake/PBeFS.cmake]
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/PBeFS.cmake)
+ucb_fetch_pbefs()
+
 # ----- Configuration header ------------------------------------------------ #
 # This will generate a *Config.h header in the build directory.
 configure_file(cmake/${modName}Config.h.in ${modName}Config.h)
@@ -145,14 +153,8 @@ target_include_directories(
 # on this library.
 target_link_libraries(${modName} PUBLIC ${modNamespace}::SMS++)
 
-# FastFlow, which src/ThermalUnitDPSolver.cpp includes: inside the umbrella it
-# comes with the build interface of SMS++, which an installed SMS++ does not
-# carry, so that a build of this module alone fetches it [see FastFlow.cmake of
-# SMS++]
-if (NOT hasParent)
-    smspp_fetch_fastflow()
-    target_include_directories(${modName} PRIVATE ${fastflow_SOURCE_DIR})
-endif ()
+target_include_directories(${modName} SYSTEM PRIVATE
+        ${pbefs_SOURCE_DIR}/include ${ads_SOURCE_DIR}/include)
 
 # This alias is defined so that executables in this same project can use
 # the library with this notation.

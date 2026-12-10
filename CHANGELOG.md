@@ -137,6 +137,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the economic dispatches that `ThermalUnitDPSolver` (hence
+  `NuclearUnitDPSolver`) solves in parallel in `compute_EDPs()` and in the
+  wavefront of `lazy_path()` run on a pool of threads, an executor that the
+  Solver makes at its first parallel solve and keeps for all the others,
+  made again only when `intMaxThread` changes, which counts its threads
+  with the caller (1 serial, k > 1 the caller and k - 1 threads more, 0 one
+  per core); `intParMinN` is unchanged, and so are the values and the
+  schedules for every `intMaxThread`; the headers of the executor are
+  fetched at configuration time [see the README], and FastFlow is no
+  longer used
+
 - `ThermalUnitDPSolver` solves the economic dispatches of its on nodes by a
   single solver whose buffers are those of the longest run, one per worker
   when they run in parallel, and solves again those of the on-runs of the

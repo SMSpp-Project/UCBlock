@@ -58,11 +58,12 @@
 
 #define TUDPS_PARALLEL 1
 /* If TUDPS_PARALLEL > 0, the (independent) per-ON-node Economic Dispatch
- * solves in compute_EDPs() can be run in parallel with FastFlow; the actual
- * number of workers is controlled at run time by the intMaxThread parameter
- * (1, the default, = serial; k > 1 = k workers, at most the number of cores;
- * 0 = one per core, see ThinComputeInterface::max_thread()). Set to 0 in
- * build setups where FastFlow is not available. */
+ * solves in compute_EDPs() and lazy_path() can be run in parallel on the
+ * pool of threads that the solver owns; the number of its threads is
+ * controlled at run time by the intMaxThread parameter (1, the default, =
+ * serial; k > 1 = k threads, the caller included, at most the number of
+ * cores; 0 = one per core, see ThinComputeInterface::max_thread()). Set to 0
+ * for a build in which the solver starts no thread. */
 
 #ifndef TUDPS_PAR_MIN_N
  #define TUDPS_PAR_MIN_N 768
@@ -75,10 +76,6 @@
  * the ComputeConfig to override it per solver instance (0 forces the parallel
  * path on every horizon), or override this compile-time default with
  * -DTUDPS_PAR_MIN_N=<n>. */
-
-#if TUDPS_PARALLEL
-namespace ff { class ParallelFor; }  // forward declaration (FastFlow)
-#endif
 
 /*--------------------------------------------------------------------------*/
 /*----------------------------- NAMESPACE ----------------------------------*/
@@ -475,9 +472,9 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /** @name Constructor and destructor
  * @{ */
 
- ThermalUnitDPSolver( void );  // defined in the .cpp (pimpl'd FastFlow)
+ ThermalUnitDPSolver( void );  // defined in the .cpp (pimpl'd pool)
 
- ~ThermalUnitDPSolver() override;  // defined in the .cpp (pimpl'd FastFlow)
+ ~ThermalUnitDPSolver() override;  // defined in the .cpp (pimpl'd pool)
 
 /** @} ---------------------------------------------------------------------*/
 /*--------------------- DERIVED METHODS OF BASE CLASS ----------------------*/
@@ -508,7 +505,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  enum int_par_type_TUDPS {
   intParMinN = intLastAlgPar , ///< min time horizon for the parallel DP path
   /**< The per-ON-node Economic Dispatch sweep in compute_EDPs() is run in
-   * parallel (over the FastFlow workers set by intMaxThread) only when the
+   * parallel (over the threads of the pool set by intMaxThread) only when the
    * time horizon is at least intParMinN; below it the thread-dispatch
    * overhead is not amortised and the solver stays serial. Defaults to the
    * compile-time TUDPS_PAR_MIN_N; set it to 0 to force the parallel path on
@@ -1059,9 +1056,21 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
- /// prepares the \p nw > 1 workers of the economic dispatches: the
- /// ParallelFor, their solvers and their scratch
+ /// prepares the \p nw > 1 workers of the economic dispatches: the pool
+ /// of threads, their solvers and their scratch
  void make_workers( long nw );
+
+/*--------------------------------------------------------------------------*/
+
+ /// the economic dispatches of the nodes \p nd( i ), for i = 0 , ... ,
+ /// \p n - 1, on \p nw > 1 threads of the pool [see make_workers()]
+ /** Each of the \p nw calls of the pool is a worker w, with its solver
+  * f_wed[ w ] and its scratch f_tcost[ w ], that takes the indices one at a
+  * time from a counter until there is none left, and skips those whose
+  * \p nd( i ) is nullptr; each node writes only its own arcs, hence the
+  * arcs are those of the serial sweep whatever the threads. */
+ template< class F >
+ void parallel_eds( std::size_t n , long nw , F && nd );
 
 /*--------------------------------------------------------------------------*/
 
@@ -1258,12 +1267,13 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_ndom{ 0 };
 
 #if TUDPS_PARALLEL
- /// FastFlow parallel-for engine for compute_EDPs(), one per solver instance
- /// (created on first parallel use); its worker threads are reused across
- /// re-solves, and the per-worker cost scratch lives in f_tcost, the
- /// instants of the sweeps of each worker in f_tsteps
- std::unique_ptr< ff::ParallelFor > f_pf;
- long f_pf_nw{ 0 };  ///< the workers of f_pf
+ /// the pool of threads of the solver, an executor defined in the .cpp,
+ /// made at the first parallel solve with the threads that intMaxThread
+ /// asks for, the caller included, and made again only if these change;
+ /// its threads are reused across the solves, and the cost scratch of each
+ /// worker lives in f_tcost, the instants of its sweeps in f_tsteps
+ struct Pool;
+ std::unique_ptr< Pool > f_pool;
  std::vector< std::vector< double > > f_tcost;
  std::vector< unsigned long > f_tsteps;
  std::mutex f_st_mutex;  ///< guards the counters of the states of the workers

@@ -73,17 +73,9 @@
 #endif
 
 #if TUDPS_PARALLEL
+ #include <atomic>
  #include <thread>
- #include <ff/parallel_for.hpp>
- // keep this include: ff/pipeline.hpp forward-declares the isa2a_get*set()
- // helpers as static and uses them in ff_pipeline members, but their
- // definitions live in ff/graph_utils.hpp, which only ff/ff.hpp pulls in.
- // GCC/Clang tolerate the undefined static (the calling members are never
- // emitted here), but MSVC rejects it with C2129. Including the definitions
- // here is harmless everywhere (the header is include-guarded and
- // self-contained), so it is kept unconditional rather than guarded on the
- // compiler/platform
- #include <ff/graph_utils.hpp>
+ #include "ADS/parallel/ThreadPool.h"
 #endif
 
 /*--------------------------------------------------------------------------*/
@@ -104,10 +96,16 @@ SMSpp_insert_in_factory_cpp_0( ThermalUnitDPSolver );
 /*--------------------------- Solver INTERFACE -----------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#if TUDPS_PARALLEL
+// the pool of threads of the solver, the caller included
+struct ThermalUnitDPSolver::Pool : ADS::ThreadPool {
+ using ADS::ThreadPool::ThreadPool;
+ };
+#endif
+
 // defined here (not in the header) so that the destructor of the pimpl'd
-// ff::ParallelFor, which the constructor also needs should it throw, is
-// instantiated where the type is complete, and the header can be included
-// by whoever does not see FastFlow
+// pool, which the constructor also needs should it throw, is instantiated
+// where the type is complete, and the header needs no header of the pool
 
 ThermalUnitDPSolver::ThermalUnitDPSolver( void ) {}
 
@@ -848,12 +846,10 @@ void ThermalUnitDPSolver::compute_EDPs( void )
  const long nw = workers();
  if( nw > 1 ) {
   make_workers( nw );
-  f_pf->parallel_for_thid( 0 , long( f_non ) , 1 , 0 ,
-   [ & ]( const long i , const int thid ) {
-    auto & nd = v_on_nodes[ i ];
-    if( ! nd.v_arcs.empty() )   // else unreachable: nothing to do
-     f_tsteps[ thid ] += solve_node( *f_wed[ thid ] , nd , f_tcost[ thid ] );
-    } , nw );
+  parallel_eds( f_non , nw , [ this ]( std::size_t i ) -> node * {
+   auto & nd = v_on_nodes[ i ];   // if no arcs, unreachable: nothing to do
+   return( nd.v_arcs.empty() ? nullptr : & nd );
+   } );
   for( auto s : f_tsteps )
    f_ed_steps += s;
   }
@@ -973,16 +969,14 @@ long ThermalUnitDPSolver::workers( void ) const
 void ThermalUnitDPSolver::make_workers( long nw )
 {
 #if TUDPS_PARALLEL
- // the ParallelFor (hence its worker threads) is created once per solver
- // instance and reused: re-creating it per call would spawn/join threads
- // every time and tank performance. blocking workers (default) sleep idle.
- // It has the workers that are asked for, not one per core, which on a
- // machine with many cores would cost more than the sweeps of a short
- // horizon, and it is made again if more are asked later
- if( ( ! f_pf ) || ( f_pf_nw < nw ) ) {
-  f_pf.reset();
-  f_pf = std::make_unique< ff::ParallelFor >( nw );
-  f_pf_nw = nw;
+ // the pool (hence its threads) is made once per solver and reused by
+ // every solve, its idle threads going to sleep after a while; it
+ // has the threads that are asked for, the caller included, not one per
+ // core, which on a machine with many cores would cost more than the sweeps
+ // of a short horizon, and it is made again only if intMaxThread changes
+ if( ( ! f_pool ) || ( long( f_pool->concurrency() ) != nw ) ) {
+  f_pool.reset();
+  f_pool = std::make_unique< Pool >( std::size_t( nw ) );
   }
  // one ED solver and one cost scratch per worker, reused across calls and
  // iterations
@@ -996,6 +990,26 @@ void ThermalUnitDPSolver::make_workers( long nw )
 #endif
 
  }  // end( ThermalUnitDPSolver::make_workers )
+
+/*--------------------------------------------------------------------------*/
+
+template< class F >
+void ThermalUnitDPSolver::parallel_eds( std::size_t n , long nw , F && nd )
+{
+#if TUDPS_PARALLEL
+ // the calls of bulk() are tasks, which a thread may run one after the
+ // other: the call w is the worker w, whose solver and scratch no other
+ // call touches, and the nodes go to whichever worker asks first
+ std::atomic< std::size_t > next{ 0 };
+ f_pool->bulk( std::size_t( nw ) , [ & ]( std::size_t w ) {
+  for( std::size_t i ;
+       ( i = next.fetch_add( 1 , std::memory_order_relaxed ) ) < n ; )
+   if( node * v = nd( i ) )
+    f_tsteps[ w ] += solve_node( *f_wed[ w ] , *v , f_tcost[ w ] );
+  } );
+#endif
+
+ }  // end( ThermalUnitDPSolver::parallel_eds )
 
 /*--------------------------------------------------------------------------*/
 
@@ -1394,13 +1408,9 @@ void ThermalUnitDPSolver::lazy_path( void )
     grp.push_back( & nd );
    }
 #if TUDPS_PARALLEL
-  if( ( nw > 1 ) && ( grp.size() > 1 ) ) {
-   f_pf->parallel_for_thid( 0 , long( grp.size() ) , 1 , 0 ,
-    [ & ]( const long g , const int thid ) {
-     f_tsteps[ thid ] += solve_node( *f_wed[ thid ] , *grp[ g ] ,
-				     f_tcost[ thid ] );
-     } , std::min< long >( nw , long( grp.size() ) ) );
-   }
+  if( ( nw > 1 ) && ( grp.size() > 1 ) )
+   parallel_eds( grp.size() , std::min< long >( nw , long( grp.size() ) ) ,
+		 [ & grp ]( std::size_t g ) { return( grp[ g ] ); } );
   else
 #endif
    for( auto nd : grp )
