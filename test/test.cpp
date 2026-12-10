@@ -13651,7 +13651,11 @@ static double relaxation_value( ThermalUnitBlock * tub )
  * Modification, but the on-arcs ( h , T ) and the off-arc ( T , T + 1 ),
  * which no schedule gives (its last run ends at T + 1) and which are the
  * same as ( h , T + 1 ): with all of them, the optimum and the value of
- * the continuous relaxation are those of the DP formulation. Last, a unit
+ * the continuous relaxation are those of the DP formulation, the latter
+ * being the optimum, as the costs are linear. The same with priced
+ * primary and secondary reserves, whose rows of the runs make the
+ * continuous relaxation that of the convex hull of the schedules also
+ * when the reserve is worth more than the output. Last, a unit
  * on before the horizon whose runs out of the source of the two paths are
  * both infeasible, and another one is not: the first arcs keep a path by
  * the latter, and the restricted formulation is feasible. */
@@ -13659,8 +13663,9 @@ static double relaxation_value( ThermalUnitBlock * tub )
 static void test_thermal_DP_restricted( void )
 {
  const Index T = 6;
- auto make = []( int initUD , double initP ) {
-  return( new_TU_vec( T , { { "MinPower" , { 2 , 2 , 2 , 2 , 2 , 2 } } ,
+ auto make = []( int initUD , double initP , bool res ) {
+  std::vector< std::pair< std::string , std::vector< double > > > vecs = {
+                            { "MinPower" , { 2 , 2 , 2 , 2 , 2 , 2 } } ,
                             { "MaxPower" , { 10 , 10 , 10 , 10 , 10 , 10 } } ,
                             { "StartUpLimit" , { 5 , 5 , 5 , 5 , 5 , 5 } } ,
                             { "ShutDownLimit" , { 5 , 5 , 5 , 5 , 5 , 5 } } ,
@@ -13669,17 +13674,33 @@ static void test_thermal_DP_restricted( void )
                             { "LinearTerm" , { 3 , -4 , -6 , 2 , -5 , 4 } } ,
                             { "ConstTerm" , { 6 , 6 , 6 , 6 , 6 , 6 } } ,
                             { "StartUpCost" , { 10 , 10 , 10 , 10 , 10 ,
-                                                10 } } } ,
-                      initUD , initP , 2 , 2 ) );
+                                                10 } } };
+  if( res ) {
+   vecs.push_back( { "PrimaryRho" , { 0.2 , 0.2 , 0.3 , 0.2 , 0.2 , 0.3 } } );
+   vecs.push_back( { "SecondaryRho" , { 0.1 , 0.2 , 0.1 , 0.2 , 0.1 ,
+                                        0.2 } } );
+   vecs.push_back( { "PrimarySpinningReserveCost" , { -9 , -1 , -12 , -2 ,
+                                                      -8 , -3 } } );
+   vecs.push_back( { "SecondarySpinningReserveCost" , { -4 , -7 , -1 , -6 ,
+                                                        -2 , -5 } } );
+   }
+  auto tub = new_TU_vec( T , vecs , initUD , initP , 2 , 2 );
+  if( res )
+   tub->set_reserve_vars( 3 );
+  return( tub );
   };
  const auto sname = milp_solver( false );
 
- for( const auto & init : std::vector< std::pair< int , double > >{
-                                                  { -3 , 0 } , { 5 , 4 } } ) {
+ struct Init { int ud; double p; bool res; };
+ for( const auto & init : std::vector< Init >{ { -3 , 0 , false } ,
+                                               { 5 , 4 , false } ,
+                                               { -3 , 0 , true } ,
+                                               { 5 , 4 , true } } ) {
   const std::string what = "restricted DP formulation, InitUpDownTime " +
-                           std::to_string( init.first );
-  auto full = make( init.first , init.second );
-  auto tub = make( init.first , init.second );
+                           std::to_string( init.ud ) +
+                           ( init.res ? ", reserves" : "" );
+  auto full = make( init.ud , init.p , init.res );
+  auto tub = make( init.ud , init.p , init.res );
   if( ( ! generate_from_file( full , "TUBCfg-DP.txt" ) ) ||
       ( ! generate_from_file( tub , "TUBCfg-DPRestr.txt" ) ) ) {
    check( false , what + ": cannot read the BlockConfig" );
@@ -13703,11 +13724,11 @@ static void test_thermal_DP_restricted( void )
   struct Arc { int tail; int head; bool on; std::pair< Index , Index > hk; };
   std::vector< Arc > arcs;
   for( const auto & a : Yf )
-   arcs.push_back( { ( a.first == 0 ) && ( init.first > 0 ) ? SRC :
+   arcs.push_back( { ( a.first == 0 ) && ( init.ud > 0 ) ? SRC :
                      ON( a.first ) ,
                      a.second == T + 1 ? SNK : OFF( a.second ) , true , a } );
   for( const auto & a : Ymf )
-   arcs.push_back( { ( a.first == 0 ) && ( init.first <= 0 ) ? SRC :
+   arcs.push_back( { ( a.first == 0 ) && ( init.ud <= 0 ) ? SRC :
                      OFF( a.first ) ,
                      a.second == T + 1 ? SNK : ON( a.second ) , false , a } );
 
@@ -13825,11 +13846,12 @@ static void test_thermal_DP_restricted( void )
     ++added;
     }
   check( added > 0 , what + ": no arc added" );
+  double vf = std::nan( "" );
   if( slv ) {
    if( slv->compute() == Solver::kOK )
     v1 = slv->get_var_value();
    tub->unregister_Solver( slv , true );
-   const auto vf = milp_value( full , sname );
+   vf = milp_value( full , sname );
    check( v0 >= vf - 1e-6 , what + ": the optimum with the first arcs is " +
           str( v0 ) + ", below the " + str( vf ) + " of all of them" );
    check( close( v1 , vf ) , what + ": the optimum with all the arcs is " +
@@ -13844,9 +13866,14 @@ static void test_thermal_DP_restricted( void )
   if( std::isnan( r ) || std::isnan( rf ) )
    std::cout << what << ": no relaxation value (no :MILPSolver of "
              << "LPRelaxBSCfg.txt?), skipped" << std::endl;
-  else
+  else {
    check( close( r , rf ) , what + ": the continuous relaxation with all "
           "the arcs is " + str( r ) + " instead of " + str( rf ) );
+   if( ! std::isnan( vf ) )
+    check( close( rf , vf ) , what + ": the continuous relaxation of the "
+           "DP formulation is " + str( rf ) + ", not its optimum " +
+           str( vf ) );
+   }
 
   delete full;
   delete tub;

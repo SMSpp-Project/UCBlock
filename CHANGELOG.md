@@ -200,6 +200,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- in the DP formulation (3) of `ThermalUnitBlock` with reserves, every run
+  has its own primary and secondary reserves (`pr_h_k_thermal`,
+  `sc_h_k_thermal`, summed into those of the unit by
+  `Eq_Reserve_Const_Thermal`), bound by the fractions of its power
+  (`PrimaryRho_DP_Thermal`, `SecondaryRho_DP_Thermal`) and written in its
+  rows of minimum and maximum power and of ramp, also in the restricted
+  formulation: the rows of the reserves on the commitment and the output
+  of the unit alone left a continuous relaxation weaker than the convex
+  hull of the schedules (below the optimum on 166 of 300 random units with
+  priced reserves, while now on none), so that the S2DW master went below
+  the value of `ThermalUnitDPSolver` and the bundle stopped at an inexact
+  oracle; the optimum is unchanged, as are the formulation without
+  reserves and the other formulations
+
 - `NuclearUnitBlock::set_solution()` and `NuclearUnitExtDPSolver` give the
   indicators of a deep decrease (`deep_low`, `deep_drop`) values that
   satisfy the rows DeepLow, DeepDrop and DeepLink: where the unit is on and

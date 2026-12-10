@@ -168,6 +168,9 @@ ThermalUnitBlock::~ThermalUnitBlock()
  Constraint::clear( PrimaryRho_Const );
  Constraint::clear( SecondaryRho_Const );
  Constraint::clear( Reserve_Const );
+ Constraint::clear( DPPrimaryRho_Const );
+ Constraint::clear( DPSecondaryRho_Const );
+ Constraint::clear( Eq_Reserve_Const );
 
  Constraint::clear( Eq_ActivePower_Const );
  Constraint::clear( Eq_Commitment_Const );
@@ -188,6 +191,8 @@ ThermalUnitBlock::~ThermalUnitBlock()
  Constraint::clear( DPMaxPower_Dyn.rows );
  Constraint::clear( DPRampUp_Dyn.rows );
  Constraint::clear( DPRampDown_Dyn.rows );
+ Constraint::clear( DPPrimaryRho_Dyn.rows );
+ Constraint::clear( DPSecondaryRho_Dyn.rows );
 
  Constraint::clear( Commitment_bound_Const );
  Constraint::clear( StartUp_Binary_bound_Const );
@@ -938,6 +943,41 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
      add_dynamic_variable( l_dp_p , "p_h_k_thermal" );
      }
 
+    // the reserves of the runs, which the reserve rows of the runs bind
+    // as those of the aggregated formulations bind the reserves
+    if( ! f_dp_restricted ) {
+     auto make = [ & ]( std::vector< ColVariable > & v ,
+                        std::vector< ColVariable * > & pv ,
+                        const char * name ) {
+      v.resize( v_P_h_k.size() );
+      for( auto & var : v ) {
+       var.set_type( ColVariable::kNonNegative );
+       pv.push_back( & var );
+       }
+      add_static_variable( v , name );
+      };
+     if( ! v_primary_spinning_reserve.empty() )
+      make( v_pr_h_k , v_dp_pr , "pr_h_k_thermal" );
+     if( ! v_secondary_spinning_reserve.empty() )
+      make( v_sr_h_k , v_dp_sr , "sc_h_k_thermal" );
+     }
+    else {
+     auto make = [ & ]( std::list< ColVariable > & l ,
+                        std::vector< ColVariable * > & pv ,
+                        const char * name ) {
+      l.resize( v_P_h_k.size() );
+      for( auto & var : l ) {
+       var.set_type( ColVariable::kNonNegative );
+       pv.push_back( & var );
+       }
+      add_dynamic_variable( l , name );
+      };
+     if( ! v_primary_spinning_reserve.empty() )
+      make( l_dp_pr , v_dp_pr , "pr_h_k_thermal" );
+     if( ! v_secondary_spinning_reserve.empty() )
+      make( l_dp_sr , v_dp_sr , "sc_h_k_thermal" );
+     }
+
     if( f_cuts ) {
 
      for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
@@ -1357,6 +1397,30 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
       put_row( Eq_ActivePower_Const , t , std::move( vars ) , 0.0 , 0.0 );
      }
+
+     // the reserves, sums of those of the runs: first the primary, then
+     // the secondary
+     const Index nres = ( v_dp_pr.empty() ? 0 : 1 ) +
+                        ( v_dp_sr.empty() ? 0 : 1 );
+     if( nres ) {
+      size_rows( Eq_Reserve_Const , nres * f_time_horizon );
+      Index r = 0;
+      for( Index c = 0 ; c < 2 ; ++c ) {
+       auto & agg = c ? v_secondary_spinning_reserve
+                      : v_primary_spinning_reserve;
+       if( agg.empty() )
+        continue;
+       for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+        vars.push_back( std::make_pair( & agg[ t ] , 1.0 ) );
+        for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+         if( const Index j = dp_pos( i , t ) ; j < v_P_h_k.size() )
+          vars.push_back( std::make_pair( c ? dp_sr( j ) : dp_pr( j ) ,
+                                          -1.0 ) );
+        put_row( Eq_Reserve_Const , r++ , std::move( vars ) , 0.0 , 0.0 );
+        }
+       }
+      add_rows( Eq_Reserve_Const , "Eq_Reserve_Const_Thermal" );
+      }
     }
 
     if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SUSDForm )
@@ -2847,6 +2911,31 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 			  "SecondaryRho_Const_Thermal" );
    }
 
+ // the fractions of the reserves of the runs of the DP formulation
+ if( ( ( AR & FormMsk ) == DPForm ) &&
+     ( ( ! v_dp_pr.empty() ) || ( ! v_dp_sr.empty() ) ) ) {
+  if( ! f_dp_restricted ) {
+   if( ! v_dp_pr.empty() )
+    size_rows( DPPrimaryRho_Const , v_P_h_k.size() );
+   if( ! v_dp_sr.empty() )
+    size_rows( DPSecondaryRho_Const , v_P_h_k.size() );
+   }
+  for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+   dp_rho_rows( i );
+  if( ! f_dp_restricted ) {
+   if( ! v_dp_pr.empty() )
+    add_rows( DPPrimaryRho_Const , "PrimaryRho_DP_Thermal" );
+   if( ! v_dp_sr.empty() )
+    add_rows( DPSecondaryRho_Const , "SecondaryRho_DP_Thermal" );
+   }
+  else {
+   if( ! v_dp_pr.empty() )
+    add_dyn_rows( DPPrimaryRho_Dyn , "PrimaryRho_DP_Thermal" );
+   if( ! v_dp_sr.empty() )
+    add_dyn_rows( DPSecondaryRho_Dyn , "SecondaryRho_DP_Thermal" );
+   }
+  }
+
  // spinning-reserve band constraints (deliverability model)- - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
  // The reserve r_t = pr_t + sr_t must fit the boundary capacity band around
@@ -3577,6 +3666,7 @@ void ThermalUnitBlock::dp_min_power_rows( Index i , DynRows * dst )
   vars.push_back( std::make_pair( dp_y( i ) ,
                                   -get_operational_min_power( t ) ) );
   vars.push_back( std::make_pair( dp_p( j ) , 1.0 ) );
+  dp_add_res( vars , j , -1.0 );
   if( f_dp_restricted )
    put_dyn_row( dst ? * dst : DPMinPower_Dyn , dp_key( i , t ) ,
                 std::move( vars ) , 0.0 , Inf< double >() );
@@ -3608,6 +3698,7 @@ void ThermalUnitBlock::dp_max_power_rows( Index i , DynRows * dst )
    vars.push_back( std::make_pair( dp_y( i ) ,
                                    get_operational_max_power( t ) ) );
   vars.push_back( std::make_pair( dp_p( j ) , -1.0 ) );
+  dp_add_res( vars , j , -1.0 );
   if( f_dp_restricted )
    put_dyn_row( dst ? * dst : DPMaxPower_Dyn , dp_key( i , t ) ,
                 std::move( vars ) , 0.0 , Inf< double >() );
@@ -3638,6 +3729,7 @@ void ThermalUnitBlock::dp_ramp_rows( Index i , bool up , Index & r ,
    vars.push_back( std::make_pair( dp_y( i ) , t == 0 ?
                                    - v_DeltaRampDown[ t ] + f_InitialPower :
                                    -v_DeltaRampDown[ t ] ) );
+  dp_add_res( vars , j , 1.0 );
   if( f_dp_restricted )
    put_dyn_row( dst ? * dst : ( up ? DPRampUp_Dyn : DPRampDown_Dyn ) ,
                 dp_key( i , t ) , std::move( vars ) , -Inf< double >() ,
@@ -3645,6 +3737,44 @@ void ThermalUnitBlock::dp_ramp_rows( Index i , bool up , Index & r ,
   else
    put_row( up ? RampUp_Const : RampDown_Const , r++ , std::move( vars ) ,
             -Inf< double >() , 0.0 );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_add_res( LinearFunction::v_coeff_pair & vars ,
+                                   Index j , double c )
+{
+ if( ! v_dp_pr.empty() )
+  vars.push_back( std::make_pair( dp_pr( j ) , c ) );
+ if( ! v_dp_sr.empty() )
+  vars.push_back( std::make_pair( dp_sr( j ) , c ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_rho_rows( Index i , DynRows * dstp ,
+                                    DynRows * dsts )
+{
+ for( Index c = 0 ; c < 2 ; ++c ) {
+  const auto & rho = c ? v_SecondaryRho : v_PrimaryRho;
+  if( c ? v_dp_sr.empty() : v_dp_pr.empty() )
+   continue;
+  for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
+   const Index t = v_P_h_k[ j ].first;
+   LinearFunction::v_coeff_pair vars;
+   vars.push_back( std::make_pair( dp_p( j ) , rho[ t ] ) );
+   vars.push_back( std::make_pair( c ? dp_sr( j ) : dp_pr( j ) , -1.0 ) );
+   if( f_dp_restricted ) {
+    DynRows * dst = c ? dsts : dstp;
+    put_dyn_row( dst ? * dst : ( c ? DPSecondaryRho_Dyn : DPPrimaryRho_Dyn ) ,
+                 dp_key( i , t ) , std::move( vars ) , 0.0 ,
+                 Inf< double >() );
+    }
+   else
+    put_row( c ? DPSecondaryRho_Const : DPPrimaryRho_Const , j ,
+             std::move( vars ) , 0.0 , Inf< double >() );
+   }
   }
  }
 
@@ -3851,7 +3981,7 @@ void ThermalUnitBlock::dp_add_arcs(
 
  // the arcs, their Variable and the powers of the runs join after those
  // there are, so that the positions of these do not change
- std::list< ColVariable > ny , nym , np;
+ std::list< ColVariable > ny , nym , np , npr , nsr;
  for( const auto & a : on ) {
   const Index i = v_Y_plus.size();
   m_on_arc[ a ] = i;
@@ -3865,6 +3995,14 @@ void ThermalUnitBlock::dp_add_arcs(
     v_P_arc.push_back( i );
     np.emplace_back( nullptr , ColVariable::kNonNegative );
     v_dp_p.push_back( & np.back() );
+    if( ! v_primary_spinning_reserve.empty() ) {
+     npr.emplace_back( nullptr , ColVariable::kNonNegative );
+     v_dp_pr.push_back( & npr.back() );
+     }
+    if( ! v_secondary_spinning_reserve.empty() ) {
+     nsr.emplace_back( nullptr , ColVariable::kNonNegative );
+     v_dp_sr.push_back( & nsr.back() );
+     }
     }
   v_arc_pstart.push_back( v_P_h_k.size() );
   }
@@ -3884,6 +4022,10 @@ void ThermalUnitBlock::dp_add_arcs(
  add_dynamic_variables( l_dp_y , ny , nAM );
  add_dynamic_variables( l_dp_ym , nym , nAM );
  add_dynamic_variables( l_dp_p , np , nAM );
+ if( ! v_primary_spinning_reserve.empty() )
+  add_dynamic_variables( l_dp_pr , npr , nAM );
+ if( ! v_secondary_spinning_reserve.empty() )
+  add_dynamic_variables( l_dp_sr , nsr , nAM );
 
  if( constraints_generated() ) {
   // the coefficients of the new arcs in the static rows, at their end as
@@ -3903,6 +4045,14 @@ void ThermalUnitBlock::dp_add_arcs(
    const Index k = v_Y_plus[ i ].second;
    for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j )
     put( Eq_ActivePower_Const[ v_P_h_k[ j ].first ] , dp_p( j ) , -1.0 );
+   for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
+    const Index t = v_P_h_k[ j ].first;
+    if( ! v_dp_pr.empty() )
+     put( Eq_Reserve_Const[ t ] , dp_pr( j ) , -1.0 );
+    if( ! v_dp_sr.empty() )
+     put( Eq_Reserve_Const[ ( v_dp_pr.empty() ? 0 : T ) + t ] , dp_sr( j ) ,
+          -1.0 );
+    }
    for( Index t = 0 ; t < T ; ++t )
     if( ( h <= t + 1 ) && ( t + 1 <= k ) )
      put( Eq_Commitment_Const[ t ] , dp_y( i ) , -1.0 );
@@ -3930,11 +4080,12 @@ void ThermalUnitBlock::dp_add_arcs(
    };
   const bool rup = has( DPRampUp_Dyn );
   const bool rdn = has( DPRampDown_Dyn );
-  DynRows mn , mx , ru , rd;
+  DynRows mn , mx , ru , rd , rp , rs;
   for( Index i = first_on ; i < v_Y_plus.size() ; ++i ) {
    Index r = 0;
    dp_min_power_rows( i , & mn );
    dp_max_power_rows( i , & mx );
+   dp_rho_rows( i , & rp , & rs );
    if( rup )
     dp_ramp_rows( i , true , r , & ru );
    if( rdn )
@@ -3951,6 +4102,10 @@ void ThermalUnitBlock::dp_add_arcs(
    join( DPRampUp_Dyn , ru );
   if( rdn )
    join( DPRampDown_Dyn , rd );
+  if( ! v_dp_pr.empty() )
+   join( DPPrimaryRho_Dyn , rp );
+  if( ! v_dp_sr.empty() )
+   join( DPSecondaryRho_Dyn , rs );
   }
 
  close_channel( par2chnl( nAM ) );  // at the end close the channel
@@ -4753,6 +4908,10 @@ bool ThermalUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
   && ColVariable::is_feasible( l_dp_y , tol )
   && ColVariable::is_feasible( l_dp_ym , tol )
   && ColVariable::is_feasible( l_dp_p , tol )
+  && ColVariable::is_feasible( v_pr_h_k , tol )
+  && ColVariable::is_feasible( v_sr_h_k , tol )
+  && ColVariable::is_feasible( l_dp_pr , tol )
+  && ColVariable::is_feasible( l_dp_sr , tol )
   && ColVariable::is_feasible( v_active_power_h , tol )
   && ColVariable::is_feasible( v_active_power_k , tol )
   && ColVariable::is_feasible( v_cut , tol )
@@ -4777,6 +4936,9 @@ bool ThermalUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
   && RowConstraint::is_feasible( SecondaryRho_Const , tol , rel_viol )
   && RowConstraint::is_feasible( Reserve_Const , tol , rel_viol )
   && RowConstraint::is_feasible( Eq_ActivePower_Const , tol , rel_viol )
+  && RowConstraint::is_feasible( Eq_Reserve_Const , tol , rel_viol )
+  && RowConstraint::is_feasible( DPPrimaryRho_Const , tol , rel_viol )
+  && RowConstraint::is_feasible( DPSecondaryRho_Const , tol , rel_viol )
   && RowConstraint::is_feasible( Eq_Commitment_Const , tol , rel_viol )
   && RowConstraint::is_feasible( Eq_StartUp_Const , tol , rel_viol )
   && RowConstraint::is_feasible( Eq_ShutDown_Const , tol , rel_viol )
@@ -4825,12 +4987,14 @@ bool ThermalUnitBlock::is_sol_feasible_physical( void ) const
   };
  for( const auto * v : { & v_commitment_plus , & v_commitment_minus ,
 			 & v_reactive_power , & v_active_power_h_k ,
+			 & v_pr_h_k , & v_sr_h_k ,
 			 & v_active_power_h , & v_active_power_k , & v_cut ,
 			 & v_cut_h_k , & v_cut_h , & v_cut_k , & v_cut_teta ,
 			 & v_abs_ref_schedule } )
   if( fixed( *v ) )
    return( false );
- for( const auto * l : { & l_dp_y , & l_dp_ym , & l_dp_p } )
+ for( const auto * l : { & l_dp_y , & l_dp_ym , & l_dp_p , & l_dp_pr ,
+                         & l_dp_sr } )
   if( fixed( *l ) )
    return( false );
 
@@ -7531,6 +7695,17 @@ void ThermalUnitBlock::set_path_solution( void )
   const auto & e = v_P_h_k[ j ];
   dp_p( j )->set_value(
    run_hk( e.first , e.second.first , e.second.second ) ? pw( e.first ) : 0 );
+  }
+ for( Index c = 0 ; c < 2 ; ++c ) {  // the reserves, as the power
+  const auto & agg = c ? v_secondary_spinning_reserve
+                       : v_primary_spinning_reserve;
+  const auto & pv = c ? v_dp_sr : v_dp_pr;
+  for( Index j = 0 ; j < pv.size() ; ++j ) {
+   const auto & e = v_P_h_k[ j ];
+   pv[ j ]->set_value(
+    run_hk( e.first , e.second.first , e.second.second ) ?
+    agg[ e.first ].get_value() : 0 );
+   }
   }
  for( Index j = 0 ; j < v_cut_h_k.size() ; ++j ) {
   const auto & e = v_Z_h_k[ j ];

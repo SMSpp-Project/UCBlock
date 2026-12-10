@@ -1275,6 +1275,29 @@ class ThermalUnitBlock : public UnitBlock
   * (31) and (32) (at \f$ t = 0 \f$ thanks to the cap \f$ \min\{ P^{sd}_0 ,
   * p_{-1} \} \f$ of (13)).
   *
+  * <b>Reserves in the DP formulation.</b> If the reserve variables exist,
+  * every run \f$ (h,k) \f$ has at each instant \f$ t \f$ of it its own
+  * reserves \f$ p^{pr,hk}_t \f$ and \f$ p^{sc,hk}_t \f$ ("pr_h_k_thermal",
+  * "sc_h_k_thermal"), linked to those of the unit by
+  * \f$ p^{pr}_t = \sum_{ (h,k) } p^{pr,hk}_t \f$ and \f$ p^{sc}_t =
+  * \sum_{ (h,k) } p^{sc,hk}_t \f$ ("Eq_Reserve_Const_Thermal", the rows of
+  * the primary reserve first), and bound by \f$ p^{pr,hk}_t \leq
+  * \rho^{pr}_t p^{hk}_t \f$ and \f$ p^{sc,hk}_t \leq \rho^{sc}_t p^{hk}_t
+  * \f$ ("PrimaryRho_DP_Thermal", "SecondaryRho_DP_Thermal"); with
+  * \f$ r^{hk}_t = p^{pr,hk}_t + p^{sc,hk}_t \f$, the minimum power rows of
+  * the runs are written on \f$ p^{hk}_t - r^{hk}_t \f$, and their maximum
+  * power and ramp rows on \f$ p^{hk}_t + r^{hk}_t \f$, the power at
+  * \f$ t - 1 \f$ of the ramp rows being left as it is. For a given run
+  * these rows are (28)-(32) restricted to it, (31) and (32) at its first
+  * instant being implied by (30) and by (29), respectively, since
+  * \f$ P^{mx}_t \f$ and \f$ P^{mn}_t \f$ are nonnegative; hence the
+  * integer points are the same, while the continuous relaxation is the
+  * convex hull of the schedules, as without reserves. The rows (28)-(32),
+  * which bind only \f$ p^{ac}_t \f$, \f$ u_t \f$, \f$ v_t \f$ and
+  * \f$ w_t \f$, would leave a weaker relaxation, in which the reserve of
+  * an instant is lent by a run other than the one that has the power; they
+  * are still written, the rows of the runs implying them.
+  *
   * <b>Perspective reformulation</b> ("Init_PC_Const_Thermal",
   * "Max_SUSD_PC_Const_Thermal", "Eq_PC_Const_Thermal"), with PCuts. For
   * \f$ P \in \{ P^{mn}_t , P^{mx}_t \} \f$ the two tangent cuts of the
@@ -2974,6 +2997,18 @@ class ThermalUnitBlock : public UnitBlock
  ColVariable * dp_p( Index j ) { return( v_dp_p[ j ] ); }
 
 /*--------------------------------------------------------------------------*/
+ /// the primary reserve \f$ p^{pr,hk}_t \f$ of the \p j-th entry of
+ /// v_P_h_k, if the unit has it
+
+ ColVariable * dp_pr( Index j ) { return( v_dp_pr[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the secondary reserve \f$ p^{sc,hk}_t \f$ of the \p j-th entry of
+ /// v_P_h_k, if the unit has it
+
+ ColVariable * dp_sr( Index j ) { return( v_dp_sr[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
  /// the variable \f$ z_t^{hk} \f$ of the \p j-th entry of v_Z_h_k
 
  ColVariable * dp_z( Index j ) { return( & v_cut_h_k[ j ] ); }
@@ -3029,6 +3064,24 @@ class ThermalUnitBlock : public UnitBlock
 
  void dp_ramp_rows( Index i , bool up , Index & r ,
                     DynRows * dst = nullptr );
+
+/*--------------------------------------------------------------------------*/
+ /// appends to \p vars the reserves of the \p j-th entry of v_P_h_k, each
+ /// with the coefficient \p c, if the unit has them
+
+ void dp_add_res( LinearFunction::v_coeff_pair & vars , Index j ,
+                  double c );
+
+/*--------------------------------------------------------------------------*/
+ /// the rows of the fractions of the reserves of the \p i-th run of
+ /// v_Y_plus in the DP formulation, those of the positions of its instants
+ /// in v_P_h_k
+ /** In the restricted DP formulation the rows are in DPPrimaryRho_Dyn and
+  * DPSecondaryRho_Dyn, or in \p dstp and \p dsts if they are not
+  * nullptr. */
+
+ void dp_rho_rows( Index i , DynRows * dstp = nullptr ,
+                   DynRows * dsts = nullptr );
 
 /*--------------------------------------------------------------------------*/
  /// keeps in v_Y_plus and v_Y_minus only the arcs of the restricted DP
@@ -3660,6 +3713,25 @@ class ThermalUnitBlock : public UnitBlock
  /// v_active_power_h_k or of l_dp_p, in the order of v_P_h_k
  std::vector< ColVariable * > v_dp_p;
 
+ /// the primary reserves of the runs of the DP formulation
+ std::vector< ColVariable > v_pr_h_k;
+
+ /// the secondary reserves of the runs of the DP formulation
+ std::vector< ColVariable > v_sr_h_k;
+
+ /// the primary reserves of the runs of the restricted DP formulation
+ std::list< ColVariable > l_dp_pr;
+
+ /// the secondary reserves of the runs of the restricted DP formulation
+ std::list< ColVariable > l_dp_sr;
+
+ /// the primary reserves of the runs, those of v_pr_h_k or of l_dp_pr, in
+ /// the order of v_P_h_k, empty if the unit has no primary reserve
+ std::vector< ColVariable * > v_dp_pr;
+
+ /// the secondary reserves of the runs, as v_dp_pr
+ std::vector< ColVariable * > v_dp_sr;
+
  /// the active power variables for SU model
  std::vector< ColVariable > v_active_power_h;
 
@@ -3728,6 +3800,16 @@ class ThermalUnitBlock : public UnitBlock
   * reserve. */
  std::vector< FRowConstraint > Reserve_Const;
 
+ /// the PrimaryRho fraction rows of the runs of the DP formulation
+ std::vector< FRowConstraint > DPPrimaryRho_Const;
+
+ /// the SecondaryRho fraction rows of the runs of the DP formulation
+ std::vector< FRowConstraint > DPSecondaryRho_Const;
+
+ /// the rows linking the reserves to those of the runs of the DP
+ /// formulation, the primary ones first
+ std::vector< FRowConstraint > Eq_Reserve_Const;
+
  /* Constraints connecting power variables of 3bin, T and pt
   * formulations with those of DP, SU, SD and SUSD formulations */
  std::vector< FRowConstraint > Eq_ActivePower_Const;
@@ -3788,6 +3870,12 @@ class ThermalUnitBlock : public UnitBlock
 
  /// the ramp-down rows of the restricted DP formulation
  DynRows DPRampDown_Dyn;
+
+ /// the PrimaryRho fraction rows of the restricted DP formulation
+ DynRows DPPrimaryRho_Dyn;
+
+ /// the SecondaryRho fraction rows of the restricted DP formulation
+ DynRows DPSecondaryRho_Dyn;
 
  /// the commitment bound constraints
  std::vector< ZOConstraint > Commitment_bound_Const;
