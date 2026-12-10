@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitDPSolverBase::build_ramp_ctg()` computes, for a unit whose
+  states carry labels, the cost-to-go of its relaxation per instant and
+  label, which keeps the moves, the windows, the ranges, the costs, the
+  shut-downs, the idle instants and the restarts of the labels and drops
+  only the minimum up and down times and the fixings; the bounds of
+  `intBoundPrune` of `NuclearUnitDPSolver` and the bounding of the states of
+  `NuclearUnitExtDPSolver` use it on top of the one without labels, and the
+  thermal units are unchanged. On the 250 units of `nuclear/48` and
+  `nuclear/96` the on nodes that `NuclearUnitDPSolver` expands with
+  `intBoundPrune` 2 go from 72 to 41 and from 196 to 83 in the family e7,
+  and the states that `NuclearUnitExtDPSolver` keeps drop by 7% to 60%,
+  the values unchanged
+
 - `NuclearUnitDPSolver`, the Solver of a `NuclearUnitBlock` by the dynamic
   programme of `ThermalUnitDPSolver` over the on-intervals, whose states
   carry the labels of the operating rules: the graph has one off node per

@@ -1165,15 +1165,253 @@ void ThermalUnitDPSolverBase::tangent_minorant( PQFun & H )
 
 /*--------------------------------------------------------------------------*/
 
+// The cost-to-go of build_ramp_ctg() with the labels [see the comment in the
+// header]: the recursion per instant and label, over the labels that the
+// moves, the shut-downs, the idle instants and the restarts reach from the
+// initial state, regardless of the power.
+
+template< class CanOn , class CanOff , class Rew , class Cost , class Sum ,
+          class Tent >
+void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
+                                               const CanOn & can_on ,
+                                               const CanOff & can_off ,
+                                               const Rew & rewarded ,
+                                               const Cost & cost ,
+                                               const Sum & sum ,
+                                               const Tent & tent_step )
+{
+ const Index n = time_horizon;
+ const Index NL = std::max( on_labels() , Index( 1 ) );
+ const Index E = std::max( off_labels() , Index( 1 ) );
+
+ // the labels reachable at each instant, forwards
+ std::vector< char > onr( std::size_t( n ) * NL , 0 );
+ std::vector< char > offr( std::size_t( n ) * E , 0 );
+ std::vector< OnMove > mv;
+ std::vector< std::pair< Index , std::pair< double , double > > > ls;
+ const Index l0 = init_label();
+ const Index e0 = shut_label( 0 , l0 );
+ if( init_up_down_time > 0 ) {
+  on_moves( 0 , l0 , mv );
+  for( const auto & m : mv )
+   onr[ m.lab ] = 1;
+  if( e0 != NO_LABEL )
+   offr[ e0 ] = 1;
+  }
+ else
+  if( e0 != NO_LABEL ) {
+   offr[ e0 ] = 1;
+   start_labels( 0 , e0 , ls );
+   for( const auto & x : ls )
+    onr[ x.first ] = 1;
+   }
+ for( Index t = 0 ; t + 1 < n ; ++t ) {
+  const std::size_t o = std::size_t( t ) * NL , on = o + NL;
+  const std::size_t f = std::size_t( t ) * E , fn = f + E;
+  for( Index l = 0 ; l < NL ; ++l )
+   if( onr[ o + l ] ) {
+    mv.clear();
+    on_moves( t + 1 , l , mv );
+    for( const auto & m : mv )
+     onr[ on + m.lab ] = 1;
+    const Index e = shut_label( t , l );
+    if( e != NO_LABEL )
+     offr[ fn + e ] = 1;
+    }
+  for( Index e = 0 ; e < E ; ++e )
+   if( offr[ f + e ] ) {
+    const Index e1 = idle_label( t , e , 1 );
+    offr[ fn + e1 ] = 1;
+    start_labels( t + 1 , e1 , ls );
+    for( const auto & x : ls )
+     onr[ on + x.first ] = 1;
+    }
+  }
+
+ std::vector< PQFun > Won( std::size_t( n ) * NL );
+ std::vector< double > Woff( std::size_t( n ) * E , TUEDPINF );
+ double mag = 0;   // a bound on the absolute values of all the terms
+ for( Index l = 0 ; l < NL ; ++l )
+  if( onr[ std::size_t( n - 1 ) * NL + l ] && can_on( n - 1 ) )
+   Won[ std::size_t( n - 1 ) * NL + l ].assign( 1 , { 0 , 0 , 0 ,
+    min_power[ n - 1 ] , std::max( min_power[ n - 1 ] ,
+                                   max_power[ n - 1 ] ) } );
+ for( Index e = 0 ; e < E ; ++e )
+  if( offr[ std::size_t( n - 1 ) * E + e ] && can_off( n - 1 ) )
+   Woff[ std::size_t( n - 1 ) * E + e ] = 0;
+
+ PQFun V , A , Am , H;
+ std::vector< PQFun > As;
+ std::vector< std::pair< double , double > > pts , hull;
+ for( Index t = n - 1 ; t-- > 0 ; ) {
+  const Index s = t + 1;
+  const double su = startup_costs.empty() ? 0.0 : startup_costs[ s ];
+  const double sd = shutdown_costs.empty() ? 0.0 : shutdown_costs[ s ];
+  const std::size_t o = std::size_t( t ) * NL , os = o + NL;
+  const std::size_t f = std::size_t( t ) * E , fs = f + E;
+
+  // off at t with the label e entering t: stay off, or start up at s in
+  // one of the labels and ranges of start_labels()
+  if( can_off( t ) )
+   for( Index e = 0 ; e < E ; ++e ) {
+    if( ! offr[ f + e ] )
+     continue;
+    const Index e1 = idle_label( t , e , 1 );
+    double v = can_off( s ) ? Woff[ fs + e1 ] : TUEDPINF;
+    const double phs = std::min( double( max_power[ s ] ) ,
+                                 double( bound_on[ s ] ) );
+    if( can_on( s ) ) {
+     start_labels( s , e1 , ls );
+     for( const auto & [ lab , rng ] : ls ) {
+      const PQFun & Ws = Won[ os + lab ];
+      const double lo = std::max( double( min_power[ s ] ) , rng.first );
+      const double hi = std::min( phs , rng.second );
+      if( Ws.empty() || ( hi < lo - 1e-12 ) )
+       continue;
+      // the band of the reserve under the start-up cap, the range of the
+      // label only restricting the power
+      H = cost( s , phs , TUEDPINF , 0.0 , true );
+      clamp_domain( H , lo , std::max( lo , hi ) );
+      if( H.empty() )
+       continue;
+      double a , b;
+      const double c = min_sum( H , Ws , TUEDPINF , a , b );
+      if( c < TUEDPINF ) {
+       v = std::min( v , su + c );
+       mag += std::abs( su + c );
+       }
+      }
+     }
+    Woff[ f + e ] = v;
+    }
+
+  if( ! can_on( t ) )
+   continue;
+  const double lt = min_power[ t ];
+  const double ht = std::max( lt , double( max_power[ t ] ) );
+  for( Index l = 0 ; l < NL ; ++l ) {
+   if( ! onr[ o + l ] )
+    continue;
+   // on at t: stay on at s by one of the moves out of l, each a sliding
+   // minimum over its window (that of the ramps, which contains it, when
+   // the tent of the reserve band is split in intervals)
+   As.clear();
+   if( can_on( s ) ) {
+    mv.clear();
+    on_moves( s , l , mv );
+    for( const auto & m : mv ) {
+     const PQFun & Ws = Won[ os + m.lab ];
+     if( Ws.empty() )
+      continue;
+     Am.clear();
+     if( ( intervals > 0 ) && rewarded( s ) )
+      tent_step( t , Ws , Am );
+     else {
+      sum( cost( s , max_power[ s ] , 0.5 * ( delta_ramp_up[ s ] +
+                                              delta_ramp_down[ s ] ) ,
+                 m.cost , true ) , Ws , V );
+      clamp_domain( V , m.lo , m.hi );
+      if( V.empty() )
+       continue;
+      mag += std::abs( min_over( V , - TUEDPINF , TUEDPINF ).first );
+      sliding_min( V , m.win_down , m.win_up , lt , ht , Am );
+      }
+     if( ! Am.empty() )
+      As.push_back( std::move( Am ) );
+     Am = PQFun();
+     }
+    }
+   // the lower convex envelope of the minimum over the moves: the minorant
+   // of each by its tangents [see tangent_minorant()], whose vertices have a
+   // lower convex hull that is not larger than any of them
+   A.clear();
+   if( As.size() == 1 )
+    A = std::move( As[ 0 ] );
+   else
+    if( As.size() > 1 ) {
+     pts.clear();
+     for( auto & F : As ) {
+      tangent_minorant( F );
+      for( const auto & pc : F ) {
+       pts.emplace_back( pc.left , eval_piece( pc , pc.left ) );
+       pts.emplace_back( pc.right , eval_piece( pc , pc.right ) );
+       }
+      }
+     std::sort( pts.begin() , pts.end() );
+     hull.clear();
+     for( const auto & pt : pts ) {
+      // of two points at the same abscissa, up to the rounding (those of
+      // different moves need not be equal to the last bit), the lower one
+      if( ( ! hull.empty() ) && ( pt.first <= hull.back().first + 1e-12 ) ) {
+       if( pt.second >= hull.back().second )
+        continue;
+       hull.pop_back();
+       }
+      while( hull.size() >= 2 ) {
+       const auto & u = hull[ hull.size() - 2 ];
+       const auto & w = hull.back();
+       if( ( w.first - u.first ) * ( pt.second - u.second ) -
+           ( w.second - u.second ) * ( pt.first - u.first ) <= 0 )
+        hull.pop_back();
+       else
+        break;
+       }
+      hull.push_back( pt );
+      }
+     if( hull.size() == 1 )
+      A.push_back( { 0 , 0 , hull[ 0 ].second , hull[ 0 ].first ,
+                     hull[ 0 ].first } );
+     for( std::size_t k = 0 ; k + 1 < hull.size() ; ++k ) {
+      const double sl = ( hull[ k + 1 ].second - hull[ k ].second ) /
+                        ( hull[ k + 1 ].first - hull[ k ].first );
+      A.push_back( { 0 , sl , hull[ k ].second - sl * hull[ k ].first ,
+                     hull[ k ].first , hull[ k + 1 ].first } );
+      }
+     }
+   // or shut down at s into the off label of l
+   const Index e = shut_label( t , l );
+   const double psd = std::min( double( max_power[ t ] ) ,
+                                double( bound_down[ s ] ) );
+   if( ( e != NO_LABEL ) && can_off( s ) && ( Woff[ fs + e ] < TUEDPINF ) &&
+       ( psd >= lt - 1e-12 ) ) {
+    const double v = sd + Woff[ fs + e ];
+    mag += std::abs( v );
+    hull_with_point( A , lt , v );
+    if( psd > lt )
+     hull_with_point( A , psd , v );
+    }
+   if( A.size() > WCTG_PIECES )
+    tangent_minorant( A );
+   Won[ o + l ] = std::move( A );
+   A = PQFun();
+   }
+  }
+
+ // each value is a sum of at most 2 n terms not larger than mag
+ f_lwctg_eps = 8.0 * ( n + 1 ) * std::numeric_limits< double >::epsilon() *
+               mag;
+ f_lwctg = std::move( Won );
+ f_lwctg_off = std::move( Woff );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 // The recursion of the comment in the header, backwards; Won[ t ] empty is
 // W^on_t = + INF, as is Woff[ t ] = TUEDPINF.
 
-void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals )
+void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
 {
  const Index n = time_horizon;
- f_wctg.clear();
- f_wctg_off.clear();
- f_wctg_eps = 0;
+ if( labels ) {
+  f_lwctg.clear();
+  f_lwctg_off.clear();
+  f_lwctg_eps = 0;
+  }
+ else {
+  f_wctg.clear();
+  f_wctg_off.clear();
+  f_wctg_eps = 0;
+  }
  if( n == 0 )
   return;
 
@@ -1348,6 +1586,12 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals )
                     hull[ k ].first , hull[ k + 1 ].first } );
    }
   };
+
+ if( labels ) {
+  build_label_ctg( intervals , can_on , can_off , rewarded , cost , sum ,
+                   tent_step );
+  return;
+  }
 
  std::vector< PQFun > Won( n );
  std::vector< double > Woff( n , TUEDPINF );

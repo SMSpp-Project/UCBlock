@@ -1108,8 +1108,55 @@ class ThermalUnitDPSolverBase : public Solver
   * minimisations per instant. Finally, a
   * \f$ W^{on}_t \f$ with more than WCTG_PIECES pieces is replaced by the
   * minorant of tangent_minorant(). The rounding of the values is bounded by
-  * f_wctg_eps. */
- void build_ramp_ctg( int intervals );
+  * f_wctg_eps.
+  *
+  * If \p labels, the same recursion is done for each instant \f$ t \f$ and
+  * label, i.e., with the rules of the labels of a derived unit [see the
+  * labels of the states below], and it fills f_lwctg, f_lwctg_off and
+  * f_lwctg_eps instead. With \f$ W^{on}_t( \ell ) \f$ the cost-to-go of a
+  * unit on at \f$ t \f$ with the on-label \f$ \ell \f$ and \f$ W^{off}_t(
+  * e ) \f$ that of a unit off at \f$ t \f$ with the off-label \f$ e \f$
+  * entering \f$ t \f$, and \f$ e' \f$ = idle_label( \f$ t , e , 1 \f$ ),
+  * \f{align*}{
+  *   W^{off}_t( e ) &= \min\Bigl\{ \, W^{off}_s( e' ) \, , \; c^{su}_s +
+  *     \min_{ ( \ell' , [ a , b ] ) } \min_{ q \in [ a , b ] } \bigl(
+  *     h^{su}_s( q ) + W^{on}_s( \ell' )( q ) \bigr) \, \Bigr\} \, , \\
+  *   A^m_t( p ) &= \min\bigl\{ \, h^{in}_s( q ) - \min\{ 0 ,
+  *     \underline{c}^{mv}_s \} + c_m + W^{on}_s( \ell_m )( q ) \, : \, p -
+  *     \omega^-_m \leq q \leq p + \omega^+_m \, , \; q \in [ p^{lo}_m ,
+  *     p^{hi}_m ] \, \bigr\} \, , \\
+  *   W^{on}_t( \ell ) &= \mbox{the lower convex envelope of } \min\bigl\{
+  *     \, \min_m A^m_t( p ) \, , \; c^{sd}_s + W^{off}_s( e_\ell ) \mbox{
+  *     if } p \leq P^{sd}_s \, \bigr\} \, ,
+  * \f}
+  * where the first minimum is over the labels and ranges of start_labels()
+  * at \f$ s \f$ out of \f$ e' \f$, \f$ m \f$ runs over the moves of
+  * on_moves() out of \f$ \ell \f$ into \f$ s \f$, with landing label
+  * \f$ \ell_m \f$, window \f$ [ -\omega^-_m , \omega^+_m ] \f$, range
+  * \f$ [ p^{lo}_m , p^{hi}_m ] \f$ and cost \f$ c_m \f$, and \f$ e_\ell
+  * \f$ = shut_label( \f$ t , \ell \f$ ), the terms with NO_LABEL being
+  * absent. As each \f$ A^m_t \f$ is not larger than the cost of the
+  * continuations by the move \f$ m \f$, and the envelope than their
+  * minimum, \f$ W^{on}_t( \ell )( p ) \f$ is not larger than the cost of
+  * the instants after \f$ t \f$ of any schedule that the rules allow from
+  * the on-state \f$ ( t , \ell , p ) \f$, and likewise for \f$ W^{off} \f$;
+  * since every window is within the ramps of the step and every cost is at
+  * least \f$ \min\{ 0 , \underline{c}^{mv}_s \} \f$, it is also not
+  * smaller than \f$ W^{on}_t \f$ but where the envelope of the moves
+  * takes the minorant of their tangents (with more than one move). With
+  * intervals, the ramp terms of the band of the reserves are those of
+  * \f$ A_t \f$ above for each move, over the window of the ramps. Only the
+  * labels that the moves, the shut-downs, the idle instants and the restarts
+  * reach from the initial state are computed, regardless of the power. */
+ void build_ramp_ctg( int intervals , bool labels = false );
+
+ /// the part of build_ramp_ctg() with the labels [see its comment]
+ template< class CanOn , class CanOff , class Rew , class Cost , class Sum ,
+           class Tent >
+ void build_label_ctg( int intervals , const CanOn & can_on ,
+                       const CanOff & can_off , const Rew & rewarded ,
+                       const Cost & cost , const Sum & sum ,
+                       const Tent & tent_step );
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- THE LABELS OF THE STATES -----------------------*/
@@ -1339,6 +1386,14 @@ class ThermalUnitDPSolverBase : public Solver
  std::vector< PQFun > f_wctg;
  std::vector< double > f_wctg_off;  ///< the cost-to-go of an instant off
  double f_wctg_eps{ 0 };      ///< bound on the rounding of the \f$ W_t \f$
+
+ /// the cost-to-go of build_ramp_ctg() with the labels: f_lwctg[ t NL + l ]
+ /// is \f$ W^{on}_t( l ) \f$, NL = on_labels(), empty for the labels that
+ /// are not reached or have no completion, and f_lwctg_off[ t E + e ] is
+ /// \f$ W^{off}_t( e ) \f$, E = off_labels(), the label e entering t
+ std::vector< PQFun > f_lwctg;
+ std::vector< double > f_lwctg_off;
+ double f_lwctg_eps{ 0 };     ///< bound on their rounding
 
  // -- the recovered schedule ------------------------------------------ //
  // filled by the DP when it recovers the optimal schedule, and read by the

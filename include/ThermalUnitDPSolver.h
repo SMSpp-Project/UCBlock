@@ -320,7 +320,13 @@ namespace SMSpp_di_unipi_it
  * (the minimum over the start-up powers of all the ranges being at most
  * that over the range of the node). Hence \f$ h \f$ is consistent with the
  * labels too, and the search by bounds gives the value of intBoundPrune =
- * 0. The economic dispatch with labels is not stopped by the bound [see
+ * 0. Moreover, with labels \f$ h( ( k , e ) ) \f$ is also raised to
+ * \f$ W^{off}_k( e ) \f$ and \f$ h( v ) \f$ of an on node \f$ ( h , \ell ,
+ * [ p^{lo} , p^{hi} ] ) \f$ to the least cost of its start-up on its range
+ * plus \f$ W^{on}_h( \ell ) \f$, the cost-to-go of the relaxation of
+ * ThermalUnitDPSolverBase::build_ramp_ctg() that keeps the rules of the
+ * labels, which is consistent for the same reason as \f$ W \f$. The
+ * economic dispatch with labels is not stopped by the bound [see
  * EDSolver::set_bound()]: only the nodes are.
  *
  * <b>Complexity.</b> The graph has \f$ O( T ) \f$ nodes and \f$ O( T^2 )

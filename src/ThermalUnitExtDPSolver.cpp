@@ -575,6 +575,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // more than 4 on-states to bound (none of the intervals for the tent of the
  // reserve band, which would cost more than the states they remove)
  f_wctg.clear();
+ f_lwctg.clear();
  bool w_ready = false;
  // the schedule of the last run is still feasible if only the costs have
  // changed since [see guts_of_process_modifications()]: its cost at the
@@ -643,10 +644,15 @@ void ThermalUnitExtDPSolver::run_DP( void )
    }
   if( ( ! w_ready ) && ( v_F.size() > 4 ) ) {
    build_ramp_ctg( 0 );
+   if( has_labels() )   // and the one per label, which keeps the rules
+    build_ramp_ctg( 0 , true );
    w_ready = true;
    }
   const bool wb = ( ! f_wctg.empty() ) && ( t + 1 < n );
   const double wlev = ulev + f_wctg_eps;
+  const bool lw = has_labels() && ( ! f_lwctg.empty() ) && ( t + 1 < n );
+  const double lwlev = ulev + f_lwctg_eps;
+  const Index NL = std::max( on_labels() , Index( 1 ) );
   for( std::size_t i = 0 ; i < v_F.size() ; ++i ) {
    bool drop = ( v_on[ i ].min_val > lev ) ||
                ( cb_ready &&
@@ -656,6 +662,23 @@ void ThermalUnitExtDPSolver::run_DP( void )
     double a , b;
     const double m = min_sum( v_F[ i ] , f_wctg[ t ] , wlev , a , b );
     if( m > wlev )
+     drop = true;
+    else
+     if( ( b - a > 1e-9 ) &&
+         ( ( a > v_F[ i ].front().left + 1e-9 ) ||
+           ( b < v_F[ i ].back().right - 1e-9 ) ) ) {
+      clamp_domain( v_F[ i ] , a , b );
+      const auto vp = min_over( v_F[ i ] , a , b );
+      v_on[ i ] = { vp.first , vp.second };
+      ++f_stats.trimmed;
+      }
+    }
+   if( ( ! drop ) && lw ) {   // the same with W^on_t of the label
+    const PQFun & Wl = f_lwctg[ std::size_t( t ) * NL + v_link[ i ].lab ];
+    double a , b;
+    const double m = Wl.empty() ? TUEDPINF
+                                : min_sum( v_F[ i ] , Wl , lwlev , a , b );
+    if( m > lwlev )
      drop = true;
     else
      if( ( b - a > 1e-9 ) &&

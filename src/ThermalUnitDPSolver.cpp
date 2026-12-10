@@ -1081,6 +1081,12 @@ void ThermalUnitDPSolver::build_bounds( void )
  const int K = int( T / 8 );
  build_ramp_ctg( K >= 16 ? K : 0 );
  const bool wb = ! f_wctg.empty();
+ // with labels, also the cost-to-go per label, which keeps the rules of
+ // the labels [see ThermalUnitDPSolverBase::build_ramp_ctg()]
+ if( f_labelled )
+  build_ramp_ctg( K >= 16 ? K : 0 , true );
+ const bool lw = f_labelled && ( ! f_lwctg_off.empty() );
+ const Index NL = std::max( on_labels() , Index( 1 ) );
  for( Index i = T ; i-- > 0 ; ) {
   for( Index e = 0 ; e < E ; ++e ) {
    const Index k = i * E + e;
@@ -1088,6 +1094,9 @@ void ThermalUnitDPSolver::build_bounds( void )
    // off at i: W^off_i
    if( wb && ( f_hoff[ k ] < TUDPINF ) && ( f_wctg_off[ i ] < TUDPINF ) )
     f_hoff[ k ] = std::max( f_hoff[ k ] , f_wctg_off[ i ] - f_wctg_eps );
+   // and W^off_i of its label
+   if( lw && ( f_hoff[ k ] < TUDPINF ) && ( f_lwctg_off[ k ] < TUDPINF ) )
+    f_hoff[ k ] = std::max( f_hoff[ k ] , f_lwctg_off[ k ] - f_lwctg_eps );
    }
   for( auto q : v_on_at[ i ] ) {
    double & hv = f_hon[ q ];
@@ -1106,6 +1115,22 @@ void ThermalUnitDPSolver::build_bounds( void )
      const double m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
      if( m < TUDPINF )
       hv = std::max( hv , m - f_wctg_eps );
+     // and W^on_i of the label of the node, on its range
+     const auto & nd = v_on_nodes[ q ];
+     const PQFun & Wl = lw ? f_lwctg[ std::size_t( i ) * NL + nd.elab ]
+			   : G;
+     if( lw && ( ! Wl.empty() ) ) {
+      const double l2 = std::max( double( min_power[ i ] ) , nd.lo );
+      const double h2 = std::min( hi , nd.hi );
+      if( h2 >= l2 - 1e-12 ) {
+       PQFun G2 = G;
+       clamp_domain( G2 , l2 , std::max( l2 , h2 ) );
+       const double m2 = G2.empty() ? TUDPINF
+				    : min_sum( G2 , Wl , TUDPINF , a , b );
+       if( m2 < TUDPINF )
+	hv = std::max( hv , m2 - f_lwctg_eps );
+       }
+      }
      }
     }
    }

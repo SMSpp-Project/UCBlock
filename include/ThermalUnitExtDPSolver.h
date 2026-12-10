@@ -294,7 +294,11 @@
  * through a power that is cut costs more than \f$ U \f$, the values of the
  * states on the parts that are kept do not change, the transitions being
  * exact, and a shut-down read from a state that has been cut costs more
- * only if the one it replaces costs more than \f$ U \f$.
+ * only if the one it replaces costs more than \f$ U \f$. For a derived
+ * unit whose states carry labels [see ThermalUnitDPSolverBase::has_labels()]
+ * the same is done with the cost-to-go \f$ W^{on}_t( \ell ) \f$ of the label
+ * \f$ \ell \f$ of the state, which keeps the rules of the labels [see
+ * ThermalUnitDPSolverBase::build_ramp_ctg()], on top of \f$ W^{on}_t \f$.
  *
  * The minimum up and down times are taken to be at least 1, as in
  * ThermalUnitBlock, and therefore the value (6) is the optimal value of the
