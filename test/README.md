@@ -18,7 +18,11 @@ or OFF in some instants (an infeasible fixing included), the minimum times set
 before the Variable are generated, the scale factor and the modulations of a
 nuclear unit. The schedule each solver returns has to be feasible for the unit
 and, when the abstract representation is there, to satisfy its Constraint and
-to cost what the solver says.
+to cost what the solver says. The design variable of a `ThermalUnitBlock`
+with an `InvestmentCost`, on random units of 6 to 24 instants (reserves priced
+and quadratic costs included), is checked against the optimum of the same
+unit without it, by every variant of the two solvers that `TUDPBSCfg.txt`
+attaches and by a `:MILPSolver` when the build has one.
 
 Every `UnitBlock` and `NetworkBlock` of the module, and a `UCBlock` with no
 unit or with one unit of each kind on two nodes, is then written in a netCDF

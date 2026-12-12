@@ -18,6 +18,9 @@
  * the ramps with the limits of the start-up and of the shut-down, the
  * commitment fixed ON or OFF in some instants (infeasibility included), the
  * number of copies, and the operating rules of a nuclear unit that modulates.
+ * The design variable of a unit with an InvestmentCost is checked against
+ * the optimum of the same unit without it, by every variant of the DP
+ * Solver in TUDPBSCfg.txt and by a :MILPSolver [see test_DP_design()].
  *
  * Then every UnitBlock and NetworkBlock of the module, and a UCBlock with
  * no unit or with one unit of each kind on two nodes, is written in a
@@ -323,6 +326,7 @@ struct TUData {
  std::vector< double > suc;   // start-up cost
  std::vector< double > sdc;   // shut-down cost
  double scale = 1;            // number of copies
+ double inv = 0;              // InvestmentCost, 0 = no design variable
  std::vector< double > prho;  // PrimaryRho
  std::vector< double > srho;  // SecondaryRho
  std::vector< double > prc;   // PrimarySpinningReserveCost
@@ -383,6 +387,8 @@ static void write_TU( netCDF::NcGroup g , const TUData & d )
  put_uint( g , "MinDownTime" , d.minDown );
  if( d.scale != 1 )
   put( g , "Scale" , d.scale );
+ if( d.inv != 0 )
+  put( g , "InvestmentCost" , d.inv );
 
  if( d.nuclear ) {
   put_uint( g , "ModulationTime" , d.modT );
@@ -531,34 +537,26 @@ static double brute_force( const TUData & d , const std::vector< int > & fix )
  * lower and upper bounds coincide and that the schedule of its Solution is
  * feasible for the unit. If the unit has its abstract representation, the
  * schedule is also written in the Variable, where it has to satisfy every
- * Constraint and to cost what the Solver says. */
+ * Constraint and to cost what the Solver says. check_solved() does it with
+ * a Solver already registered to the unit, which it leaves there, and
+ * tells whether the Solver has found a schedule. */
 
-static void check_DP( ThermalUnitBlock * tub , const std::string & sname ,
-		      double expected , const std::string & what )
+static bool check_solved( ThermalUnitBlock * tub , Solver * slv ,
+			  double expected , const std::string & who )
 {
- const auto who = what + ", " + sname;
- auto slv = new_DP( sname );
- if( ! slv ) {
-  check( false , who + ": the Solver is not in the factory" );
-  return;
-  }
- tub->register_Solver( slv );
-
  int status;
  try {
   status = slv->compute();
   }
  catch( std::exception & e ) {
   check( false , who + ": compute() throws " + e.what() );
-  tub->unregister_Solver( slv , true );
-  return;
+  return( false );
   }
 
  if( expected == INF ) {
   check( status == Solver::kInfeasible ,
 	 who + ": infeasible expected, status " + std::to_string( status ) );
-  tub->unregister_Solver( slv , true );
-  return;
+  return( false );
   }
 
  check( status == Solver::kOK , who + ": status " + std::to_string( status ) );
@@ -589,7 +587,22 @@ static void check_DP( ThermalUnitBlock * tub , const std::string & sname ,
 	  str( obj->value() ) + " instead of " + str( ub ) );
    }
   }
+ return( status == Solver::kOK );
+ }
 
+/*--------------------------------------------------------------------------*/
+
+static void check_DP( ThermalUnitBlock * tub , const std::string & sname ,
+		      double expected , const std::string & what )
+{
+ const auto who = what + ", " + sname;
+ auto slv = new_DP( sname );
+ if( ! slv ) {
+  check( false , who + ": the Solver is not in the factory" );
+  return;
+  }
+ tub->register_Solver( slv );
+ check_solved( tub , slv , expected , who );
  tub->unregister_Solver( slv , true );
  }
 
@@ -892,6 +905,341 @@ static void test_DP_fixed( void )
 		std::to_string( i ) + " (" + describe( r ) + ")" );
   delete tub;
   }
+ }
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- DP: THE DESIGN VARIABLE ------------------------*/
+/*--------------------------------------------------------------------------*/
+
+static Configuration * read_test_cfg( const std::string & name );
+static bool generate_from_file( ThermalUnitBlock * tub ,
+                                const std::string & form );
+static double conv_milp( Block * b );
+
+/*--------------------------------------------------------------------------*/
+/// the Solver of the BlockSolverConfig in the file name, registered to b;
+/// returns the "clear" BlockSolverConfig, whose apply() removes them, or
+/// nullptr (nothing registered) if the file cannot be read or one of its
+/// Solver is not in the build
+
+static BlockSolverConfig * register_from_file( Block * b ,
+                                               const std::string & name )
+{
+ auto bsc = dynamic_cast< BlockSolverConfig * >( read_test_cfg( name ) );
+ if( ! bsc )
+  return( nullptr );
+ for( const auto & s : bsc->get_SolverNames() )
+  if( ! Solver::has_Solver( s ) ) {
+   delete bsc;
+   return( nullptr );
+   }
+ bsc->apply( b );
+ bsc->clear();
+ return( bsc );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the name of a DP Solver with the parameters that tell it apart
+
+static std::string DP_name( Solver * slv )
+{
+ if( auto dp = dynamic_cast< ThermalUnitDPSolver * >( slv ) )
+  return( "ThermalUnitDPSolver/b" + std::to_string( dp->get_int_par(
+                                      ThermalUnitDPSolver::intBoundPrune ) ) +
+          "/" + dp->get_str_par( ThermalUnitDPSolver::strAStarScheme ) );
+ if( dynamic_cast< ThermalUnitExtDPSolver * >( slv ) )
+  return( "ThermalUnitExtDPSolver" );
+ return( "unknown Solver" );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a random unit off before the horizon, as a unit with a design variable
+/// has to be, on 6 to 24 instants; with the reserves priced if reserves,
+/// with a quadratic cost if quadratic
+
+static TUData design_TU( bool reserves , bool quadratic )
+{
+ TUData d;
+ d.T = rnd( 6 , 24 );
+ d.minP = rnd( 1 , 3 );
+ d.maxP = d.minP + rnd( 1 , 6 );
+ d.ru = rnd( 1 , int( d.maxP ) );
+ d.rd = rnd( 1 , int( d.maxP ) );
+ d.su = rnd( int( d.minP ) , int( d.maxP ) );
+ d.sd = rnd( int( d.minP ) , int( d.maxP ) );
+ d.initUD = rnd( -6 , -1 );
+ d.minUp = rnd( 1 , 6 );
+ d.minDown = rnd( 1 , 6 );
+ const bool sdc = rnd( 0 , 1 );
+ for( Index t = 0 ; t < d.T ; ++t ) {
+  d.lin.push_back( rnd( -6 , 3 ) );
+  d.cnst.push_back( rnd( 0 , 6 ) );
+  d.suc.push_back( rnd( 0 , 8 ) );
+  if( sdc )
+   d.sdc.push_back( rnd( 0 , 3 ) );
+  if( quadratic )
+   d.quad.push_back( rnd( 0 , 4 ) * 0.25 );
+  if( reserves ) {
+   d.prho.push_back( rnd( 5 , 30 ) / 100.0 );
+   d.srho.push_back( rnd( 5 , 30 ) / 100.0 );
+   d.prc.push_back( - rnd( 0 , 40 ) / 10.0 );
+   d.src.push_back( - rnd( 0 , 40 ) / 10.0 );
+   }
+  }
+ return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The design variable x of a ThermalUnitBlock with an InvestmentCost c. The
+ * unit is off before the horizon (one that is not is refused), hence not
+ * building it, i.e., the schedule all zero, costs 0, and by Lemma 1 of the
+ * paper on the DP Solvers the optimum is min{ 0 , c + V }, V being the
+ * optimum of the same unit with no InvestmentCost, x = 1 if c + V < 0 and
+ * x = 0 if c + V > 0. With commitments fixed ON the unit has to be built
+ * and the optimum is c + V (V with the fixings, +INF if they are
+ * infeasible), as it is with x fixed to 1, while x fixed to 0 gives 0, or
+ * +INF with a commitment fixed ON. Random units of 6 to 24 instants, with
+ * and without the reserves priced and a quadratic cost, generated in the
+ * formulations in turn, some with commitments fixed and some with x fixed,
+ * are solved by every DP Solver of TUDPBSCfg.txt, once without and once
+ * with the InvestmentCost, c being drawn around - V so that the unit is
+ * built in some cases and not in others (and at a tie in some): the value
+ * of each without the InvestmentCost has to be V, which is found by
+ * enumeration [see brute_force()] when it is exact (integer data, linear
+ * costs, no reserves, up to 14 instants) and by the :MILPSolver of
+ * ConvMILPBSCfg.txt otherwise, and the one with it the above, which the
+ * :MILPSolver has to find as well; x has to be binary and the one above,
+ * the schedule all zero when x is 0, and the Solution has to carry x. With
+ * nothing fixed, the coefficient of x in the Objective is then changed, as
+ * a Lagrangian dual does, so that the decision changes side, and the
+ * Solver, still registered, have to follow it. */
+
+static void test_DP_design( void )
+{
+ // a designable unit on before the horizon is refused - - - - - - - - - - -
+ for( int initUD : { 0 , 3 } ) {
+  auto d = design_TU( false , false );
+  d.initUD = initUD;
+  d.initP = d.minP;
+  d.inv = 5;
+  bool thrown = false;
+  try {
+   delete new_TU( d );
+   }
+  catch( std::logic_error & ) {
+   thrown = true;
+   }
+  check( thrown , "design, InitUpDownTime " + std::to_string( initUD ) +
+         ": a unit with InvestmentCost on before the horizon is taken" );
+  }
+
+ const std::vector< std::string > forms = { "TUBCfg-T.txt" ,
+  "TUBCfg-3bin.txt" , "TUBCfg-pt.txt" , "TUBCfg-DP.txt" , "TUBCfg-SU.txt" ,
+  "TUBCfg-SD.txt" , "TUBCfg-SUSD.txt" };
+ int skipped = 0;
+ // the cases: x 0, x 1, either (a tie), infeasible; V enumerated
+ std::vector< int > cases( 4 , 0 );
+ int enumerated = 0;
+ int no_milp = 0;  // units on which the :MILPSolver gives no value
+
+ for( int i = 0 ; i < 96 ; ++i ) {
+  const bool reserves = i % 2;
+  const bool quadratic = ( i % 3 ) == 2;
+  const int fixmode = ( i / 6 ) % 4;  // 0 none, 1 u, 2 x = 1, 3 u and x
+  auto d = design_TU( reserves , quadratic );
+  const auto & form = forms[ i % forms.size() ];
+  const auto what = "design " + std::to_string( i ) + " (" + describe( d ) +
+                    ( reserves ? ", reserves" : "" ) +
+                    ( quadratic ? ", quadratic" : "" ) + ", " + form + ")";
+
+  auto make = [ & ]( const TUData & dd ) {
+   auto tub = new_TU( dd );
+   if( reserves )
+    tub->set_reserve_vars( 3 );
+   if( ! generate_from_file( tub , form ) )
+    check( false , what + ": " + form + " is not read" );
+   return( tub );
+   };
+
+  // the commitments fixed, besides those that the initial state fixes
+  std::vector< int > fix( d.T , -1 );
+  bool any_on = false;
+  {
+   auto tub = make( d );
+   auto u = tub->get_commitment( 0 );
+   for( Index t = 0 ; t < d.T ; ++t )
+    if( u[ t ].is_fixed() )
+     fix[ t ] = u[ t ].get_value() >= 0.5;
+    else
+     if( ( fixmode % 2 ) && ( rnd( 0 , 3 ) == 0 ) ) {
+      fix[ t ] = rnd( 0 , 1 );
+      any_on |= ( fix[ t ] == 1 );
+      }
+   delete tub;
+   }
+  int xfix = -1;
+  if( fixmode == 2 )
+   xfix = 1;
+  if( fixmode == 3 )
+   xfix = rnd( 0 , 1 );
+
+  auto fix_all = [ & ]( ThermalUnitBlock * tub ) {
+   auto u = tub->get_commitment( 0 );
+   for( Index t = 0 ; t < d.T ; ++t )
+    if( ( fix[ t ] >= 0 ) && ( ! u[ t ].is_fixed() ) ) {
+     u[ t ].set_value( fix[ t ] );
+     u[ t ].is_fixed( true );
+     }
+   if( ( xfix >= 0 ) && ( d.inv != 0 ) ) {
+    tub->get_design().set_value( xfix );
+    tub->get_design().is_fixed( true );
+    }
+   };
+
+  // V, without the InvestmentCost
+  auto tub = make( d );
+  fix_all( tub );
+  double V = std::nan( "" );
+  if( d.quad.empty() && d.prho.empty() && ( d.T <= 14 ) ) {
+   V = brute_force( d , fix );
+   ++enumerated;
+   }
+  const double vm = conv_milp( tub );
+  no_milp += std::isnan( vm );
+  if( std::isnan( V ) )
+   V = vm;
+  else
+   if( ! std::isnan( vm ) )
+    check( close( vm , V ) , what + ": the :MILPSolver gives " + str( vm ) +
+           " instead of " + str( V ) + " without the InvestmentCost" );
+  if( std::isnan( V ) ) {
+   std::cout << what << ": no value without the InvestmentCost, skipped"
+             << std::endl;
+   ++skipped;
+   delete tub;
+   continue;
+   }
+
+  auto clr = register_from_file( tub , "TUDPBSCfg.txt" );
+  if( ! clr ) {
+   check( false , what + ": the Solver of TUDPBSCfg.txt are not there" );
+   delete tub;
+   return;
+   }
+  for( auto slv : tub->get_registered_solvers() )
+   check_solved( tub , slv , V , what + ", no InvestmentCost, " +
+                 DP_name( slv ) );
+  clr->apply( tub );
+  delete clr;
+  delete tub;
+
+  // c around - V, never 0, which is no InvestmentCost
+  const double r = ( V < INF ) ? std::round( - V ) : 0;
+  int delta = ( i % 8 ) ? rnd( -3 , 3 ) : 0;  // a tie if V is integer
+  d.inv = r + delta;
+  if( d.inv == 0 )
+   d.inv = delta = ( rnd( 0 , 1 ) ? 1 : -1 );
+
+  // the optimum with the InvestmentCost c, and whether x has to be 1 (1),
+  // 0 (0) or either (-1)
+  auto expected = [ & ]( double c , int & x ) {
+   const bool must = any_on || ( xfix == 1 );
+   if( xfix == 0 ) {
+    x = 0;
+    return( any_on ? INF : 0.0 );
+    }
+   if( V == INF ) {
+    x = 0;
+    return( must ? INF : 0.0 );
+    }
+   const double built = c + V;
+   if( must ) {
+    x = 1;
+    return( built );
+    }
+   const double tol = 1e-6 * std::max( 1.0 , std::abs( V ) );
+   x = ( built < - tol ) ? 1 : ( ( built > tol ) ? 0 : -1 );
+   return( std::min( 0.0 , built ) );
+   };
+
+  tub = make( d );
+  fix_all( tub );
+  int x_exp;
+  double E = expected( d.inv , x_exp );
+  const double em = conv_milp( tub );
+  if( ! std::isnan( em ) )
+   check( close( em , E ) , what + ": with InvestmentCost " + str( d.inv ) +
+          " the :MILPSolver gives " + str( em ) + " instead of " + str( E ) );
+
+  // every DP Solver, with the InvestmentCost c
+  auto run = [ & ]( double c ) {
+   ++cases[ ( E == INF ) ? 3 : ( x_exp < 0 ) ? 2 : x_exp ];
+   for( auto slv : tub->get_registered_solvers() ) {
+    const auto who = what + ", InvestmentCost " + str( c ) + ", " +
+                     DP_name( slv );
+    if( ! check_solved( tub , slv , E , who ) )
+     continue;
+    const double x = tub->get_const_design().get_value();
+    check( ( x == 0 ) || ( x == 1 ) , who + ": x is " + str( x ) );
+    if( x_exp >= 0 )
+     check( x == x_exp , who + ": x is " + str( x ) + " instead of " +
+            std::to_string( x_exp ) );
+    if( x == 0 ) {
+     auto u = tub->get_commitment( 0 );
+     auto p = tub->get_active_power( 0 );
+     bool zero = true;
+     for( Index t = 0 ; t < d.T ; ++t )
+      zero &= ( u[ t ].get_value() == 0 ) && ( p[ t ].get_value() == 0 );
+     check( zero , who + ": x is 0 and the schedule is not all zero" );
+     }
+    auto sol = dynamic_cast< ThermalUnitBlockSolution * >(
+                                                   slv->get_Solution() );
+    check( sol && ( sol->get_design() == x ) ,
+           who + ": the Solution does not carry x" );
+    delete sol;
+    }
+   };
+
+  clr = register_from_file( tub , "TUDPBSCfg.txt" );
+  run( d.inv );
+
+  // the coefficient of x changed in the Objective, to the other side of
+  // - V: the registered Solver follow it
+  if( ( fixmode == 0 ) && clr ) {
+   double c2 = r - ( delta ? delta : 2 );
+   if( c2 == 0 )
+    c2 = - d.inv;
+   auto qf = static_cast< DQuadFunction * >( static_cast< FRealObjective * >(
+                                     tub->get_objective() )->get_function() );
+   qf->modify_linear_coefficient( qf->is_active( & tub->get_design() ) ,
+                                  c2 );
+   check( tub->get_design_cost() == c2 ,
+          what + ": the design cost is not the new coefficient" );
+   E = expected( c2 , x_exp );
+   run( c2 );
+   clr->apply( tub );
+   delete clr;
+   clr = nullptr;
+   const double em2 = conv_milp( tub );
+   if( ! std::isnan( em2 ) )
+    check( close( em2 , E ) , what + ": with the coefficient " + str( c2 ) +
+           " the :MILPSolver gives " + str( em2 ) + " instead of " +
+           str( E ) );
+   }
+  if( clr ) {
+   clr->apply( tub );
+   delete clr;
+   }
+  delete tub;
+  }
+
+ if( skipped )
+  std::cout << "design: " << skipped << " units skipped" << std::endl;
+ std::cout << "design: " << enumerated << " units enumerated; x = 0 in "
+           << cases[ 0 ] << " cases, 1 in " << cases[ 1 ] << ", either in "
+           << cases[ 2 ] << ", infeasible in " << cases[ 3 ]
+           << "; no value from the :MILPSolver on " << no_milp << " units"
+           << std::endl;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -20011,6 +20359,7 @@ int main( int argc , char ** argv )
   test_DP_random_linear();
   test_DP_random_quadratic();
   test_DP_fixed();
+  test_DP_design();
   test_DP_set_min_up_down();
   test_DP_clamped_min_up_down();
   test_DP_nuclear();

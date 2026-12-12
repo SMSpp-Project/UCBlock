@@ -1,0 +1,59 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - -  TUDPBSCfg.txt  - - - - - - - - - - - - - - -
+#
+# BlockSolverConfig of a ThermalUnitBlock in the tests that compare every
+# dynamic programming Solver of the unit with a known optimum: the
+# run-length one, and the base one with the full pass and with each search
+# of its graph by the bounds [see TUDPCfg-*.txt]
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+BlockSolverConfig     # exact type of the Configuration object
+
+1  # the BlockSolverConfig is a "differential" one
+
+8  # number of (the names of) Solver in this BlockSolverConfig
+
+# now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
+ThermalUnitDPSolver    # name of 1st Solver
+ThermalUnitExtDPSolver # name of 2nd Solver
+ThermalUnitDPSolver    # name of 3rd Solver
+ThermalUnitDPSolver    # name of 4th Solver
+ThermalUnitDPSolver    # name of 5th Solver
+ThermalUnitDPSolver    # name of 6th Solver
+ThermalUnitDPSolver    # name of 7th Solver
+ThermalUnitDPSolver    # name of 8th Solver
+
+8  # number of ComputeConfig in this BlockSolverConfig
+
+# now all the ComputeConfig
+# 1st ComputeConfig, none: the defaults, the full pass - - - - - - - - - - -
+*  # [none]
+
+# 2nd ComputeConfig, none: the defaults - - - - - - - - - - - - - - - - - -
+*  # [none]
+
+# 3rd ComputeConfig, the search in topological order - - - - - - - - - - - -
+*TUDPCfg-b1.txt
+
+# 4th ComputeConfig, the batch A* - - - - - - - - - - - - - - - - - - - - -
+*TUDPCfg-b2.txt
+
+# 5th ComputeConfig, A* - - - - - - - - - - - - - - - - - - - - - - - - - -
+*TUDPCfg-astar.txt
+
+# 6th ComputeConfig, the hash distributed A* - - - - - - - - - - - - - - - -
+*TUDPCfg-hda.txt
+
+# 7th ComputeConfig, the farm - - - - - - - - - - - - - - - - - - - - - - -
+*TUDPCfg-farm.txt
+
+# 8th ComputeConfig, the farm by synchronous rounds - - - - - - - - - - - -
+*TUDPCfg-kbfs.txt
+
+# end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - -  END TUDPBSCfg.txt  - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

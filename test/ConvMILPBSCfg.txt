@@ -3,7 +3,8 @@
 #
 # BlockSolverConfig of a ConversionUnitBlock, or of a UCBlock with one, in
 # the tests that compare its optimum with a known value or with another
-# model of the same plant: the :MILPSolver alone [see ConvMILPCfg.txt]
+# model of the same plant, and of a ThermalUnitBlock in the test of its
+# design variable: the :MILPSolver alone [see ConvMILPCfg.txt]
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
