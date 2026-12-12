@@ -343,6 +343,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the allowances for the rounding of the cost-to-go of
+  `ThermalUnitDPSolverBase::build_ramp_ctg()` (with and without the labels)
+  and of the completion bound of `ThermalUnitExtDPSolver` take the terms
+  of the functions that the recursion combines from their coefficients at
+  the ends of their domains [see `coef_mag()`], in place of the absolute
+  values of their minima, which may be much smaller than the terms whose
+  rounding they carry; the bounds are lowered by a bound on their rounding
+
+- `ThermalUnitDPSolverBase::is_dominated_by()` takes the minimum of the
+  difference of two pieces at its vertex whenever its quadratic
+  coefficient is positive, in place of above `1e-12` (below it the
+  endpoints alone were checked), so that no tolerance on the curvature
+  enters the domination of the states
+
 - `ThermalUnitBlock` takes the default of `ShutDownLimit[ t ]`, which caps
   the power at `t - 1`, from the operational minimum power at `t - 1` (at
   `0` for `t = 0`, where it caps `InitialPower`), and checks a given one

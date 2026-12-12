@@ -744,9 +744,11 @@ bool ThermalUnitDPSolverBase::is_dominated_by( const PQFun & F1 ,
    double a = F1[ i ].alfa  - F2[ j ].alfa;
    double b = F1[ i ].beta  - F2[ j ].beta;
    double c = F1[ i ].gamma - F2[ j ].gamma;
-   // analytical minimum of a p^2 + b p + c on [seg_l, seg_r]
+   // analytical minimum of a p^2 + b p + c on [seg_l, seg_r]; the vertex
+   // whenever a > 0, however small, so that no tolerance on the curvature
+   // enters the test (with a tiny a the vertex is far and clamped to an end)
    double min_D;
-   if( a > tol ) {
+   if( a > 0 ) {
     // strictly convex: vertex at -b / (2a), clamped to the segment
     double p_opt = - b / ( 2.0 * a );
     if( p_opt < seg_l ) p_opt = seg_l;
@@ -754,7 +756,7 @@ bool ThermalUnitDPSolverBase::is_dominated_by( const PQFun & F1 ,
     min_D = a * p_opt * p_opt + b * p_opt + c;
     }
    else {
-    // concave (a < 0) or linear/constant (a ~= 0): the minimum is at
+    // concave (a < 0) or linear/constant (a == 0): the minimum is at
     // one of the endpoints; evaluate both and pick the smaller
     double vl = a * seg_l * seg_l + b * seg_l + c;
     double vr = a * seg_r * seg_r + b * seg_r + c;
@@ -1278,7 +1280,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
       const double c = min_sum( H , Ws , TUEDPINF , a , b );
       if( c < TUEDPINF ) {
        v = std::min( v , su + c );
-       mag += std::abs( su + c );
+       mag += std::abs( su ) + coef_mag( H ) + coef_mag( Ws );
        }
       }
      }
@@ -1304,18 +1306,19 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
      if( Ws.empty() )
       continue;
      Am.clear();
+     H = cost( s , max_power[ s ] , 0.5 * ( delta_ramp_up[ s ] +
+                                           delta_ramp_down[ s ] ) ,
+               m.cost , true );
      if( ( intervals > 0 ) && rewarded( s ) )
       tent_step( t , Ws , Am );
      else {
-      sum( cost( s , max_power[ s ] , 0.5 * ( delta_ramp_up[ s ] +
-                                              delta_ramp_down[ s ] ) ,
-                 m.cost , true ) , Ws , V );
+      sum( H , Ws , V );
       clamp_domain( V , m.lo , m.hi );
       if( V.empty() )
        continue;
-      mag += std::abs( min_over( V , - TUEDPINF , TUEDPINF ).first );
       sliding_min( V , m.win_down , m.win_up , lt , ht , Am );
       }
+     mag += coef_mag( H ) + coef_mag( Ws ) + coef_mag( Am );
      if( ! Am.empty() )
       As.push_back( std::move( Am ) );
      Am = PQFun();
@@ -1387,7 +1390,9 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
    }
   }
 
- // each value is a sum of at most 2 n terms not larger than mag
+ // each value is the result of at most 2 n steps of the recursion, each of
+ // which rounds by at most a few machine epsilons times the terms of the
+ // functions it combines, counted in mag [see coef_mag()]
  f_lwctg_eps = 8.0 * ( n + 1 ) * std::numeric_limits< double >::epsilon() *
                mag;
  f_lwctg = std::move( Won );
@@ -1602,7 +1607,7 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
                                        max_power[ n - 1 ] ) } );
  if( can_off( n - 1 ) )
   Woff[ n - 1 ] = 0;
- PQFun V , A;
+ PQFun V , A , C;
  for( Index t = n - 1 ; t-- > 0 ; ) {
   const Index s = t + 1;
   const double su = startup_costs.empty() ? 0.0 : startup_costs[ s ];
@@ -1614,11 +1619,11 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
   if( can_on( s ) && ( ! Won[ s ].empty() ) &&
       ( phs >= min_power[ s ] - 1e-12 ) ) {
    double a , b;
-   vsu = min_sum( cost( s , phs , TUEDPINF , 0.0 , true ) , Won[ s ] ,
-                  TUEDPINF , a , b );
+   C = cost( s , phs , TUEDPINF , 0.0 , true );
+   vsu = min_sum( C , Won[ s ] , TUEDPINF , a , b );
    if( vsu < TUEDPINF ) {
     vsu += su;
-    mag += std::abs( vsu );
+    mag += std::abs( su ) + coef_mag( C ) + coef_mag( Won[ s ] );
     }
    }
   if( can_off( t ) ) {
@@ -1632,17 +1637,18 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
   A.clear();
   if( can_on( s ) && ( ! Won[ s ].empty() ) ) {
    const double mv = std::min( 0.0 , min_move_cost( s ) );
-   sum( cost( s , max_power[ s ] , 0.5 * ( delta_ramp_up[ s ] +
-                                           delta_ramp_down[ s ] ) , mv ,
-              true ) , Won[ s ] , V );
+   C = cost( s , max_power[ s ] , 0.5 * ( delta_ramp_up[ s ] +
+                                          delta_ramp_down[ s ] ) , mv ,
+             true );
+   sum( C , Won[ s ] , V );
    if( ! V.empty() ) {
-    mag += std::abs( min_over( V , - TUEDPINF , TUEDPINF ).first );
     if( ( intervals > 0 ) && rewarded( s ) )
      tent_step( t , Won[ s ] , A );
     else
      sliding_min( V , delta_ramp_down[ s ] , delta_ramp_up[ s ] ,
                   min_power[ t ] , std::max( min_power[ t ] ,
                                              max_power[ t ] ) , A );
+    mag += coef_mag( C ) + coef_mag( Won[ s ] ) + coef_mag( A );
     }
    }
   // or shut down at s
@@ -1662,7 +1668,9 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
   A = PQFun();
   }
 
- // each value is a sum of at most 2 n terms not larger than mag
+ // each value is the result of at most 2 n steps of the recursion, each of
+ // which rounds by at most a few machine epsilons times the terms of the
+ // functions it combines, counted in mag [see coef_mag()]
  f_wctg_eps = 8.0 * ( n + 1 ) * std::numeric_limits< double >::epsilon() *
               mag;
  f_wctg = std::move( Won );

@@ -320,6 +320,7 @@ void ThermalUnitExtDPSolver::prepare_completion_bound(
 
  // the least cost of being on at each instant, + INF if it cannot be on
  std::vector< double > on( n , TUEDPINF );
+ std::vector< double > onmag( n , 0.0 );   // the terms of on[ s ]
  double mag = 0;   // the sum of the absolute values of all the terms
  for( Index s = 0 ; s < n ; ++s ) {
   if( f_has_fixings && ( nxt_off[ s ] == s ) )
@@ -328,22 +329,28 @@ void ThermalUnitExtDPSolver::prepare_completion_bound(
              min_power[ s ] , max_power[ s ] } };
   add_pwq( G , disc[ s ] );
   const double m = min_over( G , min_power[ s ] , max_power[ s ] ).first;
-  if( m < TUEDPINF )
-   on[ s ] = m + std::min( 0.0 , min_move_cost( s ) );
+  if( m < TUEDPINF ) {
+   const double mc = std::min( 0.0 , min_move_cost( s ) );
+   on[ s ] = m + mc;
+   // the minimum is rounded by a few machine epsilons times the terms of
+   // G, which may be much larger than the minimum [see coef_mag()]
+   onmag[ s ] = coef_mag( G ) + std::abs( mc );
+   }
   }
  f_ctg_ps.assign( n + 1 , 0.0 );
  f_ctg_blk.assign( n + 1 , n );
  for( Index s = 0 ; s < n ; ++s ) {
   const bool can = on[ s ] < TUEDPINF;
   f_ctg_ps[ s + 1 ] = f_ctg_ps[ s ] + ( can ? on[ s ] : 0.0 );
-  mag += ( can ? std::abs( on[ s ] ) : 0.0 ) +
+  mag += ( can ? onmag[ s ] : 0.0 ) +
          ( startup_costs.empty() ? 0.0 : std::abs( startup_costs[ s ] ) ) +
          ( shutdown_costs.empty() ? 0.0 : std::abs( shutdown_costs[ s ] ) );
   }
  for( Index s = n ; s-- > 0 ; )
   f_ctg_blk[ s ] = ( on[ s ] < TUEDPINF ) ? f_ctg_blk[ s + 1 ] : s;
 
- // each value is a sum of at most 2 n + 2 terms out of those counted in mag
+ // each value is a sum of at most 2 n + 2 terms out of those counted in
+ // mag, each rounded by at most a few machine epsilons times its term
  f_ctg_eps = 4.0 * ( n + 1 ) * std::numeric_limits< double >::epsilon() *
              mag;
 

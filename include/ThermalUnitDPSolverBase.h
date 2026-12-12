@@ -691,6 +691,23 @@ class ThermalUnitDPSolverBase : public Solver
   return( pc.alfa * p * p + pc.beta * p + pc.gamma );
  }
 
+ /// a bound on the terms of F on its domain
+ /** The largest \f$ | \alpha | m^2 + | \beta | m + | \gamma | \f$ over
+  * the pieces of F, \f$ m \f$ the largest absolute value of an end of the
+  * piece, 0 if F is empty: every term of a value of F, and of the pieces
+  * that an operation on F computes from them, is not larger, so that the
+  * rounding of the operation is at most a small multiple of the machine
+  * epsilon times it. */
+ static double coef_mag( const PQFun & F ) {
+  double r = 0;
+  for( const auto & pc : F ) {
+   const double m = std::max( std::abs( pc.left ) , std::abs( pc.right ) );
+   r = std::max( r , ( std::abs( pc.alfa ) * m + std::abs( pc.beta ) ) * m +
+                     std::abs( pc.gamma ) );
+   }
+  return( r );
+  }
+
  /// (re)builds reactive_delta from the current reactive price and boxes
  /** When the reactive box of the unit is gated by the commitment (the _on
   * bounds are given), being on earns, over the reward of the off box that
@@ -1108,7 +1125,11 @@ class ThermalUnitDPSolverBase : public Solver
   * minimisations per instant. Finally, a
   * \f$ W^{on}_t \f$ with more than WCTG_PIECES pieces is replaced by the
   * minorant of tangent_minorant(). The rounding of the values is bounded by
-  * f_wctg_eps.
+  * f_wctg_eps, a multiple of the machine epsilon times the sum, over the
+  * instants, of the terms that the recursion combines there [see
+  * coef_mag()]: the coefficients of the functions of the instant, not
+  * their values, which may be much smaller than the terms whose rounding
+  * they carry.
   *
   * If \p labels, the same recursion is done for each instant \f$ t \f$ and
   * label, i.e., with the rules of the labels of a derived unit [see the
@@ -1385,7 +1406,8 @@ class ThermalUnitDPSolverBase : public Solver
  /// PQFun if the relaxation has no completion at t)
  std::vector< PQFun > f_wctg;
  std::vector< double > f_wctg_off;  ///< the cost-to-go of an instant off
- double f_wctg_eps{ 0 };      ///< bound on the rounding of the \f$ W_t \f$
+ /// bound on the rounding of the \f$ W_t \f$ [see build_ramp_ctg()]
+ double f_wctg_eps{ 0 };
 
  /// the cost-to-go of build_ramp_ctg() with the labels: f_lwctg[ t NL + l ]
  /// is \f$ W^{on}_t( l ) \f$, NL = on_labels(), empty for the labels that
