@@ -914,6 +914,12 @@ class ThermalUnitDPSolverBase : public Solver
   std::vector< std::vector< std::size_t > > members;
   std::vector< signed char > ldom;
   std::vector< std::pair< double , double > > cover , rest;
+  /// the states of each label group at the start, gidx[ gofs[ k ] ] ,
+  /// ... , gidx[ gofs[ k + 1 ] - 1 ] those of the k-th one, sorted by
+  /// the left end gleft of their domain, gpmax the running maximum of the
+  /// right ends [see prune_states()]
+  std::vector< std::size_t > gofs , gidx;
+  std::vector< double > gleft , gpmax;
   };
 
  /// the counters of prune_states()
@@ -983,6 +989,31 @@ class ThermalUnitDPSolverBase : public Solver
    ws.lid[ i ] = lab_id( lab_of( i ) );
    ws.members[ ws.lid[ i ] ].push_back( i );
    }
+  // the states of each group sorted by the left end of their domain, with
+  // the running maximum of the right ends: those whose domain meets [ c , d
+  // ] are among the ones from the first whose running maximum reaches c to
+  // the last whose left end is not beyond d, since the domains only shrink
+  // below; the states that the trimming appends to a group are seen apart
+  const std::size_t n0 = F.size();
+  ws.gofs.assign( K + 1 , 0 );
+  for( std::size_t k = 0 ; k < K ; ++k )
+   ws.gofs[ k + 1 ] = ws.gofs[ k ] + ws.members[ k ].size();
+  ws.gidx.resize( n0 );
+  ws.gleft.resize( n0 );
+  ws.gpmax.resize( n0 );
+  for( std::size_t k = 0 ; k < K ; ++k ) {
+   const auto b = ws.gidx.begin() + ws.gofs[ k ];
+   std::copy( ws.members[ k ].begin() , ws.members[ k ].end() , b );
+   std::sort( b , ws.gidx.begin() + ws.gofs[ k + 1 ] ,
+              [ & ]( std::size_t x , std::size_t y ) {
+               return( F[ x ].front().left < F[ y ].front().left );
+               } );
+   double mx = - TUEDPINF;
+   for( std::size_t p = ws.gofs[ k ] ; p < ws.gofs[ k + 1 ] ; ++p ) {
+    ws.gleft[ p ] = F[ ws.gidx[ p ] ].front().left;
+    ws.gpmax[ p ] = mx = std::max( mx , F[ ws.gidx[ p ] ].back().right );
+    }
+   }
   const auto ldom = [ & ]( std::size_t kj , std::size_t ki ) {
    if( ! cache )
     return( label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) );
@@ -1009,14 +1040,28 @@ class ThermalUnitDPSolverBase : public Solver
    // loop), then those that the trimming of i adds at the end of the list
    const double ci = F[ i ].front().left , di = F[ i ].back().right;
    ws.cand.clear();
+   const auto meets = [ & ]( std::size_t j ) {
+    return( keep[ j ] && ( j != i ) &&
+            ( F[ j ].back().right >= ci - 1e-9 ) &&
+            ( F[ j ].front().left <= di + 1e-9 ) );
+    };
    for( std::size_t k = 0 ; k < K ; ++k ) {
     if( ! ldom( k , ws.lid[ i ] ) )
      continue;
-    for( const auto j : ws.members[ k ] )
-     if( keep[ j ] && ( j != i ) &&
-         ( F[ j ].back().right >= ci - 1e-9 ) &&
-         ( F[ j ].front().left <= di + 1e-9 ) )
-      ws.cand.push_back( j );
+    const auto lb = ws.gleft.begin() , pb = ws.gpmax.begin();
+    const std::size_t e = std::upper_bound( lb + ws.gofs[ k ] ,
+                                            lb + ws.gofs[ k + 1 ] ,
+                                            di + 1e-9 ) - lb;
+    for( std::size_t p = std::lower_bound( pb + ws.gofs[ k ] , pb + e ,
+                                           ci - 1e-9 ) - pb ;
+         p < e ; ++p )
+     if( meets( ws.gidx[ p ] ) )
+      ws.cand.push_back( ws.gidx[ p ] );
+    const auto & mk = ws.members[ k ];
+    for( std::size_t q = ws.gofs[ k + 1 ] - ws.gofs[ k ] ; q < mk.size() ;
+         ++q )
+     if( meets( mk[ q ] ) )
+      ws.cand.push_back( mk[ q ] );
     }
    std::sort( ws.cand.begin() , ws.cand.end() );
    const std::size_t n_old = F.size();

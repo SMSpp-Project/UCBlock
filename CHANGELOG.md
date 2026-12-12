@@ -362,6 +362,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `least_on_cost()`, `compute_t_init()`) in place of a copy in each place
   that needs them
 
+- `ThermalUnitDPSolverBase::prune_states()`, the domination of the
+  on-states of an instant of `ThermalUnitExtDPSolver` (hence
+  `NuclearUnitExtDPSolver`) and of the labelled economic dispatch, finds
+  the states whose domain meets that of a state by two binary searches in
+  each label group, kept sorted by the left end of the domains with the
+  running maximum of the right ends, in place of a scan of all the states
+  of the group; the candidates and their order are the same
+
 ### Removed
 
 - the profiling instrumentation of `ThermalUnitDPSolver` and
