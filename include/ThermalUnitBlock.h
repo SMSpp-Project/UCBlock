@@ -371,11 +371,15 @@ class ThermalUnitBlock : public UnitBlock
   *   starts up at \f$ t \f$, and the variable "ShutDownLimit", the
   *   shut-down limit \f$ P^{sd}_t \f$, i.e., the largest active power at
   *   the instant \f$ t - 1 \f$ when the unit shuts down at \f$ t \f$ (is on
-  *   at \f$ t - 1 \f$ and off at \f$ t \f$). Both are optional with default
-  *   \f$ P^{mn}_t \f$ (the unit starts up and shuts down at its
+  *   at \f$ t - 1 \f$ and off at \f$ t \f$). Both are optional, with
+  *   default the minimum power of the instant they cap (\f$ P^{mn}_t \f$
+  *   and \f$ P^{mn}_{t - 1} \f$, \f$ P^{mn}_0 \f$ for \f$ P^{sd}_0 \f$,
+  *   which caps InitialPower: the unit starts up and shuts down at its
   *   minimum power), which follows the availability when it changes [see
-  *   set_availability()], and both must lie in
-  *   \f$ [ P^{mn}_t , P^{mx}_t ] \f$.
+  *   set_availability()], and each must lie between the bounds of the same
+  *   instant: \f$ P^{su}_t \in [ P^{mn}_t , P^{mx}_t ] \f$ and
+  *   \f$ P^{sd}_t \in [ P^{mn}_{t - 1} , P^{mx}_{t - 1} ] \f$
+  *   (\f$ [ P^{mn}_0 , P^{mx}_0 ] \f$ at \f$ t = 0 \f$).
   *
   * - The variables "PrimaryRho" and "SecondaryRho", the largest fractions
   *   \f$ \rho^{pr}_t \f$ and \f$ \rho^{sc}_t \f$ of the active power that
@@ -1130,9 +1134,10 @@ class ThermalUnitBlock : public UnitBlock
   *   1 } \psi^{hk}_t y^{hk}_+ \f$ for every end \f$ k \geq t + 1 \f$. If
   *   \f$ \psi^{hk}_t < P^{mn}_t \f$ the run cannot be on at \f$ t \f$, and
   *   the rows (27) and (19) together exclude it; this happens, e.g., when
-  *   the shut-down limit \f$ P^{sd}_k \f$, which deserialize() checks
-  *   against the bounds of \f$ k \f$, is below \f$ P^{mn}_{k-1} \f$, as at
-  *   an instant \f$ k \f$ at which the unit is unavailable. Also,
+  *   the minimum power rises after the start-up instant \f$ h \f$ faster
+  *   than the ramp-up allows (the limits themselves cannot cause it, since
+  *   deserialize() checks \f$ P^{su}_h \f$ against the bounds of \f$ h
+  *   \f$ and \f$ P^{sd}_k \f$ against those of \f$ k - 1 \f$). Also,
   *   \f$ \psi^{hk}_t \f$ is at most \f$ P^{su}_t \f$ at the first instant of
   *   a run, at most \f$ \bar{P}^{sd}_t \f$ at its last one, and at most
   *   \f$ \min\{ P^{su}_t , \bar{P}^{sd}_t \} \f$ for a run of one instant
@@ -2365,11 +2370,13 @@ class ThermalUnitBlock : public UnitBlock
   * The new values are checked before anything changes, as deserialize()
   * checks the data [see check_power_limits()]: each has to be between 0
   * and 1, the operational bounds it gives have to satisfy \f$ P^{mn}_t
-  * \leq P^{mx}_t \f$, and a StartUpLimit or ShutDownLimit given in the
-  * data has to lie between them; std::logic_error is thrown otherwise. A
-  * StartUpLimit or ShutDownLimit not given in the data is the operational
-  * minimum power, which it follows [see set_default_limits()], so that an
-  * unavailable unit has 0 for both and cannot produce; the numbers of ramp
+  * \leq P^{mx}_t \f$, and a StartUpLimit[ t ] or ShutDownLimit[ t + 1 ]
+  * (also ShutDownLimit[ 0 ] at t = 0) given in the data has to lie between
+  * them; std::logic_error is thrown otherwise. A StartUpLimit or
+  * ShutDownLimit not given in the data is the operational minimum power of
+  * the instant it caps, which it follows [see set_default_limits()], so
+  * that a unit unavailable at t cannot start up at t, while it can still
+  * shut down at t from the minimum power of t - 1; the numbers of ramp
   * steps of the SUSD formulation are computed again [see
   * compute_ramp_steps()].
   *
@@ -2415,8 +2422,9 @@ class ThermalUnitBlock : public UnitBlock
   * values, in the order of \p subset also if it is not ordered (\p ordered
   * being false). The new values are checked before anything changes [see
   * check_power_limits()]: each has to be at least MinPower[ t ], and a
-  * StartUpLimit or ShutDownLimit given in the data has to lie between the
-  * operational bounds it gives; std::logic_error is thrown otherwise. The
+  * StartUpLimit[ t ] or ShutDownLimit[ t + 1 ] given in the data has to lie
+  * between the operational bounds it gives; std::logic_error is thrown
+  * otherwise. The
   * numbers of ramp steps of the SUSD formulation are computed again [see
   * compute_ramp_steps()], and once the Constraint are generated the abstract
   * representation of every formulation follows, as for the availability [see
@@ -2750,17 +2758,21 @@ class ThermalUnitBlock : public UnitBlock
   * availability \p availability is not between 0 and 1, if the maximum
   * power \p max_power is below MinPower[ \p t ], if the operational
   * minimum power that they give is above the operational maximum one, or
-  * if a StartUpLimit or ShutDownLimit given in the data is not between the
-  * two (a default one follows them, see set_default_limits()). */
+  * if StartUpLimit[ \p t ] or ShutDownLimit[ \p t + 1 ] (also
+  * ShutDownLimit[ 0 ] if \p t is 0), i.e., the limits that cap the power
+  * at \p t, given in the data are not between the two (a default one
+  * follows them, see set_default_limits()). */
 
  void check_power_limits( const std::string & who , Index t ,
                           double max_power , double availability ) const;
 
 /*--------------------------------------------------------------------------*/
  /// the default StartUpLimit and ShutDownLimit
- /** Sets StartUpLimit[ t ] (ShutDownLimit[ t ]) to the operational minimum
-  * power at t, at every instant, if it is not given in the data; called by
-  * deserialize() and whenever the availability changes. */
+ /** Sets StartUpLimit[ t ] to the operational minimum power at t and
+  * ShutDownLimit[ t ], which caps the power at t - 1, to the operational
+  * minimum power at t - 1 (at 0 for t = 0, where it caps InitialPower), at
+  * every instant, if it is not given in the data; called by deserialize()
+  * and whenever the availability changes. */
 
  void set_default_limits( void );
 
@@ -3177,8 +3189,9 @@ class ThermalUnitBlock : public UnitBlock
   * - If the unit is on before the horizon, InitialPower is not below
   *   MinPower[ 0 ].
   *
-  * - StartUpLimit and ShutDownLimit lie between the operational minimum and
-  *   maximum power at each instant.
+  * - StartUpLimit[ t ] lies between the operational minimum and maximum
+  *   power at t, ShutDownLimit[ t ] between those at t - 1 (at 0 for
+  *   t = 0), the instant whose power it caps.
   *
   * If any of the above conditions is not met, std::logic_error is
   * thrown. */
@@ -3336,7 +3349,8 @@ class ThermalUnitBlock : public UnitBlock
  bool f_default_start_up_limit = false;
 
  /// true if ShutDownLimit is not in the data, and then it is the
- /// operational minimum power [see set_default_limits()]
+ /// operational minimum power of the instant before [see
+ /// set_default_limits()]
  bool f_default_shut_down_limit = false;
 
  struct RowCmp;

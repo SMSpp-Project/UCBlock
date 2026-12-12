@@ -8423,7 +8423,7 @@ static void test_thermal_data_checks( void )
                                 { "MaxPower" , { 10 , 10 } } ,
                                 { "Availability" , { av0 , 1 } } ,
                                 { "StartUpLimit" , { av0 , 10 } } ,
-                                { "ShutDownLimit" , { av0 , 10 } } ,
+                                { "ShutDownLimit" , { av0 , 10 * av0 } } ,
                                 { "DeltaRampDown" , { 10 , 10 } } } ,
                           3 , 0.5 , 1 , 1 );
    check( close( tub->get_initial_power() , 1 ) ,
@@ -8476,7 +8476,7 @@ static void test_thermal_data_checks( void )
                                { "MaxPower" , { 10 , 10 } } ,
                                { "Availability" , { 0.5 , 1 } } ,
                                { "StartUpLimit" , { 5 , 10 } } ,
-                               { "ShutDownLimit" , { 5 , 10 } } ,
+                               { "ShutDownLimit" , { 5 , 5 } } ,
                                { "DeltaRampDown" , { 2 , 2 } } } ,
                          3 , 10 , 1 , 1 );
   std::string msg;
@@ -9982,9 +9982,16 @@ static void test_thermal_DP_two_rewarded_reserves( void )
  * 0 at 1 that keeps the unit on at no output (-1997), and a maximum power
  * 30 at 2 with no ramp data, which the output reaches from 100 at once
  * (-3300); the :MILPSolver gives the same values in the seven
- * formulations. A change of the availability after a solve that is only
- * physical (the abstract one being a dry run) reaches the Solvers, which
- * then give the value of a fresh load. */
+ * formulations. An availability 0 at 2 and 3 (MinPower 50, ConstTerm 600)
+ * lets the unit shut down at 2 from the minimum power at 1, the default
+ * ShutDownLimit[ 2 ] being the minimum power at 1, whose power it caps
+ * (-300: on at 0 and 1, 100 then 50, off at 2), also when ShutDownLimit is
+ * given as 50 at 2 and 0 at 3, which the bounds of 1 and 2 allow and those
+ * of 2 and 3 would not (with the bounds of 2 the shut-down at 2 would need
+ * the power 0 at 1, and the best would be on at 0 to 2 for -200). A change
+ * of the availability after a solve that is only physical (the abstract
+ * one being a dry run) reaches the Solvers, which then give the value of a
+ * fresh load. */
 
 static void test_thermal_DP_availability( void )
 {
@@ -10012,13 +10019,30 @@ static void test_thermal_DP_availability( void )
   { "maximum power 30 at 2, no ramp data" ,
     { { "MinPower" , { 10 , 10 , 10 , 10 } } ,
       { "MaxPower" , { 100 , 100 , 30 , 100 } } ,
-      { "LinearTerm" , { -10 , -10 , -10 , -10 } } } , -3300 } };
+      { "LinearTerm" , { -10 , -10 , -10 , -10 } } } , -3300 } ,
+  { "availability 0 at 2 and 3, shut-down at 2" ,
+    { { "MinPower" , { 50 , 50 , 50 , 50 } } ,
+      { "MaxPower" , { 100 , 100 , 100 , 100 } } ,
+      { "LinearTerm" , { -10 , -10 , -10 , -10 } } ,
+      { "ConstTerm" , { 600 , 600 , 600 , 600 } } ,
+      { "Availability" , { 1 , 1 , 0 , 0 } } } , -300 } ,
+  { "availability 0 at 2 and 3, ShutDownLimit given" ,
+    { { "MinPower" , { 50 , 50 , 50 , 50 } } ,
+      { "MaxPower" , { 100 , 100 , 100 , 100 } } ,
+      { "LinearTerm" , { -10 , -10 , -10 , -10 } } ,
+      { "ConstTerm" , { 600 , 600 , 600 , 600 } } ,
+      { "ShutDownLimit" , { 50 , 50 , 50 , 0 } } ,
+      { "Availability" , { 1 , 1 , 0 , 0 } } } , -300 } };
 
  for( const auto & c : cases ) {
   const Index T = c.data.front().second.size();
   const double ip = ( c.what[ 0 ] == 'm' ) ? 100 : 50;
   for( int wf = 0 ; wf < 7 ; ++wf ) {
    auto tub = new_TU_vec( T , c.data , 2 , ip , 1 , 1 );
+   if( c.what.find( "shut-down at 2" ) != std::string::npos )
+    check( tub->get_shut_down_limit()[ 2 ] == 50 ,
+           c.what + ": the default ShutDownLimit[ 2 ] is " +
+           str( tub->get_shut_down_limit()[ 2 ] ) + " instead of 50" );
    generate_all_wf( tub , wf );
    const auto what = c.what + ", wf " + std::to_string( wf );
    if( ! sname.empty() ) {
@@ -10634,7 +10658,7 @@ static void test_thermal_SUSD_varying_bounds( void )
              { "DeltaRampUp" , { 20 , 20 , 20 , 20 } } ,
              { "DeltaRampDown" , { 100 , 100 , 100 , 100 } } ,
              { "StartUpLimit" , { 100 , 100 , 0 , 100 } } ,
-             { "ShutDownLimit" , { 100 , 100 , 0 , 100 } } ,
+             { "ShutDownLimit" , { 100 , 100 , 0 , 0 } } ,
              { "LinearTerm" , { 0 , 0 , 0 , -10 } } ,
              { "StartUpCost" , { 0 , 0 , 0 , 10000 } } } ,
            { { "InitialPower" , 100 } } , { { "InitUpDownTime" , 2 } } ,
@@ -11088,7 +11112,7 @@ static void test_thermal_DP_as_rows( void )
              { "MaxPower" , { 10 , 10 , 10 , 10 } } ,
              { "Availability" , { 1 , 0 , 1 , 1 } } ,
              { "StartUpLimit" , { 10 , 0 , 10 , 10 } } ,
-             { "ShutDownLimit" , { 10 , 0 , 10 , 10 } } ,
+             { "ShutDownLimit" , { 10 , 1 , 0 , 10 } } ,
              { "LinearTerm" , { 5 , 5 , 5 , 5 } } ,
              { "ConstTerm" , { 1 , 1 , 1 , 1 } } } ,
            { { "InitialPower" , 10 } } ,
@@ -11106,7 +11130,7 @@ static void test_thermal_DP_as_rows( void )
    { "ModulationDeltaRampUp" , { 50 , 50 , 50 } } ,
    { "ModulationDeltaRampDown" , { 50 , 50 , 50 } } ,
    { "StartUpLimit" , { 10 , 0 , 10 } } ,
-   { "ShutDownLimit" , { 10 , 0 , 10 } } ,
+   { "ShutDownLimit" , { 10 , 10 , 0 } } ,
    { "LinearTerm" , { 1 , 1 , 1 } } ,
    { "ShutDownCost" , { 100 , 100 , 100 } } };
   if( deep ) {
@@ -16294,7 +16318,7 @@ static void test_thermal_psi_first_last( void )
  * cases
  *
  * - G: T = 6, availability 0.3, 0.3, 0.5, 0.8, 0.8, 0.8, StartUpLimit 30,
- *   30, 50, 59, 59, 59, ShutDownLimit 30, 30, 50, 80, 80, 80, DeltaRampUp
+ *   30, 50, 59, 59, 59, ShutDownLimit 30, 30, 30, 50, 80, 80, DeltaRampUp
  *   9, DeltaRampDown 50, minimum up and down times 2, on since 1 instant at
  *   78: a run that is on at 1 has at most 30 there, hence at most 30 + 9
  *   at 2 and 30 + 2 * 9 at 3, below the start-up limit plus the ramps;
@@ -16323,7 +16347,7 @@ static void test_thermal_psi_propagation( void )
   };
  const std::vector< Case > cases = {
   { "G" , { 0.3 , 0.3 , 0.5 , 0.8 , 0.8 , 0.8 } ,
-    { 30 , 30 , 50 , 59 , 59 , 59 } , { 30 , 30 , 50 , 80 , 80 , 80 } ,
+    { 30 , 30 , 50 , 59 , 59 , 59 } , { 30 , 30 , 30 , 50 , 80 , 80 } ,
     9 , 50 , 2 , 2 , 1 , 78 , { 1 , -6 , -5 , -1 , 1 , -3 } ,
     { 31 , 4 , 69 , 60 , 50 , 18 } , { 184 , 188 , 16 , 115 , 182 , 187 } ,
     -304 } ,
@@ -16390,7 +16414,7 @@ static void test_thermal_psi_propagation( void )
 /* The arc of a run that no power satisfies is fixed to 0 in the pt, SU, SD
  * and SUSD formulations [see "ArcBound_Const_Thermal"]. Case I: T = 5,
  * MinPower 10, MaxPower 100, availability 1, 0.8, 1, 0.3, 0.8,
- * StartUpLimit 56, 56, 56, 30, 56, ShutDownLimit 94, 80, 94, 30, 80,
+ * StartUpLimit 56, 56, 56, 30, 56, ShutDownLimit 94, 80, 80, 30, 30,
  * DeltaRampDown 15 and no DeltaRampUp, minimum up and down times 1, on
  * since 2 instants at 91: the run from before the horizon is at least 46 at
  * 2 and 31 at 3, above the shut-down limit 30 of 3 and the maximum power 30
@@ -16399,10 +16423,10 @@ static void test_thermal_psi_propagation( void )
  * is the integer optimum -181 (it was -266.11, -196 and -190.28, the LP
  * putting 0.93 on the arc ( 0 , T + 1 )), which also the MILP of every
  * formulation and both DP Solvers give. Then the unit read with the
- * availability 1 at 3 has 0 such arcs (and the shut-down limit 30 of 3
- * makes only ( 0 , 3 ) infeasible); set_availability() to 0.3 at 3 and
- * back gives the boxes and the relaxations of the units read with those
- * data. */
+ * availability 1 at 3 has 2 such arcs (the shut-down limits 30 of 3 and of
+ * 4, which cap the power at 2 and at 3, make only ( 0 , 3 ) and ( 0 , 4 )
+ * infeasible); set_availability() to 0.3 at 3 and back gives the boxes and
+ * the relaxations of the units read with those data. */
 
 static void test_thermal_infeasible_arcs( void )
 {
@@ -16416,7 +16440,7 @@ static void test_thermal_infeasible_arcs( void )
    { "MinPower" , cst( 10 ) } , { "MaxPower" , cst( 100 ) } ,
    { "Availability" , av } ,
    { "StartUpLimit" , { 56 , 56 , 56 , 30 , 56 } } ,
-   { "ShutDownLimit" , { 94 , 80 , 94 , 30 , 80 } } ,
+   { "ShutDownLimit" , { 94 , 80 , 80 , 30 , 30 } } ,
    { "QuadTerm" , cst( 0 ) } , { "LinearTerm" , lin } ,
    { "ConstTerm" , cnst } , { "StartUpCost" , suc } ,
    { "DeltaRampDown" , cst( 15 ) } } , { { "InitialPower" , 91 } } ,
@@ -16457,8 +16481,8 @@ static void test_thermal_infeasible_arcs( void )
    }
   check( z_lo == 4 , what + ": " + std::to_string( z_lo ) + " arcs fixed "
          "to 0 instead of 4" );
-  check( z_hi == 1 , what + ": " + std::to_string( z_hi ) + " arcs fixed "
-         "to 0 instead of 1 with the availability 1 at 3" );
+  check( z_hi == 2 , what + ": " + std::to_string( z_hi ) + " arcs fixed "
+         "to 0 instead of 2 with the availability 1 at 3" );
   if( std::isnan( v_lo ) ) {
    std::cout << what << ": no relaxation value (no :MILPSolver of "
              << "LPRelaxBSCfg.txt?), skipped" << std::endl;
@@ -16478,7 +16502,7 @@ static void test_thermal_infeasible_arcs( void )
   check( close( v , v_lo ) , what + ": after set_availability() to 0.3 the "
          "relaxation is " + str( v ) + " instead of " + str( v_lo ) );
   tub->set_availability( Block::MF_dbl_sp( av_hi ) );
-  check( zeros( tub ) == 1 , what + ": set_availability() back to 1 "
+  check( zeros( tub ) == 2 , what + ": set_availability() back to 1 "
          "leaves " + std::to_string( zeros( tub ) ) + " arcs fixed to 0" );
   v = relaxation_value( tub );
   check( close( v , v_hi ) , what + ": after set_availability() back to 1 "

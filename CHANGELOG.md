@@ -343,6 +343,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThermalUnitBlock` takes the default of `ShutDownLimit[ t ]`, which caps
+  the power at `t - 1`, from the operational minimum power at `t - 1` (at
+  `0` for `t = 0`, where it caps `InitialPower`), and checks a given one
+  against the operational bounds of `t - 1`, in `deserialize()`,
+  `set_availability()` and `set_maximum_power()`, in place of those of `t`:
+  a unit unavailable from `t` on could not shut down at `t`, and had to be
+  off already at `t - 1`; the formulations and the dynamic programming
+  Solvers read the same limit
+
 - `NuclearUnitBlock::set_solution()` and `NuclearUnitExtDPSolver` give the
   indicators of a deep decrease (`deep_low`, `deep_drop`) values that
   satisfy the rows DeepLow, DeepDrop and DeepLink: where the unit is on and
