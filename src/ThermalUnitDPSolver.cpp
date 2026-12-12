@@ -59,13 +59,13 @@
 
 #include "ThermalUnitBlock.h"
 
+#include <cstdint>
+
 #include <mutex>
 
+#include <optional>
+
 #include <ostream>
-
-#include <queue>
-
-#include <tuple>
 
 #if TUDPS_PROFILE
  #include <chrono>
@@ -78,11 +78,15 @@
  #include "ADS/parallel/ThreadPool.h"
 #endif
 
+#include "PBeFS/astar/AStarScheme.h"
+
 /*--------------------------------------------------------------------------*/
 /*------------------------- NAMESPACE AND USING ----------------------------*/
 /*--------------------------------------------------------------------------*/
 
 using namespace SMSpp_di_unipi_it;
+
+namespace pbefs = PBeFS_di_unipi_it;
 
 /*--------------------------------------------------------------------------*/
 /*----------------------------- STATIC MEMBERS -----------------------------*/
@@ -102,6 +106,193 @@ struct ThermalUnitDPSolver::Pool : ADS::ThreadPool {
  using ADS::ThreadPool::ThreadPool;
  };
 #endif
+
+/*--------------------------------------------------------------------------*/
+/*----------------------- THE BEST-FIRST SEARCHES --------------------------*/
+/*--------------------------------------------------------------------------*/
+// the graph as a domain of the searches of intBoundPrune = 2: a state is
+// the index of a node in the topological order (s is 0, d the last one),
+// its heuristic is h( v ) of the class comment, its successors are the
+// heads of its arcs that have arcs themselves (or are d) and a finite h,
+// and its expansion first solves its economic dispatches, if it is an on
+// node, stopped by the budget L - Lambda( v ) that the search gives [see
+// EDSolver::set_bound()], on the solver of the worker that expands it;
+// those of a node already solved with a budget not smaller are still
+// valid, as the arcs it has stopped cost more. The order of a state is its
+// index, so that of two paths of the same cost into a node the one from
+// the node that comes first in the topological order is kept, as in
+// min_path(); the candidate dominators of an on node of a unit with labels
+// are the on nodes of its instant whose label and range dominate its own
+// [see dominated()], and the instant is a rank that grows along every arc
+// but those out of s, which no node dominates
+
+struct ThermalUnitDPSolver::SearchDomain {
+
+ using state_type = Index;
+ using cost_type = double;
+
+ ThermalUnitDPSolver * f_s = nullptr;  // the Solver
+ bool f_par = false;                   // whether the workers are many
+
+ [[nodiscard]] Index initial_state( void ) const { return( 0 ); }
+
+ [[nodiscard]] bool is_goal( Index k ) const {
+  return( std::size_t( k ) + 1 == f_s->v_topo.size() );
+  }
+
+ [[nodiscard]] double heuristic( Index k ) const {
+  if( ! k )
+   return( f_s->f_hs );
+  const node & n = *f_s->v_topo[ k ];
+  if( &n == &f_s->f_end )
+   return( 0 );
+  return( n.on ? f_s->f_hon[ n.id ] : f_s->f_hoff[ n.id ] );
+  }
+
+ [[nodiscard]] std::uint64_t hash( Index k ) const {
+  std::uint64_t z = std::uint64_t( k ) + 0x9e3779b97f4a7c15ULL;
+  z = ( z ^ ( z >> 30 ) ) * 0xbf58476d1ce4e5b9ULL;
+  z = ( z ^ ( z >> 27 ) ) * 0x94d049bb133111ebULL;
+  return( z ^ ( z >> 31 ) );
+  }
+
+ [[nodiscard]] Index order( Index k ) const { return( k ); }
+
+ void dominators( Index k , std::vector< Index > & out ) const {
+  const node & nd = *f_s->v_topo[ k ];
+  if( ( ! f_s->f_labelled ) || ( ! nd.on ) || ( &nd == &f_s->f_start ) )
+   return;
+  for( auto q : f_s->v_on_at[ nd.h ] ) {
+   const node & w = f_s->v_on_nodes[ q ];
+   if( ( &w == &nd ) || w.v_arcs.empty() || ( w.lo > nd.lo ) ||
+       ( w.hi < nd.hi ) || ( ! f_s->label_dominates( w.elab , nd.elab ) ) )
+    continue;
+   if( ( w.lo == nd.lo ) && ( w.hi == nd.hi ) &&
+       f_s->label_dominates( nd.elab , w.elab ) && ( nd.id < w.id ) )
+    continue;  // the two dominate each other, and nd comes first
+   out.push_back( w.topo );
+   }
+  }
+
+ // the successors of k with the costs of its arcs as they are
+ template< class F >
+ void for_each_successor( Index k , double , F && f ) const {
+  const node & nd = *f_s->v_topo[ k ];
+  for( const auto & a : nd.v_arcs ) {
+   const double c = a.cost1 + a.cost2;
+   const node * w = a.tail;
+   if( ( ! ( c < TUDPINF ) ) ||
+       ( ( w != &f_s->f_end ) && w->v_arcs.empty() ) )
+    continue;
+   const double hw = heuristic( w->topo );
+   if( hw < TUDPINF )
+    f( w->topo , c , hw );
+   }
+  }
+
+ // the expansion of k by the worker w with the budget b; the searches
+ // of strAStarScheme never expand a state in two workers at once, hence
+ // the arcs and the budget of k are written by one worker at a time
+ template< class F >
+ void for_each_successor( Index k , pbefs::WorkerIndex w ,
+                          pbefs::SuccessorBudget< double > b ,
+                          F && f ) const {
+  f_s->expand_node( k , w.value , b.value , f_par );
+  for_each_successor( k , 0.0 , std::forward< F >( f ) );
+  }
+
+ };  // end( struct( ThermalUnitDPSolver::SearchDomain ) )
+
+/*--------------------------------------------------------------------------*/
+// the search of strAStarScheme over the SearchDomain, with the structures
+// that it keeps from one solve to the next, made again only when the
+// scheme, its threads or its executor change (the options of another unit
+// are given to it as they are), and the counters of the expansions of each
+// worker
+
+struct ThermalUnitDPSolver::Search {
+
+ /// the nodes that the batch A* takes at each step
+ static constexpr std::size_t batch_size = 8;
+
+ using Run = pbefs::AStarSchemeSearch< SearchDomain >;
+
+ /// what a worker did: its on and off expansions and the instants of the
+ /// economic dispatches it solved, on a cache line of its own
+ struct alignas( 64 ) Count {
+  unsigned long on = 0 , off = 0 , steps = 0;
+  };
+
+ SearchDomain dom;
+ std::optional< Run > run;         // the search
+ pbefs::AStarScheme scheme{};      // its scheme
+ double gap = -1;                  // its tie_gap_abs
+ unsigned threads = 0;             // its threads
+ const void * ex = nullptr;        // its executor
+ std::vector< double > budget;     // the budget of each node, if solved
+ std::vector< double > cost;       // the scratch of the serial one
+ std::vector< Count > count;       // those of each worker
+
+ };  // end( struct( ThermalUnitDPSolver::Search ) )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::expand_node( Index k , std::size_t w , double b ,
+				       bool par )
+{
+ node & nd = *v_topo[ k ];
+ if( w >= f_search->count.size() )
+  throw( std::logic_error( "ThermalUnitDPSolver::expand_node: worker " +
+			   std::to_string( w ) + " beyond the workers" ) );
+ auto & c = f_search->count[ w ];
+ if( ! nd.on ) {
+  ++c.off;
+  return;
+  }
+ ++c.on;
+ double & bk = f_search->budget[ k ];
+ if( bk >= b )
+  return;
+ bk = b;
+#if TUDPS_PARALLEL
+ EDSolver & ed = par ? *f_wed[ w ] : *f_ed;
+ auto & cost = par ? f_tcost[ w ] : f_search->cost;
+#else
+ EDSolver & ed = *f_ed;
+ auto & cost = f_search->cost;
+#endif
+ const Index h = h_of_node( &nd );
+ ed.set_bound( b < TUDPINF ? f_gb.data() : nullptr , b + f_cf[ h ] );
+ c.steps += solve_node( ed , nd , cost );
+ ed.set_bound( nullptr , 0 );
+
+ }  // end( ThermalUnitDPSolver::expand_node )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::set_par( idx_type par , std::string && value )
+{
+ if( par != strAStarScheme ) {
+  Solver::set_par( par , std::move( value ) );
+  return;
+  }
+ // a search of the Solver: one whose exhaustive termination returns the
+ // canonical path, lowers U at each d generated and gives the budget of
+ // the economic dispatches
+ const auto s = pbefs::astar_scheme( value );
+ for( auto f : { pbefs::AStarFeature::ordered ,
+		 pbefs::AStarFeature::exhaustive ,
+		 pbefs::AStarFeature::generation ,
+		 pbefs::AStarFeature::budget } )
+  if( ! pbefs::astar_scheme_supports( s , f ) )
+   throw( std::invalid_argument( "ThermalUnitDPSolver::set_par: "
+				 "strAStarScheme " + value +
+				 " is not a search of the Solver" ) );
+ f_astar_scheme = std::move( value );
+
+ }  // end( ThermalUnitDPSolver::set_par )
+
+/*--------------------------------------------------------------------------*/
 
 // defined here (not in the header) so that the destructor of the pimpl'd
 // pool, which the constructor also needs should it throw, is instantiated
@@ -222,7 +413,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
 	  << " , dominated nodes " << f_ndom;
    }
   if( bounded )
-   *f_log << " , root bound " << f_hs;
+   *f_log << " , root bound " << f_hs << " , selected " << f_selected;
   *f_log << std::endl;
   f_log->precision( prec );
   }
@@ -1189,7 +1380,7 @@ void ThermalUnitDPSolver::bound_search( void )
   init_node( *v_topo[ k ] );
 
  f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
- f_st_built = f_st_kept = f_st_peak = f_ndom = 0;
+ f_st_built = f_st_kept = f_st_peak = f_ndom = f_selected = 0;
 
  const Index T = time_horizon;
  std::vector< double > cost( T * f_E );
@@ -1215,9 +1406,8 @@ void ThermalUnitDPSolver::bound_search( void )
   };
 
  // solve the economic dispatches of an on node, stopped by the budget
- // [see EDSolver::set_bound()]; those of a node already solved (by the A*
- // search, before its label decreased) with a larger budget are still
- // valid, as the arcs it has stopped cost more
+ // [see EDSolver::set_bound()]; those of a node already solved with a
+ // larger budget are still valid, as the arcs it has stopped cost more
  std::vector< double > budget( NT , -TUDPINF );
  size_eds();
  auto solve_ed = [ & ]( node & nd , double b ) {
@@ -1241,7 +1431,7 @@ void ThermalUnitDPSolver::bound_search( void )
   };
 
  if( f_bound_prune == 1 ) {
-  // depth-first: the order of min_path(), skipping the nodes that are not
+  // topological order: that of min_path(), skipping the nodes that are not
   // reached and those that the bound proves useless
   auto visit = [ & ]( node & nd ) {
    if( nd.v_arcs.empty() || ( nd.lab == TUDPINF ) )
@@ -1262,62 +1452,84 @@ void ThermalUnitDPSolver::bound_search( void )
    visit( node_of( k ) );
   }
  else {
-  // A*: the nodes by increasing label + h, each with the label it has when
-  // it is put in the queue (an entry whose label is no longer that of its
-  // node is stale), until the least value exceeds the level
-  using entry = std::tuple< double , Index , double >;
-  std::priority_queue< entry , std::vector< entry > ,
-		       std::greater< entry > > Q;
-  std::vector< char > expd( NT , 0 );
-  std::vector< double > expl( NT , TUDPINF );
+  // the best-first search of strAStarScheme over the graph [see
+  // SearchDomain], A* if there is one worker, with the termination of the
+  // class comment: every node of Lambda( v ) + h( v ) <= U + epsilon is
+  // expanded, U being the best label of d generated so far
+  if( ! f_search )
+   f_search = std::make_unique< Search >();
+  Search & S = *f_search;
+  S.dom.f_s = this;
+  auto scheme = pbefs::astar_scheme( f_astar_scheme );
+  long nw = 1;
+#if TUDPS_PARALLEL
+  nw = workers();
+  if( nw == 1 )
+   scheme = pbefs::AStarScheme::astar;
+  const bool par = ( scheme != pbefs::AStarScheme::astar );
+  if( par )
+   make_workers( nw );
+  ADS::ThreadPool * ex = par ? f_pool.get() : nullptr;
+#else
+  scheme = pbefs::AStarScheme::astar;
+  const bool par = false;
+  ADS::ThreadPool * ex = nullptr;
+#endif
+  S.dom.f_par = par;
+  S.count.assign( std::size_t( nw ) , Search::Count() );
+  S.budget.assign( NT , - TUDPINF );
+  S.cost.resize( T * f_E );
 
-  if( ! f_start.v_arcs.empty() )
-   Q.emplace( heur( 0 ) , 0 , 0.0 );
-
-  while( ! Q.empty() ) {
-   const auto [ f , k , l ] = Q.top();
-   if( f > level() )
-    break;
-   Q.pop();
-   auto & nd = node_of( k );
-   if( ( l != nd.lab ) || ( expd[ k ] && ( expl[ k ] == l ) ) )
-    continue;
-   if( expd[ k ] )
-    ++f_reopen;
-   expd[ k ] = 1;
-   expl[ k ] = l;
-
-   // a dominated on node is not expanded, with the labels of its instant
-   // as they are now, which may only decrease later [see dominated()]
-   if( dominated( nd ) ) {
-    ++f_ndom;
-    continue;
-    }
-   solve( nd );
-
-   // the scan of process_node(), save that a tie goes to the tail that
-   // comes first in the topological order
-   for( auto & a : nd.v_arcs ) {
-    const auto nl = nd.lab + a.cost1 + a.cost2;
-    node * w = a.tail;
-    if( w->lab > nl ) {
-     w->lab = nl;
-     w->pred = &nd;
-     if( ( w != &f_end ) && ( ! w->v_arcs.empty() ) )
-      Q.emplace( nl + heur( topo( w ) ) , topo( w ) , nl );
-     }
-    else if( ( w->lab == nl ) && ( nl < TUDPINF ) && w->pred &&
-	     ( k < topo( w->pred ) ) )
-     w->pred = &nd;
-    }
+  // the costs compared exactly, as min_path() does, so that a tie is
+  // one of costs equal to the last bit
+  pbefs::ParallelOptions opt;
+  opt.tie_gap_abs = 1e-9 * ( 1 + f_bscale );
+  opt.tie_gap_rel = 1e-9;
+  opt.goal_at_generation = true;
+  opt.cost_tolerance = 0;
+  opt.threads = unsigned( nw );
+  opt.batch = Search::batch_size;
+  if( ( ! S.run ) || ( S.scheme != scheme ) || ( S.threads != opt.threads ) ||
+      ( S.ex != ex ) ) {
+   S.run.reset();
+   S.run.emplace( scheme , S.dom , opt , ex );
+   S.scheme = scheme;
+   S.threads = opt.threads;
+   S.ex = ex;
+   S.gap = opt.tie_gap_abs;
    }
+  else
+   if( S.gap != opt.tie_gap_abs ) {  // the tolerance of this unit
+    S.run->set_options( opt );
+    S.gap = opt.tie_gap_abs;
+    }
+  const auto sol = S.run->search();
 
-  // the nodes reached and never expanded are those bounded
-  for( Index k = 1 ; k + 1 < NT ; ++k ) {
-   const auto & nd = node_of( k );
-   if( ( ! expd[ k ] ) && ( nd.lab < TUDPINF ) && ( ! nd.v_arcs.empty() ) )
-    ++f_bounded;
+  for( const auto & c : S.count ) {
+   f_on_exp += c.on;
+   f_off_exp += c.off;
+   f_ed_steps += c.steps;
    }
+  const auto & st = sol.stats;
+  f_reopen = st.reexpanded;
+  f_ndom = st.dominated;
+  f_selected = st.expanded + st.dominated;
+  const auto done = st.expanded - st.reexpanded + st.dominated;
+  f_bounded = st.stored > done ? st.stored - done : 0;
+
+  // the labels and the predecessors along the path, summed as process_node()
+  // does
+  if( sol.solved() )
+   for( std::size_t i = 1 ; i < sol.path.size() ; ++i ) {
+    node & u = node_of( sol.path[ i - 1 ] );
+    node & v = node_of( sol.path[ i ] );
+    for( const auto & a : u.v_arcs )
+     if( a.tail == &v ) {
+      v.lab = u.lab + a.cost1 + a.cost2;
+      v.pred = &u;
+      break;
+      }
+    }
   }
 
  close_path();
@@ -2088,8 +2300,8 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
 // piecewise-quadratic value function z_{h,k}(p) (a base-class PQFun) and, at
 // each interior step, replaces the pure-energy ramp-window projection with
 // the base class' sliding_min_corr(), the deliverability-correct
-// residual-ramp transition of paper section 5.4 (the reserve reward under
-// the residual band min(A_t(p), B(p-q)) is folded INTO the minimisation).
+// residual-ramp transition (the reserve reward under the residual band
+// min(A_t(p), B(p-q)) is folded INTO the minimisation).
 // The base case (start-up) has no predecessor, hence no ramp coupling, so
 // its reward is the plain capacity band g^0 (eff_disc_su). The shut-down
 // readout re-solves the closing transition with the shut-down reserve cap

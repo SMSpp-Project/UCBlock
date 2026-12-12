@@ -2475,16 +2475,13 @@ void ThermalUnitDPSolverBase::shut_cap( Index k , ShutCap & sc ) const
 
  // at 0 there is no transition within the horizon: the cap bites only the
  // term of the instant, both terms being those of the move from
- // InitialPower for the run that continues from before the horizon
- sc.use_delta0 = sc.cap_bites && ( k == 0 );
+ // InitialPower for the run that continues from before the horizon (a
+ // unit off before the horizon has no such run)
+ sc.use_delta0 = sc.cap_bites && ( k == 0 ) && ( init_up_down_time > 0 );
  sc.delta0.clear();
- if( sc.use_delta0 ) {
-  if( init_up_down_time > 0 )
-   sc.delta0 = delta( initial_reserve_discount( sc.hi ) ,
-                      initial_reserve_discount( max_power[ 0 ] ) );
-  else
-   sc.delta0 = delta( build_reserve_discount( 0 , sc.hi ) , eff_disc[ 0 ] );
-  }
+ if( sc.use_delta0 )
+  sc.delta0 = delta( initial_reserve_discount( sc.hi ) ,
+                     initial_reserve_discount( max_power[ 0 ] ) );
 
  }  // end( ThermalUnitDPSolverBase::shut_cap )
 

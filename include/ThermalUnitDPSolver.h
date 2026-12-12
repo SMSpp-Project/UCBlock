@@ -58,8 +58,9 @@
 
 #define TUDPS_PARALLEL 1
 /* If TUDPS_PARALLEL > 0, the (independent) per-ON-node Economic Dispatch
- * solves in compute_EDPs() and lazy_path() can be run in parallel on the
- * pool of threads that the solver owns; the number of its threads is
+ * solves in compute_EDPs() and lazy_path(), and the expansions of the
+ * parallel best-first searches of intBoundPrune = 2, can be run in parallel
+ * on the pool of threads that the solver owns; the number of its threads is
  * controlled at run time by the intMaxThread parameter (1, the default, =
  * serial; k > 1 = k threads, the caller included, at most the number of
  * cores; 0 = one per core, see ThinComputeInterface::max_thread()). Set to 0
@@ -296,8 +297,13 @@ namespace SMSpp_di_unipi_it
  * \f$ has one through \f$ w \f$ that costs no more, and the value is
  * unchanged. All the labels of the on nodes of \f$ h \f$ being final when
  * the first of them is scanned in the topological order, the test is made
- * then, whatever the workers; the A* search makes it with the labels as they
- * are when the node is taken, which can only decrease later.
+ * then, whatever the workers. The best-first searches of intBoundPrune = 2
+ * that drop the dominated nodes ("astar" and "batch" of strAStarScheme)
+ * make it when they take the node from their queue, against the nodes
+ * \f$ w \f$ already reached with \f$ \Lambda( w ) \leq \Lambda( v ) \f$
+ * and not dropped themselves, which keeps the value as the instant grows
+ * along every arc; the others expand the dominated nodes too, which only
+ * costs their economic dispatches.
  *
  * The bounds of intBoundPrune are valid with labels as well. The rules of
  * the labels only restrict the schedules of the thermal unit and add the
@@ -336,12 +342,17 @@ namespace SMSpp_di_unipi_it
  * costs \f$ O( T^2 ) \f$, and the \f$ T \f$ sweeps cost \f$ O( T^3 )
  * \f$, which dominates. With intBoundPrune nonzero the sweeps of the nodes
  * that cannot be on an optimal path are skipped or stopped, which does not
- * change the worst case. As for the memory, the arcs take \f$ O( T^2 )
- * \f$, while the sweeps, which are independent, are done one at a time by
- * a single solver of the economic dispatches (one per worker when they run
- * in parallel) whose buffers take \f$ O( T ) \f$; the sweeps of the
+ * change the worst case; the best-first search of intBoundPrune = 2 adds
+ * a priority queue of the nodes, i.e., \f$ O( \log T ) \f$ per node
+ * taken, which is small with respect to the sweeps. As for the memory,
+ * the arcs take \f$ O( T^2 ) \f$, while the sweeps, which are
+ * independent, are done one at a time by a single solver of the economic
+ * dispatches (one per worker when they run in parallel) whose buffers take
+ * \f$ O( T ) \f$; the sweeps of the
  * on-runs of the optimal path are done again, up to the end of each run,
- * to recover its dispatch, which costs \f$ O( T^2 ) \f$ more.
+ * to recover its dispatch, which costs \f$ O( T^2 ) \f$ more. The
+ * best-first search keeps its queue and its table of the nodes reached,
+ * \f$ O( T ) \f$.
  *
  * <b>Bounding.</b> If intBoundPrune is nonzero the graph is searched as in a
  * branch-and-bound: the economic dispatches of the nodes that cannot be on
@@ -427,10 +438,27 @@ namespace SMSpp_di_unipi_it
  * that of the economic dispatches it saves.
  *
  * The nodes are expanded in the topological order of min_path() if
- * intBoundPrune is 1, which makes the search a depth-first branch-and-bound
- * on the acyclic graph, and by increasing \f$ \Lambda( v ) + h( v ) \f$ if it
- * is 2, i.e., by the A* search, which stops when that value exceeds
- * \f$ U + \epsilon \f$ for all the nodes left.
+ * intBoundPrune is 1, which makes the search a branch-and-bound on the
+ * acyclic graph, and by a best-first search in the order of
+ * \f$ \Lambda( v ) + h( v ) \f$ if it is 2, the one that strAStarScheme
+ * names, which expands every node of \f$ \Lambda( v ) + h( v ) \leq U +
+ * \epsilon \f$ and stops when the nodes left all exceed it, \f$ U \f$
+ * being the best label of \f$ d \f$ generated so far; the economic
+ * dispatches of an on node are solved when the node is expanded, stopped
+ * by the budget \f$ U + \epsilon - \Lambda( v ) \f$ of the moment, and
+ * those of a node expanded again with a budget not larger are not solved
+ * again. A* ("astar") expands one node at a time; the batch A* ("batch",
+ * the default) takes at each step the 8 nodes of least bound and expands
+ * them at once on the pool of threads of the Solver, with as many threads
+ * as intMaxThread asks for, the caller included, when the time horizon is
+ * at least intParMinN (A* otherwise), and its nodes, its economic
+ * dispatches and its result are the same whatever the threads; the hash
+ * distributed A* ("hda") and the farm ("farm") expand the nodes on the
+ * same threads, in an order that may change from one run to the next, and
+ * the farm by synchronous rounds ("kbfs") in the same order at every run,
+ * all with the same result; all of them lower \f$ U \f$ as soon as
+ * they generate \f$ d \f$ by a cheaper path, and none expands a node on
+ * two threads at once.
  *
  * The result is that of intBoundPrune = 0, the schedule included. A node on
  * an optimal path has \f$ \Lambda( v ) + h( v ) \leq z^* \leq U \f$, where
@@ -440,14 +468,16 @@ namespace SMSpp_di_unipi_it
  * is on an optimal path itself, and therefore the labels of those nodes, and
  * the arcs that the ties choose, are those of the full graph: with
  * intBoundPrune = 1 the order of the scans is the same, and with
- * intBoundPrune = 2 the scan of an arc that ties with the label of its head
- * replaces the predecessor if the tail comes first in the topological order,
- * which gives the predecessor that the topological order keeps. The label of
- * a node that the A* search has already expanded may still decrease by the
- * rounding (\f$ h \f$ is consistent in exact arithmetic only), and the node
- * is then expanded again. With intBoundPrune nonzero the economic dispatches
- * are solved one at a time, as their order depends on the labels, and
- * intMaxThread is not used. */
+ * intBoundPrune = 2 the costs are compared exactly, as in min_path(), and
+ * of two paths of the same cost into a node the one from the tail that
+ * comes first in the topological order is kept, whatever the order of the
+ * expansions, which gives the predecessor that the topological order
+ * keeps. The label of a node already expanded may still decrease by the
+ * rounding (\f$ h \f$ is consistent in exact arithmetic only), and the
+ * node is then expanded again. The labels of the path are then summed
+ * again along it, as in min_path(). With intBoundPrune = 1 the economic
+ * dispatches are solved one at a time, as their order depends on the
+ * labels, and intMaxThread is not used. */
 
 class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 {
@@ -515,10 +545,35 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * shortest path in topological order; 1 searches the graph in topological
    * order, skipping the nodes that the bound of the class comment proves
    * useless and stopping the economic dispatches likewise; 2 (as any other
-   * value) does the same in the order of the bound, i.e., A*. The value and
-   * the schedule are those of 0 (with labels, the value, the dominated on
-   * nodes making ties go otherwise; see the class comment). */
+   * value) does the same in the order of the bound, i.e., by the best-first
+   * search of strAStarScheme. The value and the schedule are those of 0
+   * (with labels, the value, the dominated on nodes making ties go
+   * otherwise; see the class comment). */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
+  };
+
+ /// extends Solver::str_par_type_S with the ThermalUnitDPSolver parameters
+ enum str_par_type_TUDPS {
+  strAStarScheme = strLastAlgPar ,  ///< the best-first search of
+                                    ///< intBoundPrune = 2
+  /**< The search of intBoundPrune = 2 [see the class comment], by its name:
+   * "astar" is A*, which expands one node at a time; "batch" (the default)
+   * is the batch A*, which takes at each step the nodes of least bound up
+   * to a fixed number and expands them at once on the pool of threads of
+   * the Solver, with the result and the counters of the search whatever the
+   * threads; "hda" is the hash distributed A*, each node expanded by the
+   * thread that its hash assigns it to; "farm" is a master that hands the
+   * nodes to the other threads, which expand them, and "kbfs" the same by
+   * synchronous rounds. The threads are those of intMaxThread, the caller
+   * included (the master among them), and with intMaxThread 1, or a time
+   * horizon below intParMinN, the search is A*. The value and the schedule
+   * are the same for all; "hda" and "farm" may expand different nodes from
+   * one run to the next, and only "astar" and "batch"
+   * drop the dominated on nodes of a unit with labels [see dominated()].
+   * The name of another search makes set_par() throw
+   * std::invalid_argument. */
+  strLastAlgParTUDPS  ///< 1st allowed new string parameter for derived
+                      ///< classes
   };
 
  using Solver::set_par;  // keep the other set_par() overloads visible
@@ -576,6 +631,41 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   if( idx == intBoundPrune )
    return( bname );
   return( idx == intParMinN ? name : Solver::int_par_idx2str( idx ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+
+ /// honored parameter: strAStarScheme, which throws std::invalid_argument
+ /// if the name is not that of a search of the Solver
+ void set_par( idx_type par , std::string && value ) override;
+
+ [[nodiscard]] idx_type get_num_str_par( void ) const override {
+  return( Solver::get_num_str_par() + strLastAlgParTUDPS - strLastAlgPar );
+  }
+
+ [[nodiscard]] const std::string & get_dflt_str_par( idx_type par )
+  const override {
+  static const std::string dflt = "batch";
+  return( par == strAStarScheme ? dflt
+                                : Solver::get_dflt_str_par( par ) );
+  }
+
+ [[nodiscard]] const std::string & get_str_par( idx_type par )
+  const override {
+  return( par == strAStarScheme ? f_astar_scheme
+                                : Solver::get_str_par( par ) );
+  }
+
+ [[nodiscard]] idx_type str_par_str2idx( const std::string & name )
+  const override {
+  return( name == "strAStarScheme" ? strAStarScheme
+                                   : Solver::str_par_str2idx( name ) );
+  }
+
+ [[nodiscard]] const std::string & str_par_idx2str( idx_type idx )
+  const override {
+  static const std::string name = "strAStarScheme";
+  return( idx == strAStarScheme ? name : Solver::str_par_idx2str( idx ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -1156,6 +1246,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
+ /// the expansion of the node of index \p k in the topological order by
+ /// the worker \p w (\p par if there are many) with the budget \p b of
+ /// the best-first search of intBoundPrune = 2: the economic dispatches of
+ /// an on node, stopped by the budget [see SearchDomain in the .cpp]
+ void expand_node( Index k , std::size_t w , double b , bool par );
+
+/*--------------------------------------------------------------------------*/
+
  /// the reactive term and the design in the label of d, after the path
  void close_path( void );
 
@@ -1244,6 +1342,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  int f_max_thread{ 1 };  ///< intMaxThread: 1 = serial, 0 = all the cores
  int f_par_min_n{ TUDPS_PAR_MIN_N };  ///< intParMinN: min horizon for parallel
  int f_bound_prune{ 0 };              ///< intBoundPrune: the search by bounds
+ std::string f_astar_scheme{ "batch" };  ///< strAStarScheme
 
  /// the bounds of the class comment: f_lbp[ t ] is the sum of the least
  /// energy and reserve terms before t (of the finite ones, f_ninf[ t ]
@@ -1257,14 +1356,22 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  double f_bscale{ 0 };  ///< the sigma of the class comment
 
  /// what the last solve did: the on and off nodes expanded, the nodes not
- /// expanded by the bound, the nodes expanded again, the instants that the
+ /// expanded by the bound, the nodes expanded again, the nodes that the
+ /// best-first search took from its queue, the instants that the
  /// economic dispatches went through, the states that they built and
  /// kept, with the most kept at an instant [see EDSolver::states()], and
  /// the on nodes not expanded as dominated [see dominated()]
  unsigned long f_on_exp{ 0 } , f_off_exp{ 0 } , f_bounded{ 0 } ,
-   f_reopen{ 0 } ,
+   f_reopen{ 0 } , f_selected{ 0 } ,
    f_ed_steps{ 0 } , f_st_built{ 0 } , f_st_kept{ 0 } , f_st_peak{ 0 } ,
    f_ndom{ 0 };
+
+/// the graph as the domain of the best-first searches of intBoundPrune = 2,
+ /// and the searches with the structures that they keep from one solve to
+ /// the next, both defined in the .cpp
+ struct SearchDomain;
+ struct Search;
+ std::unique_ptr< Search > f_search;
 
 #if TUDPS_PARALLEL
  /// the pool of threads of the solver, an executor defined in the .cpp,

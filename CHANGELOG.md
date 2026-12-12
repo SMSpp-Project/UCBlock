@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) has the string
+  parameter `strAStarScheme`, the best-first search of `intBoundPrune` 2:
+  `astar` (A*), `batch` (the default, the batch A*, which expands 8 nodes
+  at a time on the pool of threads of the Solver, with the same nodes and
+  result whatever the threads), `hda` (the hash distributed A*), `farm`
+  and `kbfs` (a master that hands the nodes to the other threads, the
+  second by synchronous rounds); the threads are those of `intMaxThread`,
+  and with one thread, or a time horizon below `intParMinN`, the search is
+  A*; any other name makes `set_par()` throw `std::invalid_argument`
+
 - `ThermalUnitDPSolverBase::build_ramp_ctg()` computes, for a unit whose
   states carry labels, the cost-to-go of its relaxation per instant and
   label, which keeps the moves, the windows, the ranges, the costs, the
@@ -136,6 +146,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`DATA_VERSION_<fmt>`] and is downloaded only by the tests that read it
 
 ### Changed
+
+- the search of `intBoundPrune` 2 of `ThermalUnitDPSolver` is the
+  best-first search of `strAStarScheme` on the graph, whose expansion of an
+  on node solves its economic dispatches with the budget of the search, in
+  place of the A* of the Solver; the expansions of the parallel searches
+  run on the pool of threads of the Solver, `intBoundPrune` 1 is
+  unchanged. The costs are compared exactly and a tie goes to the node
+  that comes first in the topological order, so that the values and the
+  schedules are those of `intBoundPrune` 0 for every search and every
+  `intMaxThread` (on 800 solves of 600 dumps of thermal units and on 300
+  nuclear units, to the last bit), and A* expands the nodes that the A* of
+  the Solver expanded
 
 - the economic dispatches that `ThermalUnitDPSolver` (hence
   `NuclearUnitDPSolver`) solves in parallel in `compute_EDPs()` and in the

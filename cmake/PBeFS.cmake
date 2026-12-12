@@ -19,7 +19,7 @@
 
 include(FetchContent)
 
-set(UCB_PBEFS_COMMIT 2701b48beec2043209376105785ca1d55715c34a
+set(UCB_PBEFS_COMMIT 2402cabcec95f092b96030e623f393028c1b4314
     CACHE STRING "The commit of PBeFS to download")
 
 macro(ucb_fetch_pbefs)

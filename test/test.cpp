@@ -147,11 +147,13 @@ static const std::vector< std::string > THERMAL_DP = {
 
 // the DP Solvers of a NuclearUnitBlock: "Name/k" is Name with intMaxThread
 // k and intParMinN 0, i.e., with its economic dispatches run by k threads,
-// and "Name/bk" is Name with intBoundPrune k [see new_DP()]
+// "Name/bk" is Name with intBoundPrune k, and "Name/bk/j" that with
+// intMaxThread j and intParMinN 0, i.e., with the batch A* on j threads
+// when k is 2 [see new_DP()]
 static const std::vector< std::string > NUCLEAR_DP = {
  "NuclearUnitExtDPSolver" , "NuclearUnitDPSolver" , "NuclearUnitDPSolver/1" ,
  "NuclearUnitDPSolver/2" , "NuclearUnitDPSolver/8" , "NuclearUnitDPSolver/b1" ,
- "NuclearUnitDPSolver/b2" };
+ "NuclearUnitDPSolver/b2" , "NuclearUnitDPSolver/b2/8" };
 
 /*--------------------------------------------------------------------------*/
 /// a new DP Solver by its name in THERMAL_DP or in NUCLEAR_DP
@@ -161,9 +163,16 @@ static Solver * new_DP( const std::string & name )
  const auto cut = name.find( '/' );
  auto slv = Solver::new_Solver( name.substr( 0 , cut ) );
  if( slv && ( cut != std::string::npos ) ) {
-  if( name[ cut + 1 ] == 'b' )
+  const auto cut2 = name.find( '/' , cut + 1 );
+  if( name[ cut + 1 ] == 'b' ) {
    slv->set_par( slv->int_par_str2idx( "intBoundPrune" ) ,
                  std::stoi( name.substr( cut + 2 ) ) );
+   if( cut2 != std::string::npos ) {
+    slv->set_par( Solver::intMaxThread ,
+                  std::stoi( name.substr( cut2 + 1 ) ) );
+    slv->set_par( slv->int_par_str2idx( "intParMinN" ) , 0 );
+    }
+   }
   else {
    slv->set_par( Solver::intMaxThread , std::stoi( name.substr( cut + 1 ) ) );
    slv->set_par( slv->int_par_str2idx( "intParMinN" ) , 0 );
@@ -16767,6 +16776,30 @@ static void test_nuclear_base_DP( void )
    check( ( slv->get_int_par( i ) == 5 ) &&
           ( slv->get_int_par( Solver::intMaxThread ) == 3 ) ,
           "base DP: intParMinN and intMaxThread are not read back" );
+   const auto j = slv->str_par_str2idx( "strAStarScheme" );
+   check( ( j == NuclearUnitDPSolver::strAStarScheme ) &&
+          ( slv->str_par_idx2str( j ) == "strAStarScheme" ) ,
+          "base DP: strAStarScheme is not found by its name" );
+   check( ( slv->get_dflt_str_par( j ) == "batch" ) &&
+          ( slv->get_str_par( j ) == "batch" ) ,
+          "base DP: strAStarScheme is not batch by default" );
+   check( slv->get_num_str_par() == ext->get_num_str_par() + 1 ,
+          "base DP: not one string parameter more than the ext DP" );
+   slv->set_par( j , std::string( "astar" ) );
+   check( slv->get_str_par( j ) == "astar" ,
+          "base DP: strAStarScheme is not read back" );
+   // a name that is no search, and a search without the canonical path
+   for( const std::string bad : { "IDAStar" , "spastar" } ) {
+    bool thrown = false;
+    try {
+     slv->set_par( j , std::string( bad ) );
+     }
+    catch( std::invalid_argument & ) {
+     thrown = true;
+     }
+    check( thrown && ( slv->get_str_par( j ) == "astar" ) ,
+           "base DP: strAStarScheme " + bad + " is taken" );
+    }
    }
   delete slv;
   delete ext;
@@ -16847,17 +16880,23 @@ static void test_nuclear_base_DP( void )
    if( sn != NUCLEAR_DP.front() )
     check_DP( nub , sn , v , what );
   if( v < INF ) {
+   // the parallel variants against the serial ones: the economic
+   // dispatches on threads, and the batch A* on 8 threads against A*
    const auto x0 = nuclear_DP_schedule( nub , "NuclearUnitDPSolver" );
-   for( const auto & sn : NUCLEAR_DP )
-    if( ( sn.find( '/' ) != std::string::npos ) &&
-        ( sn.find( "/b" ) == std::string::npos ) ) {
+   const auto x2 = nuclear_DP_schedule( nub , "NuclearUnitDPSolver/b2" );
+   for( const auto & sn : NUCLEAR_DP ) {
+    // "Name/k" against Name, "Name/b2/j" against "Name/b2"
+    const bool b = ( sn.find( "/b" ) != std::string::npos );
+    if( std::count( sn.begin() , sn.end() , '/' ) == ( b ? 2 : 1 ) ) {
+     const auto & xr = b ? x2 : x0;
      const auto x = nuclear_DP_schedule( nub , sn );
-     bool same = ( x.size() == x0.size() );
+     bool same = ( x.size() == xr.size() );
      for( std::size_t k = 0 ; same && ( k < x.size() ) ; ++k )
-      same = std::abs( x[ k ] - x0[ k ] ) <= 1e-9;
+      same = std::abs( x[ k ] - xr[ k ] ) <= 1e-9;
      check( same , what + ", " + sn + ": the schedule is not that of the "
-            "serial NuclearUnitDPSolver" );
+            "serial NuclearUnitDPSolver" + ( b ? "/b2" : "" ) );
      }
+    }
    }
   delete nub;
   }
