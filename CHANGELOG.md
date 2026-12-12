@@ -391,6 +391,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- the bound of the completion of `NuclearUnitExtDPSolver` on a grid of the
+  output (a relaxation of the rules computed backwards from the instant
+  with more than 256 states), whose work the cost-to-go per label already
+  does: the unit takes the bound of the completion of
+  `ThermalUnitExtDPSolver`, which depends on the run-length, and the states
+  built change by -10 of 15.2 million on the 50 units of `nuclear/672` and
+  by +9 of 112.4 million on the 50 of `nuclear/2976`, with the same values
+  and schedules
+
 - the profiling instrumentation of `ThermalUnitDPSolver` and
   `ThermalUnitExtDPSolver` (the macros `TUDPS_PROFILE` and
   `TUEDPS_PROFILE`, the environment switches and the counters they read,

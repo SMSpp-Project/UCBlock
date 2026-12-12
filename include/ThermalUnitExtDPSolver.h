@@ -270,12 +270,10 @@
  * tolerance, and \f$ L_t( \tau ) \f$ lowered by a bound on the rounding of
  * its sums). The values \f$ R_k \f$ and \f$ O_k \f$ and the prefix sums of
  * \f$ \underline{c}^{on}_s \f$ are computed in \f$ O( T ) \f$ at the first
- * instant that has states to bound in a run [see prepare_completion_bound()
- * and completion_bound_after()]. A derived unit may replace this bound by one
- * that depends on its labels and on the output: NuclearUnitExtDPSolver does,
- * and it prepares its own once more than 256 on-states are kept at an
- * instant; from then on a state is also removed when that bound, plus
- * \f$ F \f$, exceeds \f$ U \f$ at every point of its domain.
+ * instant with more than intCBMinStates states to bound in a run (0 by
+ * default) [see prepare_completion_bound() and completion_bound_after()]; a
+ * derived unit may replace this bound by one that depends on its labels
+ * and on the output, by overriding them and completion_bound().
  *
  * Neither bound sees the ramps. Hence, from the first instant of a run at
  * which more than intWCtgMinStates (4 by default) on-states are bounded,
