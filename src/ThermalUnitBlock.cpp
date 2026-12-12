@@ -6966,6 +6966,14 @@ void ThermalUnitBlock::set_solution( void )
  if( ( ! Pi ) || ( ! Ci ) )
   return;             // no canonical variables: nothing to derive from
 
+ // a start-up or a shut-down fixed by the initial state keeps its value,
+ // which is the derived one at a feasible point; the point written may not
+ // be one (e.g., the one that is_sol_feasible() writes back)
+ auto put = []( ColVariable & v , double value ) {
+  if( ! v.is_fixed() )
+   v.set_value( value );
+  };
+
  // start_up[ t ] = 1 iff commitment goes off->on at t. start_up is
  // indexed from init_t onwards (size = time_horizon - init_t); the
  // boundary case t == init_t == 0 is handled via the pre-horizon
@@ -6974,12 +6982,12 @@ void ThermalUnitBlock::set_solution( void )
  // start-up at t = 0; otherwise start_up[ 0 ] = 0
  if( auto sup_it = get_start_up() ) {
   if( init_t == 0 )
-   sup_it[ 0 ].set_value(
+   put( sup_it[ 0 ] ,
     ( ( f_InitUpDownTime <= 0 ) && ( Ci[ 0 ].get_value() > 0.5 ) )
     ? 1.0 : 0.0 );
   for( Index t = std::max( init_t , Index( 1 ) ) ;
        t < f_time_horizon ; ++t )
-   sup_it[ t - init_t ].set_value(
+   put( sup_it[ t - init_t ] ,
     ( ( Ci[ t ].get_value() > 0.5 ) && ( Ci[ t - 1 ].get_value() <= 0.5 ) )
     ? 1.0 : 0.0 );
   }
@@ -6987,12 +6995,12 @@ void ThermalUnitBlock::set_solution( void )
  // shut_down[ t ] = 1 iff commitment goes on->off at t (symmetric)
  if( auto sdn_it = get_shut_down() ) {
   if( init_t == 0 )
-   sdn_it[ 0 ].set_value(
+   put( sdn_it[ 0 ] ,
     ( ( f_InitUpDownTime > 0 ) && ( Ci[ 0 ].get_value() <= 0.5 ) )
     ? 1.0 : 0.0 );
   for( Index t = std::max( init_t , Index( 1 ) ) ;
        t < f_time_horizon ; ++t )
-   sdn_it[ t - init_t ].set_value(
+   put( sdn_it[ t - init_t ] ,
     ( ( Ci[ t ].get_value() <= 0.5 ) && ( Ci[ t - 1 ].get_value() > 0.5 ) )
     ? 1.0 : 0.0 );
   }

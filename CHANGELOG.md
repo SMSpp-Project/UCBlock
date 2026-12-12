@@ -410,6 +410,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThermalUnitBlock::set_solution()` leaves as they are the start-up and
+  shut-down variables that the initial state fixes, instead of writing on
+  them the value derived from the commitments, which a point that is not
+  feasible, e.g., the one that `Block::is_sol_feasible()` writes back, can
+  make different from the fixed one, so that `ColVariable::set_value()`
+  threw
+
 - a fixed Variable that the dynamic programming Solvers of `UCBlock` do not
   support is refused with the name of the class of the Solver in the
   message (`NuclearUnitExtDPSolver::load_fixings: ...`), in place of
