@@ -1271,8 +1271,13 @@ class ThermalUnitDPSolverBase : public Solver
   * intervals, the ramp terms of the band of the reserves are those of
   * \f$ A_t \f$ above for each move, over the window of the ramps. Only the
   * labels that the moves, the shut-downs, the idle instants and the restarts
-  * reach from the initial state are computed, regardless of the power. */
- void build_ramp_ctg( int intervals , bool labels = false );
+  * reach from the initial state are computed, regardless of the power.
+  *
+  * The recursion stops at the instant \p t0, i.e., \f$ W_t \f$ is computed
+  * for \f$ t \geq t_0 \f$ only (with the same values, those of an instant
+  * depending only on the instants after it), the others being left empty:
+  * it is for a caller that reads it from \p t0 on. */
+ void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 );
 
  /// the part of build_ramp_ctg() with the labels [see its comment]
  template< class CanOn , class CanOff , class Rew , class Cost , class Sum ,
@@ -1280,7 +1285,7 @@ class ThermalUnitDPSolverBase : public Solver
  void build_label_ctg( int intervals , const CanOn & can_on ,
                        const CanOff & can_off , const Rew & rewarded ,
                        const Cost & cost , const Sum & sum ,
-                       const Tent & tent_step );
+                       const Tent & tent_step , Index t0 );
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- THE LABELS OF THE STATES -----------------------*/

@@ -370,6 +370,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running maximum of the right ends, in place of a scan of all the states
   of the group; the candidates and their order are the same
 
+- `ThermalUnitDPSolverBase::build_ramp_ctg()` takes the first instant
+  `t0` of the cost-to-go to compute (0 by default), and stops its backward
+  recursion there; `ThermalUnitExtDPSolver` builds it from the instant at
+  which it is first needed, the only ones it reads, with the same values
+
 ### Removed
 
 - the profiling instrumentation of `ThermalUnitDPSolver` and

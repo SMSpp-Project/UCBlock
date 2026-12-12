@@ -1215,7 +1215,8 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
                                                const Rew & rewarded ,
                                                const Cost & cost ,
                                                const Sum & sum ,
-                                               const Tent & tent_step )
+                                               const Tent & tent_step ,
+                                               Index t0 )
 {
  const Index n = time_horizon;
  const Index NL = std::max( on_labels() , Index( 1 ) );
@@ -1280,7 +1281,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
  PQFun V , A , Am , H;
  std::vector< PQFun > As;
  std::vector< std::pair< double , double > > pts , hull;
- for( Index t = n - 1 ; t-- > 0 ; ) {
+ for( Index t = n - 1 ; t-- > t0 ; ) {
   const Index s = t + 1;
   const double su = startup_costs.empty() ? 0.0 : startup_costs[ s ];
   const double sd = shutdown_costs.empty() ? 0.0 : shutdown_costs[ s ];
@@ -1439,7 +1440,8 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
 // The recursion of the comment in the header, backwards; Won[ t ] empty is
 // W^on_t = + INF, as is Woff[ t ] = TUEDPINF.
 
-void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
+void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels ,
+                                              Index t0 )
 {
  const Index n = time_horizon;
  if( labels ) {
@@ -1629,7 +1631,7 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
 
  if( labels ) {
   build_label_ctg( intervals , can_on , can_off , rewarded , cost , sum ,
-                   tent_step );
+                   tent_step , t0 );
   return;
   }
 
@@ -1643,7 +1645,7 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
  if( can_off( n - 1 ) )
   Woff[ n - 1 ] = 0;
  PQFun V , A , C;
- for( Index t = n - 1 ; t-- > 0 ; ) {
+ for( Index t = n - 1 ; t-- > t0 ; ) {
   const Index s = t + 1;
   const double su = startup_costs.empty() ? 0.0 : startup_costs[ s ];
   const double sd = shutdown_costs.empty() ? 0.0 : shutdown_costs[ s ];

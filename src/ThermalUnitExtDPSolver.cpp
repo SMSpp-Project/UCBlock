@@ -510,9 +510,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
    cb_ready = true;
    }
   if( ( ! w_ready ) && ( v_F.size() > 4 ) ) {
-   build_ramp_ctg( 0 );
+   // from t on only, where it is read
+   build_ramp_ctg( 0 , false , t );
    if( has_labels() )   // and the one per label, which keeps the rules
-    build_ramp_ctg( 0 , true );
+    build_ramp_ctg( 0 , true , t );
    w_ready = true;
    }
   const bool wb = ( ! f_wctg.empty() ) && ( t + 1 < n );
