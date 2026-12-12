@@ -344,7 +344,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // empty the per-step lists keeping their outer-vector capacity
  for( auto & ft : f_F )
   for( auto & f : ft )
-   pool_give( f );
+   pool_give( f_scratch , f );
  f_F   .resize( n );
  f_tau .resize( n );
  f_on  .resize( n );
@@ -563,7 +563,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    if( drop ) {
     ++f_stats.bounded;
-    pool_give( v_F[ i ] );
+    pool_give( f_scratch , v_F[ i ] );
     continue;
     }
    if( out != i ) {
@@ -619,7 +619,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   // j can do what i can if it reaches the minimum up time no later, the
   // run-length only gating the shut-down
   PruneCount cnt;
-  prune_states( v_F ,
+  prune_states( f_scratch , v_F ,
 		[ & ]( std::size_t i ) { return( v_link[ i ].lab ); } ,
 		[ & ]( std::size_t j , std::size_t i ) {
 		 return( ! ( ( v_tau[ j ] < v_tau[ i ] ) &&
@@ -750,7 +750,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
                                        m_moves[ k2 ].win_up ,
                                        m_moves[ k2 ].win_down } ) )
        ++nh;
-     const auto vp = shut_read_moved( sc , t ,
+     const auto vp = shut_read_moved( f_scratch , sc , t ,
                                       ( ( h < je ) && ( nh == 1 ) ) ? & Ft[ h ]
                                                                     : nullptr ,
                                       f_F[ t - 1 ][ i ] , mv , Fsd );
@@ -790,7 +790,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
     const double hi = std::min( { max_power[ 0 ] ,
                                   initial_power + mv.win_up , mv.hi } );
     if( lo < hi + 1e-12 ) {
-     PQFun F = pool_take();
+     PQFun F = pool_take( f_scratch );
      F.push_back( { quad_term[ 0 ] , linear_term[ 0 ] ,
                     const_term[ 0 ] + reactive_delta[ 0 ] + mv.cost ,
                     lo , hi } );
@@ -864,7 +864,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
     if( lo0 > hi0 + 1e-12 )
      continue;
     double suc = startup_costs.empty() ? 0.0 : startup_costs[ 0 ];
-    PQFun F = pool_take();
+    PQFun F = pool_take( f_scratch );
     F.push_back( { quad_term[ 0 ] , linear_term[ 0 ] ,
                    const_term[ 0 ] + suc + reactive_delta[ 0 ] , lo0 , hi0 } );
     add_pwq( F , eff_disc_su[ 0 ] );  // start-up: reserve band under bound_on
@@ -1064,7 +1064,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
     if( lol > hil + 1e-12 )
      continue;
     double suc = startup_costs.empty() ? 0.0 : startup_costs[ t ];
-    PQFun F = pool_take();
+    PQFun F = pool_take( f_scratch );
     F.push_back( { quad_term[ t ] , linear_term[ t ] ,
                    const_term[ t ] + suc + rs_best[ lab ] +
                    reactive_delta[ t ] ,
@@ -1093,13 +1093,13 @@ void ThermalUnitExtDPSolver::run_DP( void )
    // minimisation over its window, the tent of the reserve being the ramp
    // of the step (the plain sliding minimum when no reserve is rewarded at
    // t, keeping energy-only bit-identical)
-   move_steps( f_F[ t - 1 ][ i ] , t , m_moves , Plo , Phi , -1.0 ,
-               m_stepF );
+   move_steps( f_scratch , f_F[ t - 1 ][ i ] , t , m_moves , Plo , Phi ,
+               -1.0 , m_stepF );
    for( std::size_t k = 0 ; k < m_moves.size() ; ++k ) {
     const OnMove & mv = m_moves[ k ];
     PQFun F = std::move( m_stepF[ k ] );
     if( F.empty() ) {           // intersection with [Plo, Phi] empty
-     pool_give( F );            // hand the unused buffer back to the pool
+     pool_give( f_scratch , F );  // the unused buffer back to the pool
      continue;
      }
     // g^0 for period t is folded into corr (=g(p,min(A,B))) inside

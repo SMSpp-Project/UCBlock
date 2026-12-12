@@ -843,6 +843,10 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   /// the ThermalUnitDPSolver using this EDSolver
   ThermalUnitDPSolver * f_solver;
 
+  /// the scratch of the operations on PQFun of the worker that runs this
+  /// solver [see ThermalUnitDPSolverBase::Scratch]
+  Scratch f_scr;
+
   Index f_h{ 0 };     ///< the instant the runs start at [see set_start()]
   Index f_lab{ 0 };   ///< the label they start in [see set_start()]
   double f_lo{ 0 };   ///< the range of their power at f_h [see set_start()]

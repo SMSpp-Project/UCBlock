@@ -341,6 +341,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   system, instead of in a child process made by `fork()` where there is
   one; a crash of a case stops the test, which ctest reports
 
+- the scratch of the operations on the value functions of the dynamic
+  programming Solvers of `UCBlock` (the pool of spare `PQFun`, the buffers
+  of `sliding_min()`, `sliding_min_corr()` and `move_steps()`) is a
+  `ThermalUnitDPSolverBase::Scratch` that the Solver owns for the work it
+  does itself, and each economic dispatch solver of `ThermalUnitDPSolver`
+  for the worker that runs it, in place of static `thread_local` storage
+  shared by all the Solvers of a thread and kept by it; `sliding_min()`
+  translates the minimum of a one-sided window in place instead of in a
+  new `PQFun`, sorts its pieces only if they are not already in order, and
+  `sliding_min_corr()` computes the crossings of the lines of its mesh
+  that do not depend on the value function once for all the states of an
+  instant that take the same move; the values and the schedules are the
+  same
+
 ### Removed
 
 - the profiling instrumentation of `ThermalUnitDPSolver` and

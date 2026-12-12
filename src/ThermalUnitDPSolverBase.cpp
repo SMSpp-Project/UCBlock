@@ -18,20 +18,6 @@
 using namespace SMSpp_di_unipi_it;
 
 /*--------------------------------------------------------------------------*/
-/*---------------------- STATIC THREAD-LOCAL SCRATCH -----------------------*/
-/*--------------------------------------------------------------------------*/
-// Per-thread reusable storage for the PQ machinery: static thread_local so
-// the parallel per-source sweeps of ThermalUnitDPSolver (parDP) never race
-// on it, while the single-threaded run-length solver is unaffected.
-
-thread_local std::vector< ThermalUnitDPSolverBase::PQFun >
- ThermalUnitDPSolverBase::m_pqpool;
-thread_local ThermalUnitDPSolverBase::PQFun
- ThermalUnitDPSolverBase::m_raw;
-thread_local ThermalUnitDPSolverBase::PQFun
- ThermalUnitDPSolverBase::m_Fwin;
-
-/*--------------------------------------------------------------------------*/
 /*------------------------- SHARED DATA LOADING ----------------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -771,7 +757,7 @@ bool ThermalUnitDPSolverBase::is_dominated_by( const PQFun & F1 ,
 /*--------------------------------------------------------------------------*/
 
 void ThermalUnitDPSolverBase::sliding_min(
- const PQFun & F , double ramp_up , double ramp_down ,
+ Scratch & scr , const PQFun & F , double ramp_up , double ramp_down ,
  double lo , double hi , PQFun & out )
 {
  out.clear();  // keeps capacity
@@ -791,16 +777,17 @@ void ThermalUnitDPSolverBase::sliding_min(
   if( ramp_up + ramp_down < -1e-12 )
    return;
   const double d = ( ramp_down < 0 ) ? - ramp_down : ramp_up;
-  PQFun H;
   if( ramp_down < 0 )
-   sliding_min( F , ramp_up - d , 0.0 , lo - d , hi - d , H );
+   sliding_min( scr , F , ramp_up - d , 0.0 , lo - d , hi - d , out );
   else
-   sliding_min( F , 0.0 , ramp_down + d , lo - d , hi - d , H );
-  out.reserve( H.size() );
-  for( const auto & pc : H )  // H( p_t - d ) as a function of p_t
-   out.push_back( { pc.alfa , pc.beta - 2 * pc.alfa * d ,
-                    pc.alfa * d * d - pc.beta * d + pc.gamma ,
-                    pc.left + d , pc.right + d } );
+   sliding_min( scr , F , 0.0 , ramp_down + d , lo - d , hi - d , out );
+  for( auto & pc : out ) {  // H( p_t - d ) as a function of p_t, in place
+   const double b = pc.beta;
+   pc.beta = b - 2 * pc.alfa * d;
+   pc.gamma = pc.alfa * d * d - b * d + pc.gamma;
+   pc.left += d;
+   pc.right += d;
+   }
   return;
   }
 
@@ -845,9 +832,9 @@ void ThermalUnitDPSolverBase::sliding_min(
 
  const double tol = 1e-12;
 
- // build the output in an intermediate buffer, sort + clamp at the end;
- // m_raw is a reused member scratch (cleared, capacity retained)
- PQFun & raw = m_raw;
+ // build the output in an intermediate buffer, clamped at the end (the
+ // buffer of scr, whose capacity is kept)
+ PQFun & raw = scr.raw;
  raw.clear();
  raw.reserve( F.size() * 2 + 1 );
 
@@ -912,12 +899,13 @@ void ThermalUnitDPSolverBase::sliding_min(
    }
   }
 
- // sort the pieces by left endpoint so that the output respects the
- // PQFun invariant (pieces in increasing order of p)
- std::sort( raw.begin() , raw.end() ,
-            []( const PieceQuad & a , const PieceQuad & b ) {
-             return( a.left < b.left );
-             } );
+ // the three parts are concatenated by increasing left endpoint, as a
+ // PQFun has to be; sorted only if the rounding says otherwise
+ const auto by_left = []( const PieceQuad & a , const PieceQuad & b ) {
+  return( a.left < b.left );
+  };
+ if( ! std::is_sorted( raw.begin() , raw.end() , by_left ) )
+  std::sort( raw.begin() , raw.end() , by_left );
 
  // clamp to the output domain [lo, hi] and drop degenerate pieces
  out.reserve( raw.size() );
@@ -1309,7 +1297,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
       clamp_domain( V , m.lo , m.hi );
       if( V.empty() )
        continue;
-      sliding_min( V , m.win_down , m.win_up , lt , ht , Am );
+      sliding_min( f_scratch , V , m.win_down , m.win_up , lt , ht , Am );
       }
      mag += coef_mag( H ) + coef_mag( Ws ) + coef_mag( Am );
      if( ! Am.empty() )
@@ -1638,9 +1626,9 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels )
     if( ( intervals > 0 ) && rewarded( s ) )
      tent_step( t , Won[ s ] , A );
     else
-     sliding_min( V , delta_ramp_down[ s ] , delta_ramp_up[ s ] ,
-                  min_power[ t ] , std::max( min_power[ t ] ,
-                                             max_power[ t ] ) , A );
+     sliding_min( f_scratch , V , delta_ramp_down[ s ] ,
+                  delta_ramp_up[ s ] , min_power[ t ] ,
+                  std::max( min_power[ t ] , max_power[ t ] ) , A );
     mag += coef_mag( C ) + coef_mag( Won[ s ] ) + coef_mag( A );
     }
    }
@@ -1756,8 +1744,9 @@ struct ThermalUnitDPSolverBase::RampReward
  /// the reward at ( p , q ) is rs p + rt on the cell of q = x at p
  void reward( double p , const Aff & x , double & rs , double & rt ) const;
 
- /// the breakpoints of \f$ q^* \f$ and of the reward in ( p0 , p1 )
- void mesh( double p0 , double p1 , double eps ,
+ /// the breakpoints of \f$ q^* \f$ and of the reward in ( p0 , p1 ),
+ /// those of the lines that do not depend on F kept in \p scr
+ void mesh( Scratch & scr , double p0 , double p1 , double eps ,
             std::vector< double > & ms ) const;
 
  /// the index of the piece of F holding q
@@ -1968,8 +1957,8 @@ void ThermalUnitDPSolverBase::RampReward::reward( double p , const Aff & x ,
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolverBase::RampReward::mesh( double p0 , double p1 ,
-                                                double eps ,
+void ThermalUnitDPSolverBase::RampReward::mesh( Scratch & scr , double p0 ,
+                                                double p1 , double eps ,
                                                 std::vector< double > & ms )
  const
 {
@@ -1977,55 +1966,82 @@ void ThermalUnitDPSolverBase::RampReward::mesh( double p0 , double p1 ,
  ms.push_back( p0 );
  ms.push_back( p1 );
 
- // the crossings of the lines ( s , t ) in ( p0 , p1 )
- auto cross = [ & ]( const auto & ln , int n ) {
-  for( int i = 0 ; i < n ; ++i )
-   for( int k = i + 1 ; k < n ; ++k )
-    if( ln[ i ][ 0 ] != ln[ k ][ 0 ] ) {
-     const double p = ( ln[ k ][ 1 ] - ln[ i ][ 1 ] ) /
-                      ( ln[ i ][ 0 ] - ln[ k ][ 0 ] );
-     if( ( p > p0 ) && ( p < p1 ) )
-      ms.push_back( p );
-     }
-  };
-
- // the affine forms of a_j, 0 and bpk: the cell of a_j and the sign of
- // a_j - bpk change at their crossings
- for( int j = 0 ; j < J ; ++j ) {
-  const double af[ 5 ][ 2 ] = { { rho[ j ] , 0 } , { 1 , - pmin } ,
-                                { -1 , pmax } , { 0 , 0 } , { 0 , bpk } };
-  cross( af , 5 );
-  }
-
- // the lines that q^* may be on, i.e., the ends of the window and of the
- // domain of F, the peak of the tent, the zeta and the ends L_j and R_j of
- // I_j for each affine form of a_j: q^* changes line only where two of them
- // cross, and so do the sides of q^* with respect to the I_j
- double ql[ 10 + 8 * MAXJ ][ 2 ];
- int n = 0;
- auto line = [ & ]( double s , double t ) {
-  for( int i = 0 ; i < n ; ++i )
-   if( ( ql[ i ][ 0 ] == s ) && ( ql[ i ][ 1 ] == t ) )
-    return;
-  ql[ n ][ 0 ] = s;
-  ql[ n++ ][ 1 ] = t;
-  };
- line( 1 , - wu );
- line( 1 , wd );
- line( 0 , domL );
- line( 0 , domR );
- line( 1 , - dlt );
- for( int i = 0 ; i < 2 * J + 1 ; ++i )
-  line( 0 , zeta[ i ] );
- for( int j = 0 ; j < J ; ++j ) {
-  const double af[ 4 ][ 2 ] = { { rho[ j ] , 0 } , { 1 , - pmin } ,
-                                { -1 , pmax } , { 0 , 0 } };
-  for( const auto & f : af ) {
-   line( 1 + f[ 0 ] , f[ 1 ] - ru );
-   line( 1 - f[ 0 ] , rd - f[ 1 ] );
+ // The crossings of the lines that do not depend on F, i.e., those of the
+ // affine forms of a_j, 0 and bpk (where the cell of a_j and the sign of
+ // a_j - bpk change) and those of the lines that q^* may be on but the ends
+ // of the domain of F and the zeta (the ends of the window, the peak of the
+ // tent and the ends L_j and R_j of I_j for each affine form of a_j), are
+ // computed once for the data of the transition, and kept in scr for the
+ // next transitions with the same data, i.e., the other states that take
+ // the same move at the same instant. The crossing of the lines ( s_i ,
+ // t_i ) and ( s_k , t_k ) is ( t_k - t_i ) / ( s_i - s_k ), which does
+ // not depend on their order to the last bit
+ double key[ 9 + MAXJ ];
+ int nk = 0;
+ key[ nk++ ] = J;
+ for( int j = 0 ; j < J ; ++j )
+  key[ nk++ ] = rho[ j ];
+ for( const double x : { pmin , pmax , bpk , wu , wd , dlt , ru , rd } )
+  key[ nk++ ] = x;
+ if( ( scr.mkey.size() != std::size_t( nk ) ) ||
+     ( ! std::equal( key , key + nk , scr.mkey.begin() ) ) ) {
+  scr.mkey.assign( key , key + nk );
+  scr.mcross.clear();
+  auto cross = [ & ]( const double * s , const double * t , int n ) {
+   for( int i = 0 ; i < n ; ++i )
+    for( int k = i + 1 ; k < n ; ++k )
+     if( s[ i ] != s[ k ] )
+      scr.mcross.push_back( ( t[ k ] - t[ i ] ) / ( s[ i ] - s[ k ] ) );
+   };
+  for( int j = 0 ; j < J ; ++j ) {
+   const double as[ 5 ] = { rho[ j ] , 1 , -1 , 0 , 0 };
+   const double at[ 5 ] = { 0 , - pmin , pmax , 0 , bpk };
+   cross( as , at , 5 );
    }
+  // the lines, each once
+  scr.mls.clear();
+  scr.mlt.clear();
+  auto line = [ & ]( double s , double t ) {
+   for( std::size_t i = 0 ; i < scr.mls.size() ; ++i )
+    if( ( scr.mls[ i ] == s ) && ( scr.mlt[ i ] == t ) )
+     return;
+   scr.mls.push_back( s );
+   scr.mlt.push_back( t );
+   };
+  line( 1 , - wu );
+  line( 1 , wd );
+  line( 1 , - dlt );
+  for( int j = 0 ; j < J ; ++j ) {
+   const double af[ 4 ][ 2 ] = { { rho[ j ] , 0 } , { 1 , - pmin } ,
+                                 { -1 , pmax } , { 0 , 0 } };
+   for( const auto & f : af ) {
+    line( 1 + f[ 0 ] , f[ 1 ] - ru );
+    line( 1 - f[ 0 ] , rd - f[ 1 ] );
+    }
+   }
+  cross( scr.mls.data() , scr.mlt.data() , int( scr.mls.size() ) );
   }
- cross( ql , n );
+ for( const double p : scr.mcross )
+  if( ( p > p0 ) && ( p < p1 ) )
+   ms.push_back( p );
+
+ // the lines of F, the ends of its domain and the zeta, all horizontal:
+ // their crossings with the others (a line of F that is also one of the
+ // others only repeats the crossings of that one, which the merge below
+ // drops)
+ auto cross_F = [ & ]( double t ) {
+  for( std::size_t i = 0 ; i < scr.mls.size() ; ++i )
+   if( scr.mls[ i ] != 0 ) {
+    const double p = ( t - scr.mlt[ i ] ) / scr.mls[ i ];
+    if( ( p > p0 ) && ( p < p1 ) )
+     ms.push_back( p );
+    }
+  };
+ cross_F( domL );
+ if( domR != domL )
+  cross_F( domR );
+ for( int i = 0 ; i < 2 * J + 1 ; ++i )
+  cross_F( zeta[ i ] );
 
  // sorted, the points closer than eps to the previous one dropped, p1 last
  std::sort( ms.begin() , ms.end() );
@@ -2059,7 +2075,7 @@ std::size_t ThermalUnitDPSolverBase::RampReward::piece( const PQFun & F ,
 /*--------------------------------------------------------------------------*/
 
 void ThermalUnitDPSolverBase::sliding_min_corr(
- const PQFun & F , double ramp_up , double ramp_down ,
+ Scratch & scr , const PQFun & F , double ramp_up , double ramp_down ,
  double lo , double hi , Index t , PQFun & out , double acap ,
  double win_up , double win_down )
 {
@@ -2068,7 +2084,7 @@ void ThermalUnitDPSolverBase::sliding_min_corr(
  const double wd = std::isnan( win_down ) ? ramp_down : win_down;
  RampReward R( *this , t , ramp_up , ramp_down , acap , wu , wd );
  if( ! R.J ) {   // g_t == 0: the plain sliding minimum
-  sliding_min( F , wu , wd , lo , hi , out );
+  sliding_min( scr , F , wu , wd , lo , hi , out );
   return;
   }
  if( F.empty() || ( lo > hi + 1e-12 ) || ( wu + wd < -1e-12 ) )
@@ -2092,9 +2108,9 @@ void ThermalUnitDPSolverBase::sliding_min_corr(
   return;
   }
 
- static thread_local std::vector< double > ms;
- static thread_local std::vector< double > cut;
- R.mesh( p0 , p1 , eps , ms );
+ std::vector< double > & ms = scr.ms;
+ std::vector< double > & cut = scr.cut;
+ R.mesh( scr , p0 , p1 , eps , ms );
 
  // on [ a , b ], q^* = s p + t is in the piece pc of F and the reward is
  // rs p + rt: G( p ) = pc( s p + t ) + rs p + rt, appended to the previous
@@ -2256,13 +2272,13 @@ void ThermalUnitDPSolverBase::fill_reactive_delta( void )
 
 /*--------------------------------------------------------------------------*/
 
-bool ThermalUnitDPSolverBase::move_step( const PQFun & F , Index t ,
-                                         const OnMove & mv , double lo ,
-                                         double hi , double acap ,
+bool ThermalUnitDPSolverBase::move_step( Scratch & scr , const PQFun & F ,
+                                         Index t , const OnMove & mv ,
+                                         double lo , double hi , double acap ,
                                          PQFun & out )
 {
  out.clear();
- sliding_min_corr( F , delta_ramp_up[ t ] , delta_ramp_down[ t ] ,
+ sliding_min_corr( scr , F , delta_ramp_up[ t ] , delta_ramp_down[ t ] ,
                    std::max( lo , mv.lo ) , std::min( hi , mv.hi ) , t ,
                    out , acap , mv.win_up , mv.win_down );
  if( out.empty() )
@@ -2274,7 +2290,8 @@ bool ThermalUnitDPSolverBase::move_step( const PQFun & F , Index t ,
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolverBase::move_steps( const PQFun & F , Index t ,
+void ThermalUnitDPSolverBase::move_steps( Scratch & scr , const PQFun & F ,
+                                          Index t ,
                                           const std::vector< OnMove > & mv ,
                                           double lo , double hi , double acap ,
                                           std::vector< PQFun > & out )
@@ -2287,11 +2304,11 @@ void ThermalUnitDPSolverBase::move_steps( const PQFun & F , Index t ,
  out.resize( mv.size() );
  for( std::size_t k = 0 ; k < mv.size() ; ++k ) {
   PQFun & G = out[ k ];
-  G = pool_take();
+  G = pool_take( scr );
   const bool grp_prev = ( k > 0 ) && same_win( k - 1 , k );
   const bool grp_next = ( k + 1 < mv.size() ) && same_win( k , k + 1 );
   if( ! ( grp_prev || grp_next ) ) {
-   move_step( F , t , mv[ k ] , lo , hi , acap , G );
+   move_step( scr , F , t , mv[ k ] , lo , hi , acap , G );
    continue;
    }
   // the first move of a group computes the minimum over the hull of the
@@ -2303,14 +2320,14 @@ void ThermalUnitDPSolverBase::move_steps( const PQFun & F , Index t ,
     hlo = std::min( hlo , mv[ k2 ].lo );
     hhi = std::max( hhi , mv[ k2 ].hi );
     }
-   m_Fwin.clear();
-   sliding_min_corr( F , delta_ramp_up[ t ] , delta_ramp_down[ t ] ,
+   scr.win.clear();
+   sliding_min_corr( scr , F , delta_ramp_up[ t ] , delta_ramp_down[ t ] ,
                      std::max( lo , hlo ) , std::min( hi , hhi ) , t ,
-                     m_Fwin , acap , mv[ k ].win_up , mv[ k ].win_down );
+                     scr.win , acap , mv[ k ].win_up , mv[ k ].win_down );
    }
   const double l = std::max( lo , mv[ k ].lo );
   const double r = std::min( hi , mv[ k ].hi );
-  for( const auto & pc : m_Fwin ) {
+  for( const auto & pc : scr.win ) {
    const double pl = std::max( pc.left , l );
    const double pr = std::min( pc.right , r );
    if( ( pl < pr - 1e-15 ) || ( G.empty() && ( pl <= pr + 1e-12 ) ) )
@@ -2519,7 +2536,8 @@ std::pair< double , double > ThermalUnitDPSolverBase::shut_read_first(
 /*--------------------------------------------------------------------------*/
 
 std::pair< double , double > ThermalUnitDPSolverBase::shut_read_moved(
- const ShutCap & sc , Index k , const PQFun * Fk , const PQFun & Fp ,
+ Scratch & scr , const ShutCap & sc , Index k , const PQFun * Fk ,
+ const PQFun & Fp ,
  const OnMove & mv , PQFun & tmp )
 {
  if( ! sc.cap_bites )
@@ -2536,7 +2554,7 @@ std::pair< double , double > ThermalUnitDPSolverBase::shut_read_moved(
 
  // the closing transition, redone under the cap (the cap of the band of
  // the instant being folded into the transition)
- if( ! move_step( Fp , k , mv , sc.lo , sc.hi , sc.hi , tmp ) )
+ if( ! move_step( scr , Fp , k , mv , sc.lo , sc.hi , sc.hi , tmp ) )
   return( std::make_pair( TUEDPINF , 0.0 ) );
  return( min_over( tmp , sc.lo , sc.hi ) );
 

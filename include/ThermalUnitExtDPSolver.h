@@ -595,8 +595,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  // -- allocation pooling for run_DP() ---------------------------------- //
  // The per-step build buffers m_new_* are swapped into
  // f_F[t] / f_tau[t] / f_on[t] / f_link[t] instead of freshly allocated;
- // the PQFun storage pool (m_pqpool) and sliding_min()'s scratch (m_raw)
- // are inherited from the base class.
+ // the PQFun storage pool and the buffers of sliding_min() are those of
+ // f_scratch of the base class.
  std::vector< PQFun >  m_new_F;
  std::vector< Index >  m_new_tau;
  std::vector< OnSlot > m_new_on;

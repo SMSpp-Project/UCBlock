@@ -2325,7 +2325,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   // interior transition into k (capacity cap = max_power): fold the full
   // residual-ramp reward via sliding_min_corr, then add the energy f^k
   PQFun zk;
-  S->sliding_min_corr( z , dru[ k ] , drd[ k ] , lo_k , hi_k , k ,
+  S->sliding_min_corr( f_scr , z , dru[ k ] , drd[ k ] , lo_k , hi_k , k ,
                        zk , -1.0 );
   S->add_quadratic( zk , quad[ k ] , lin[ k ] , 0.0 );
 
@@ -2367,7 +2367,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
     if( ! ( ( cc.first < TUDPINF ) &&
             ( same || ( cc.second < rr - 1e-9 ) ) ) ) {
      PQFun zsd;
-     S->sliding_min_corr( z , dru[ k ] , drd[ k ] , lo_k , shi , k ,
+     S->sliding_min_corr( f_scr , z , dru[ k ] , drd[ k ] , lo_k , shi , k ,
                           zsd , double( bound_down[ k + 1 ] ) );
      S->add_quadratic( zsd , quad[ k ] , lin[ k ] , 0.0 );
      cc = S->min_over( zsd , lo_k , shi );
@@ -2458,7 +2458,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_power_variables(
    const double lo_t = std::max( min_power[ t ] , plo - drd[ t ] );
    const double hi_t = std::min( max_power[ t ] , phi + dru[ t ] );
    PQFun zt;
-   S->sliding_min_corr( z , dru[ t ] , drd[ t ] , lo_t , hi_t , t ,
+   S->sliding_min_corr( f_scr , z , dru[ t ] , drd[ t ] , lo_t , hi_t , t ,
                         zt , -1.0 );
    S->add_quadratic( zt , quad[ t ] , lin[ t ] , 0.0 );
    z.swap( zt );
@@ -2537,16 +2537,16 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
  const Index kfirst = src ? 0 : h + mut - 1;
 
  for( auto & f : f_F )
-  S->pool_give( f );
+  S->pool_give( f_scr , f );
  for( auto & f : f_nF )
-  S->pool_give( f );
+  S->pool_give( f_scr , f );
  f_F.clear();
  f_S.clear();
  f_nF.clear();
  f_nS.clear();
  for( auto & v : f_allF )
   for( auto & f : v )
-   S->pool_give( f );
+   S->pool_give( f_scr , f );
  f_allF.clear();
  f_allS.clear();
  f_steps = 0;
@@ -2567,7 +2567,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
    const double hi = std::min( { double( S->max_power[ 0 ] ) ,
                                  S->initial_power + mv.win_up , mv.hi } );
    if( lo < hi + 1e-12 ) {
-    PQFun F = S->pool_take();
+    PQFun F = S->pool_take( f_scr );
     F.push_back( { S->quad_term[ 0 ] , S->linear_term[ 0 ] ,
                    S->const_term[ 0 ] + S->reactive_delta[ 0 ] + mv.cost ,
                    lo , hi } );
@@ -2583,7 +2583,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
   const double hi = std::min( { double( S->max_power[ h ] ) ,
                                 double( S->bound_on[ h ] ) , f_hi } );
   if( lo <= hi + 1e-12 ) {
-   PQFun F = S->pool_take();
+   PQFun F = S->pool_take( f_scr );
    F.push_back( { S->quad_term[ h ] , S->linear_term[ h ] ,
                   S->const_term[ h ] + S->reactive_delta[ h ] , lo , hi } );
    if( rew )
@@ -2633,7 +2633,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
   f_kept += f_nF.size();
   f_peak = std::max< unsigned long >( f_peak , f_nF.size() );
   for( auto & f : f_F )
-   S->pool_give( f );
+   S->pool_give( f_scr , f );
   f_F.swap( f_nF );
   f_S.swap( f_nS );
   f_nF.clear();
@@ -2641,7 +2641,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
   if( keep ) {   // a copy, in buffers of the pool [see pool_take()]
    f_allF.emplace_back();
    for( const auto & F : f_F ) {
-    f_allF.back().push_back( S->pool_take() );
+    f_allF.back().push_back( S->pool_take( f_scr ) );
     f_allF.back().back() = F;
     }
    f_allS.push_back( f_S );
@@ -2660,11 +2660,11 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
    S->on_moves( k , f_S[ i ].mv.lab , f_mv );
    if( f_mv.empty() )
     continue;
-   S->move_steps( f_F[ i ] , k , f_mv , S->min_power[ k ] ,
+   S->move_steps( f_scr , f_F[ i ] , k , f_mv , S->min_power[ k ] ,
                   S->max_power[ k ] , -1.0 , f_out );
    for( std::size_t m = 0 ; m < f_mv.size() ; ++m )
     if( f_out[ m ].empty() )
-     S->pool_give( f_out[ m ] );
+     S->pool_give( f_scr , f_out[ m ] );
     else {
      f_nF.push_back( std::move( f_out[ m ] ) );
      f_nS.push_back( { f_mv[ m ] , i } );
@@ -2695,7 +2695,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::prune( void )
   f_ldom.assign( std::size_t( NL ) * NL , -1 );
   f_ldom_epoch = S->f_load_epoch;
   }
- S->prune_states( f_nF ,
+ S->prune_states( f_scr , f_nF ,
 		  [ & ]( std::size_t i ) { return( f_nS[ i ].mv.lab ); } ,
 		  []( std::size_t , std::size_t ) { return( true ); } ,
 		  [ & ]( std::size_t i , std::pair< double , double > ) {
@@ -2707,7 +2707,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::prune( void )
  std::size_t m = 0;
  for( std::size_t i = 0 ; i < f_nF.size() ; ++i )
   if( ! keep[ i ] )
-   S->pool_give( f_nF[ i ] );
+   S->pool_give( f_scr , f_nF[ i ] );
   else {
    if( m != i ) {
     f_nF[ m ] = std::move( f_nF[ i ] );
@@ -2743,8 +2743,8 @@ double ThermalUnitDPSolver::LabelledEDSolver::closing( Index k ,
   vp = src0 ? S->shut_read_first( f_sc , f_nF[ i ] )        // horizon at 0
             : S->shut_read_start( f_sc , f_nF[ i ] );
  else
-  vp = S->shut_read_moved( f_sc , k , & f_nF[ i ] , f_F[ st.back ] , st.mv ,
-                           f_tmp );
+  vp = S->shut_read_moved( f_scr , f_sc , k , & f_nF[ i ] , f_F[ st.back ] ,
+                           st.mv , f_tmp );
  p = vp.second;
  return( vp.first );
 
@@ -2768,7 +2768,6 @@ void ThermalUnitDPSolver::LabelledEDSolver::compute_power_variables(
  // the state at k of the cost of the arc, the first one that attains it:
  // that of the run to the end, or that of the run that closes into e
  const auto & Fk = f_allF[ k - h ];
- const auto & Sk = f_allS[ k - h ];
  double best = TUDPINF , pk = 0;
  std::size_t bi = BAD;
  if( k + 1 == T ) {

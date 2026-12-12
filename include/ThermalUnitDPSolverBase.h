@@ -332,6 +332,23 @@ class ThermalUnitDPSolverBase : public Solver
   ~ReadUnlock() { if( b ) b->read_unlock(); }
  };
 
+ /// the reusable storage of the operations on PQFun of one thread
+ /** The Solver keeps one for the work it does itself [see f_scratch], and
+  * each economic dispatch solver of ThermalUnitDPSolver one for the worker
+  * that runs it; the buffers keep their capacity from one call to the
+  * next. */
+ struct Scratch {
+  std::vector< PQFun > pool;  ///< spare PQFun [see pool_take()]
+  PQFun raw;                  ///< of sliding_min()
+  PQFun win;                  ///< of move_steps()
+  std::vector< double > ms;   ///< the mesh of sliding_min_corr()
+  std::vector< double > cut;  ///< the kinks of F in a cell of the mesh
+  /// the data of the lines of the mesh that do not depend on F, the lines
+  /// (slopes and intercepts) and all their crossings [see
+  /// sliding_min_corr()], kept for the next mesh with the same data
+  std::vector< double > mkey , mls , mlt , mcross;
+ };
+
 /*--------------------------------------------------------------------------*/
 /*----------------------- PROTECTED METHODS --------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -501,9 +518,10 @@ class ThermalUnitDPSolverBase : public Solver
 
  /// the reserve terms of the instants with no on predecessor, as PQFuns
  /** Computes eff_disc[ t ] and eff_disc_su[ t ], i.e.,
-  * build_reserve_discount() at \p t with the cap \f$ P^{mx}_t \f$ and \f$ P^{su}_t \f$, empty where
-  * no reserve cost is negative, and f_rewarded, which says whether some
-  * reserve cost is negative anywhere. */
+  * build_reserve_discount() at \p t with the cap \f$ P^{mx}_t \f$ and
+  * \f$ P^{su}_t \f$, empty where no reserve cost is negative, and
+  * f_rewarded, which says whether some reserve cost is negative anywhere.
+  */
  void build_reserve_discounts( void );
 
  /// the data of the readout of the runs that close at \p k [see
@@ -557,7 +575,8 @@ class ThermalUnitDPSolverBase : public Solver
   * \f$ p - P^{mn}_k \f$ for both caps, hence the two transitions coincide
   * there, and a local minimum of the closing one, which is convex, is its
   * minimum. Otherwise, the readout of \p Fk. */
- std::pair< double , double > shut_read_moved( const ShutCap & sc , Index k ,
+ std::pair< double , double > shut_read_moved( Scratch & scr ,
+                                               const ShutCap & sc , Index k ,
                                                const PQFun * Fk ,
                                                const PQFun & Fp ,
                                                const OnMove & mv ,
@@ -669,7 +688,7 @@ class ThermalUnitDPSolverBase : public Solver
   * @param win_down \f$ \omega^- \f$, \p ramp_down if NaN; a derived unit whose
   *        scheduled move is narrower than the ramp passes a smaller window,
   *        the ramp terms of (3) staying those of the ramp */
- void sliding_min_corr( const PQFun & F ,
+ void sliding_min_corr( Scratch & scr , const PQFun & F ,
                         double ramp_up , double ramp_down ,
                         double lo , double hi , Index t , PQFun & out ,
                         double acap = -1.0 ,
@@ -733,8 +752,9 @@ class ThermalUnitDPSolverBase : public Solver
   * cap [see sliding_min_corr()], restricted to [ \p lo , \p hi ] and to the
   * range of the move, plus \f$ f_t \f$ and the cost of the move. Returns
   * false, with \p out empty, if no power is feasible. */
- bool move_step( const PQFun & F , Index t , const OnMove & mv , double lo ,
-                 double hi , double acap , PQFun & out );
+ bool move_step( Scratch & scr , const PQFun & F , Index t ,
+                 const OnMove & mv , double lo , double hi , double acap ,
+                 PQFun & out );
 
  /// the value functions at \p t of all the moves out of an on-state
  /** As move_step() for each move of \p mv, the value function of the k-th
@@ -744,7 +764,7 @@ class ThermalUnitDPSolverBase : public Solver
   * only in their ranges (the parts of a split by the landing output), share
   * one minimisation over the hull of their ranges, restricted to the range
   * of each: the minimum at an output does not depend on the range. */
- void move_steps( const PQFun & F , Index t ,
+ void move_steps( Scratch & scr , const PQFun & F , Index t ,
                   const std::vector< OnMove > & mv , double lo , double hi ,
                   double acap , std::vector< PQFun > & out );
 
@@ -783,12 +803,13 @@ class ThermalUnitDPSolverBase : public Solver
  static bool is_dominated_by( const PQFun & F1 , const PQFun & F2 ,
                               double eps = 1e-9 );
 
- /// take a spare PQFun from the pool (empty, capacity retained) or a new one
- PQFun pool_take( void ) {
-  if( m_pqpool.empty() )
+ /// take a spare PQFun from the pool of \p scr (empty, capacity
+ /// retained) or a new one
+ static PQFun pool_take( Scratch & scr ) {
+  if( scr.pool.empty() )
    return( PQFun{} );
-  PQFun f = std::move( m_pqpool.back() );
-  m_pqpool.pop_back();
+  PQFun f = std::move( scr.pool.back() );
+  scr.pool.pop_back();
   f.clear();  // keeps capacity
   return( f );
   }
@@ -796,16 +817,16 @@ class ThermalUnitDPSolverBase : public Solver
  /// the most PQFun the pool keeps, the others being freed
  static constexpr std::size_t POOL_MAX = std::size_t( 1 ) << 15;
 
- /// return a PQFun's storage to the pool for later reuse
+ /// return a PQFun's storage to the pool of \p scr for later reuse
  /** The pool keeps at most POOL_MAX of them, so that it does not grow with
   * the buffers that a caller makes outside of it. */
- void pool_give( PQFun & f ) {
-  if( m_pqpool.size() >= POOL_MAX ) {
+ static void pool_give( Scratch & scr , PQFun & f ) {
+  if( scr.pool.size() >= POOL_MAX ) {
    PQFun().swap( f );
    return;
    }
   f.clear();  // keeps capacity
-  m_pqpool.push_back( std::move( f ) );
+  scr.pool.push_back( std::move( f ) );
   }
 
  /// the sliding minimum of a convex PQFun F over the window of a move
@@ -821,11 +842,10 @@ class ThermalUnitDPSolverBase : public Solver
   * on its left, and constant at \f$ F( p^* ) \f$ in between; a window that
   * does not contain 0 (a move that must go upwards, or downwards) is
   * reduced to one that does by a translation, and the window of a single
-  * point is the translation of F. It uses a scratch buffer of the object,
-  * hence it is not static. */
- void sliding_min( const PQFun & F ,
-                   double ramp_up , double ramp_down ,
-                   double lo , double hi , PQFun & out );
+  * point is the translation of F. It uses the buffers of \p scr. */
+ static void sliding_min( Scratch & scr , const PQFun & F ,
+                          double ramp_up , double ramp_down ,
+                          double lo , double hi , PQFun & out );
 
  /// the minimum of F + G on the intersection of their domains
  /** Returns the minimum of \f$ F + G \f$ on the intersection of the domains
@@ -898,7 +918,8 @@ class ThermalUnitDPSolverBase : public Solver
   * lists by \p ws.keep. */
 
  template< class LabOf , class Gate , class Split , class Shrink >
- void prune_states( std::vector< PQFun > & F , LabOf lab_of , Gate gate ,
+ void prune_states( Scratch & scr , std::vector< PQFun > & F ,
+                    LabOf lab_of , Gate gate ,
                     Split split , Shrink shrink , PruneScratch & ws ,
                     std::vector< signed char > * gcache , Index NL ,
                     double domeps , PruneCount & cnt ) {
@@ -1029,11 +1050,11 @@ class ThermalUnitDPSolverBase : public Solver
      }
     ++cnt.trimmed;
     for( std::size_t k = 1 ; k < ws.rest.size() ; ++k ) {
-     PQFun Fr = pool_take();
+     PQFun Fr = pool_take( scr );
      Fr = F[ i ];
      clamp_domain( Fr , ws.rest[ k ].first , ws.rest[ k ].second );
      if( Fr.empty() ) {
-      pool_give( Fr );
+      pool_give( scr , Fr );
       continue;
       }
      const auto vp = min_over( Fr , ws.rest[ k ].first ,
@@ -1436,14 +1457,10 @@ class ThermalUnitDPSolverBase : public Solver
  std::vector< Index > U_lab;
  std::vector< int >   U_move;
 
- // -- reusable scratch for the PQ machinery --------------------------- //
- // static thread_local so the per-source sweeps of the parallel base
- // solver (parDP) can call sliding_min()/sliding_min_corr() concurrently
- // without racing on shared scratch; for the single-threaded run-length
- // solver the semantics are identical (one thread, storage merely recycled)
- static thread_local std::vector< PQFun > m_pqpool;  ///< spare PQFun storage
- static thread_local PQFun                m_raw;      ///< sliding_min scratch
- static thread_local PQFun                m_Fwin;  ///< shared by move_steps()
+ /// the scratch of the operations on PQFun that the Solver does itself,
+ /// those of the workers of ThermalUnitDPSolver being in their economic
+ /// dispatch solvers
+ Scratch f_scratch;
 
 /*--------------------------------------------------------------------------*/
 
