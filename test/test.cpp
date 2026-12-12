@@ -2704,7 +2704,8 @@ static void test_net_cost_flip( void )
   nb->generate_objective();
   check(
     ( nb->get_auxiliary_variable().size() == 1 ) &&
-      nb->has_auxiliary_variable( 0 ) && ( ! nb->has_auxiliary_variable( 1 ) ) ,
+      nb->has_auxiliary_variable( 0 ) &&
+      ( ! nb->has_auxiliary_variable( 1 ) ) ,
     what + ": the auxiliary Variable is not that of the priced line only" );
 
   const std::vector< double > three = { 3 } , zero = { 0 } , four = { 4 };
