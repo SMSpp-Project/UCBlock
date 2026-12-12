@@ -17139,8 +17139,32 @@ static void test_nuclear_base_DP( void )
    check( ( slv->get_dflt_int_par( i ) == TUDPS_PAR_MIN_N ) &&
           ( slv->get_int_par( i ) == TUDPS_PAR_MIN_N ) ,
           "base DP: intParMinN is not TUDPS_PAR_MIN_N by default" );
-   check( slv->get_num_int_par() == ext->get_num_int_par() + 2 ,
-          "base DP: not two int parameters more than the ext DP" );
+   check( slv->get_num_int_par() ==
+          Solver::idx_type( NuclearUnitDPSolver::intLastAlgParTUDPS ) ,
+          "base DP: not two int parameters more than a Solver" );
+   check( ext->get_num_int_par() ==
+          Solver::idx_type( NuclearUnitExtDPSolver::intLastAlgParTUEDPS ) ,
+          "ext DP: not four int parameters more than a Solver" );
+   // the parameters of the run-length DP: names, defaults, read back
+   const std::vector< std::pair< std::string , int > > xp = {
+    { "intWCtg" , 1 } , { "intWCtgMinStates" , 4 } ,
+    { "intCBMinStates" , 0 } , { "intTrimDomination" , 0 } };
+   for( const auto & [ name , dflt ] : xp ) {
+    const auto k = ext->int_par_str2idx( name );
+    check( ( k != Inf< Solver::idx_type >() ) &&
+           ( ext->int_par_idx2str( k ) == name ) ,
+           "ext DP: " + name + " is not found by its name" );
+    if( k == Inf< Solver::idx_type >() )
+     continue;
+    check( ( ext->get_dflt_int_par( k ) == dflt ) &&
+           ( ext->get_int_par( k ) == dflt ) ,
+           "ext DP: " + name + " is not " + std::to_string( dflt ) +
+           " by default" );
+    ext->set_par( k , 1 - dflt );
+    check( ext->get_int_par( k ) == 1 - dflt ,
+           "ext DP: " + name + " is not read back" );
+    ext->set_par( k , dflt );
+    }
    check( slv->get_int_par( Solver::intMaxThread ) == 1 ,
           "base DP: intMaxThread is not 1 (serial) by default" );
    slv->set_par( i , 5 );

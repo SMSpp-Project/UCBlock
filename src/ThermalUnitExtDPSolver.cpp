@@ -53,6 +53,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <ostream>
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- NAMESPACE AND USING ----------------------------*/
@@ -86,8 +87,19 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
 
  process_modifications();
 
- if( stage < dp_OK )
+ if( stage < dp_OK ) {
   run_DP();
+  if( f_log ) {  // the counters of the run [see get_dp_stats()]
+   const auto prec = f_log->precision( 17 );
+   *f_log << classname() << ": states built " << f_stats.built
+          << " , kept " << f_stats.kept << " , peak " << f_stats.peak
+          << " , bounded " << f_stats.bounded << " , pairs " << f_stats.pairs
+          << " , dominated " << f_stats.dominated << " , trimmed "
+          << f_stats.trimmed << " , split " << f_stats.split << " , value "
+          << f_best_cost << std::endl;
+   f_log->precision( prec );
+   }
+  }
 
  if( stage < sol_OK )
   build_solution();
@@ -509,10 +521,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
    prepare_completion_bound( eff_disc , reactive_delta );
    cb_ready = true;
    }
-  if( ( ! w_ready ) && ( v_F.size() > 4 ) ) {
+  if( ( ! w_ready ) && ( f_wctg_mode > 0 ) &&
+      ( v_F.size() > std::size_t( std::max( f_wctg_min , 0 ) ) ) ) {
    // from t on only, where it is read
    build_ramp_ctg( 0 , false , t );
-   if( has_labels() )   // and the one per label, which keeps the rules
+   // and the one per label, which keeps the rules [see intWCtg]
+   if( has_labels() && ( f_wctg_mode > 1 ) )
     build_ramp_ctg( 0 , true , t );
    w_ready = true;
    }

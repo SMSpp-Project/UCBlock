@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitExtDPSolver` (hence `NuclearUnitExtDPSolver`) has the int
+  parameters `intWCtg` (the cost-to-go that bounds the states: 0 none, 1,
+  the default, that of the relaxation with the ramps, 2 also the one per
+  label of a unit whose states carry labels, which a nuclear unit used
+  before and which costs it more than it saves), `intWCtgMinStates` (the
+  on-states of an instant above which that cost-to-go is built, default
+  4), `intCBMinStates` (those above which the bound of the completion is
+  used, default 0) and `intTrimDomination` (1: the domination also trims
+  the domains of the states of a thermal unit, as it does for a nuclear
+  one; default 0), which change the work of a solve but not its value (up
+  to the rounding, with `intTrimDomination`), the schedule being possibly
+  another one of the same value; with a log, a solve writes the counters
+  of its states on it
+
 - `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) has the string
   parameter `strAStarScheme`, the best-first search of `intBoundPrune` 2:
   `astar` (A*), `batch` (the default, the batch A*, which expands 8 nodes

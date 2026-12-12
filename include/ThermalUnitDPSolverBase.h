@@ -1401,8 +1401,9 @@ class ThermalUnitDPSolverBase : public Solver
   * into two states. This matters when the domains of the value functions
   * are narrow and shifted with respect to each other, e.g., with moves at
   * the full ramp; for a thermal unit, whose value functions span the whole
-  * reachable range, it is false. */
- virtual bool trim_domination( void ) const { return( false ); }
+  * reachable range, it is f_trim_dom, false unless the Solver sets it [see
+  * ThermalUnitExtDPSolver::intTrimDomination]. */
+ virtual bool trim_domination( void ) const { return( f_trim_dom ); }
 
  /// a lower bound on the cost of the moves into instant \p t
  /** Not larger than the cost of any move out of any label into \p t; the
@@ -1495,6 +1496,9 @@ class ThermalUnitDPSolverBase : public Solver
  bool fixed_to_max{ false };    ///< "FixToMaximum" of the unit is positive
  bool f_must_build{ false };    ///< commitment fixed ON, or design fixed to 1
  bool f_no_build{ false };      ///< the design variable is fixed to 0
+
+ /// whether the domination of a thermal unit trims [see trim_domination()]
+ bool f_trim_dom{ false };
 
  double eps{ 1e-10 };         ///< numerical tolerance
 

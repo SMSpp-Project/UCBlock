@@ -278,7 +278,8 @@
  * \f$ F \f$, exceeds \f$ U \f$ at every point of its domain.
  *
  * Neither bound sees the ramps. Hence, from the first instant of a run at
- * which more than 4 on-states are bounded, the bounding also uses the
+ * which more than intWCtgMinStates (4 by default) on-states are bounded,
+ * and unless intWCtg is 0, the bounding also uses the
  * cost-to-go \f$ W^{on}_t \f$ of the relaxation of
  * ThermalUnitDPSolverBase::build_ramp_ctg(), which keeps the ramps and the
  * start-up and shut-down costs and drops the minimum up and down times
@@ -430,6 +431,102 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   }
 
 /*--------------------------------------------------------------------------*/
+/*------------------------- THE PARAMETERS ---------------------------------*/
+/*--------------------------------------------------------------------------*/
+
+ /// extends Solver::int_par_type_S with the ThermalUnitExtDPSolver
+ /// parameters
+ /** They choose the bounds and the domination of the states, hence the
+  * work of a run, not its value (up to the rounding, with
+  * intTrimDomination); the schedule may be another one of the same value,
+  * the states that survive being others. */
+ enum int_par_type_TUEDPS {
+  intWCtg = intLastAlgPar ,  ///< the cost-to-go that bounds the states
+  /**< 0: none; 1 (default): \f$ W_t \f$ of build_ramp_ctg(), the
+   * relaxation that keeps the ramps; 2: also, for a unit whose states carry
+   * labels (a NuclearUnitBlock), the cost-to-go per instant and label of
+   * build_ramp_ctg( .. , true ), which keeps the rules of the labels too
+   * (with no labels 2 is 1). Each is built from the first instant with
+   * more than intWCtgMinStates on-states on [see run_DP()]. */
+  intWCtgMinStates ,  ///< the on-states above which intWCtg is built
+  /**< The cost-to-go of intWCtg is built at the first instant of a run with
+   * more than this number of on-states (default 4), from that instant on,
+   * and it bounds the states of that instant and of the later ones. */
+  intCBMinStates ,    ///< the on-states above which the bound of the
+                      ///< completion is used
+  /**< The bound of completion_bound() is prepared at the first instant of a
+   * run with more than this number of on-states (default 0, i.e., at the
+   * first one), and used from there on [see completion_bound_after()]. */
+  intTrimDomination , ///< whether the domination trims the domains
+  /**< 1: a state of a ThermalUnitBlock also loses the part of its domain
+   * where another state that dominates it is not larger [see
+   * prune_states()], as those of a NuclearUnitBlock always do; 0
+   * (default): a state is only removed, when another one is not larger on
+   * the whole of its domain. */
+  intLastAlgParTUEDPS  ///< 1st allowed new int parameter for derived
+                       ///< classes
+  };
+
+ using Solver::set_par;  // keep the other set_par() overloads visible
+
+ void set_par( idx_type par , int value ) override {
+  switch( par ) {
+   case( intWCtg ): f_wctg_mode = value; return;
+   case( intWCtgMinStates ): f_wctg_min = value; return;
+   case( intCBMinStates ): f_cb_min = value; return;
+   case( intTrimDomination ): f_trim_dom = ( value != 0 ); return;
+   }
+  Solver::set_par( par , value );
+  }
+
+ [[nodiscard]] int get_int_par( idx_type par ) const override {
+  switch( par ) {
+   case( intWCtg ): return( f_wctg_mode );
+   case( intWCtgMinStates ): return( f_wctg_min );
+   case( intCBMinStates ): return( f_cb_min );
+   case( intTrimDomination ): return( f_trim_dom ? 1 : 0 );
+   }
+  return( Solver::get_int_par( par ) );
+  }
+
+ [[nodiscard]] idx_type get_num_int_par( void ) const override {
+  return( Solver::get_num_int_par() + intLastAlgParTUEDPS - intLastAlgPar );
+  }
+
+ [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
+  switch( par ) {
+   case( intWCtg ): return( 1 );
+   case( intWCtgMinStates ): return( 4 );
+   case( intCBMinStates ): return( 0 );
+   case( intTrimDomination ): return( 0 );
+   }
+  return( Solver::get_dflt_int_par( par ) );
+  }
+
+ [[nodiscard]] idx_type int_par_str2idx( const std::string & name )
+  const override {
+  if( name == "intWCtg" )
+   return( intWCtg );
+  if( name == "intWCtgMinStates" )
+   return( intWCtgMinStates );
+  if( name == "intCBMinStates" )
+   return( intCBMinStates );
+  if( name == "intTrimDomination" )
+   return( intTrimDomination );
+  return( Solver::int_par_str2idx( name ) );
+  }
+
+ [[nodiscard]] const std::string & int_par_idx2str( idx_type idx )
+  const override {
+  static const std::string names[] = { "intWCtg" , "intWCtgMinStates" ,
+                                       "intCBMinStates" ,
+                                       "intTrimDomination" };
+  if( ( idx >= intWCtg ) && ( idx < intLastAlgParTUEDPS ) )
+   return( names[ idx - intWCtg ] );
+  return( Solver::int_par_idx2str( idx ) );
+  }
+
+/*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED PART OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -551,10 +648,12 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// the number of on-states above which the bound is prepared
  /** The bound of completion_bound() is prepared [see
   * prepare_completion_bound()] and used from the first instant of a run at
-  * which more than this number of on-states are bounded. The default 0,
-  * for a bound that costs \f$ O( T ) \f$ to prepare, uses it from the
-  * first instant with an on-state. */
- virtual std::size_t completion_bound_after( void ) const { return( 0 ); }
+  * which more than this number of on-states are bounded. The default is
+  * intCBMinStates (0 unless set, for a bound that costs \f$ O( T ) \f$ to
+  * prepare, uses it from the first instant with an on-state). */
+ virtual std::size_t completion_bound_after( void ) const {
+  return( std::size_t( std::max( f_cb_min , 0 ) ) );
+  }
 
 
 /** @} ---------------------------------------------------------------------*/
@@ -610,6 +709,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< int >    f_prev_move;
  bool                  f_prev_ok{ false };
  std::vector< PQFun >  m_stepF;  ///< the value functions of move_steps()
+
+ int f_wctg_mode{ 1 };  ///< intWCtg
+ int f_wctg_min{ 4 };   ///< intWCtgMinStates
+ int f_cb_min{ 0 };     ///< intCBMinStates
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >
