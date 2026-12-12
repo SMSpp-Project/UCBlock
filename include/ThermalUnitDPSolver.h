@@ -56,15 +56,13 @@
 
 #include "ThermalUnitDPSolverBase.h"
 
-#define TUDPS_PARALLEL 1
-/* If TUDPS_PARALLEL > 0, the (independent) per-ON-node Economic Dispatch
- * solves in compute_EDPs() and lazy_path(), and the expansions of the
- * parallel best-first searches of intBoundPrune = 2, can be run in parallel
- * on the pool of threads that the solver owns; the number of its threads is
- * controlled at run time by the intMaxThread parameter (1, the default, =
- * serial; k > 1 = k threads, the caller included, at most the number of
- * cores; 0 = one per core, see ThinComputeInterface::max_thread()). Set to 0
- * for a build in which the solver starts no thread. */
+/* The (independent) per-ON-node Economic Dispatch solves in compute_EDPs()
+ * and lazy_path(), and the expansions of the parallel best-first searches
+ * of intBoundPrune = 2, can be run in parallel on the pool of threads that
+ * the solver owns; the number of its threads is controlled at run time by
+ * the intMaxThread parameter (1, the default, = serial; k > 1 = k threads,
+ * the caller included, at most the number of cores; 0 = one per core, see
+ * ThinComputeInterface::max_thread()). */
 
 #ifndef TUDPS_PAR_MIN_N
  #define TUDPS_PAR_MIN_N 768
@@ -1373,7 +1371,6 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  struct Search;
  std::unique_ptr< Search > f_search;
 
-#if TUDPS_PARALLEL
  /// the pool of threads of the solver, an executor defined in the .cpp,
  /// made at the first parallel solve with the threads that intMaxThread
  /// asks for, the caller included, and made again only if these change;
@@ -1384,7 +1381,6 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  std::vector< std::vector< double > > f_tcost;
  std::vector< unsigned long > f_tsteps;
  std::mutex f_st_mutex;  ///< guards the counters of the states of the workers
-#endif
 
  // the schedule recovered (P, U) is that of ThermalUnitDPSolverBase
 

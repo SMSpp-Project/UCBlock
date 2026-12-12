@@ -43,14 +43,6 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
-// If TUEDPS_PROFILE > 0, compute() accumulates per-phase wall time
-// (run_DP / build_solution) into static counters and prints a cumulative
-// summary to cerr at each call. Temporary instrumentation: keep at 0.
-// Defined BEFORE the header include so the profiling counters at the end
-// of ThermalUnitDPSolverBase.h (under #if TUEDPS_PROFILE) get a single
-// shared definition across the two translation units.
-#define TUEDPS_PROFILE 0
-
 #include "ThermalUnitExtDPSolver.h"
 
 #include "ThermalUnitBlock.h"
@@ -61,20 +53,6 @@
 #include <cmath>
 #include <functional>
 #include <limits>
-
-#if TUEDPS_PROFILE
- #include <chrono>
- #include <iostream>
-#endif
-
-// diagnostic environment switches are read only when profiling is compiled
-// in; in production every switch is off and the default path is taken
-#if TUEDPS_PROFILE
- #include <cstdlib>
- #define TUEDPS_ENV( n ) std::getenv( n )
-#else
- #define TUEDPS_ENV( n ) ( static_cast< const char * >( nullptr ) )
-#endif
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- NAMESPACE AND USING ----------------------------*/
@@ -108,55 +86,11 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
 
  process_modifications();
 
-#if TUEDPS_PROFILE
- static double t_dp = 0 , t_bs = 0;
- static unsigned long n_dp = 0 , n_bs = 0 , n_call = 0;
- using clk = std::chrono::steady_clock;
- auto tic = clk::now();
- if( stage < dp_OK ) {
-  static const long REP = TUEDPS_ENV( "TUEDPS_REPEAT" )
-                          ? std::atol( TUEDPS_ENV( "TUEDPS_REPEAT" ) ) : 1;
-  for( long r = 1 ; r < REP ; ++r ) {  // extra reps for profiling
-   run_DP();
-   stage = start;
-   }
-  run_DP();
-  t_dp += std::chrono::duration< double >( clk::now() - tic ).count() / REP;
-  ++n_dp;
-  tic = clk::now();
-  }
- if( stage < sol_OK ) {
-  build_solution();
-  t_bs += std::chrono::duration< double >( clk::now() - tic ).count(); ++n_bs;
-  }
- ++n_call;
- std::cerr << "TUEDPS_PROF n=" << time_horizon << " calls=" << n_call
-           << " run_DP=" << t_dp << "s/" << n_dp
-           << " build_solution=" << t_bs << "s/" << n_bs
-           << " | smc=" << g_smc << " gmin=" << g_gmin << " node=" << g_node
-           << " Favg=" << ( g_smc ? double( g_Fsum ) / g_smc : 0 )
-           << " Fmax=" << g_Fmax
-           << " gmin/smc=" << ( g_smc ? double( g_gmin ) / g_smc : 0 )
-           << " node/smc=" << ( g_smc ? double( g_node ) / g_smc : 0 )
-           << " pcs/smc=" << ( g_smc ? double( g_pieces ) / g_smc : 0 )
-           << " | BITE smc_bite%="
-           << ( g_smc ? 100.0 * g_smc_bite / g_smc : 0 )
-           << " gmin_bite%=" << ( g_gmin ? 100.0 * g_gmin_bite / g_gmin : 0 )
-           << " fast/node%=" << ( g_node ? 100.0 * g_fast / g_node : 0 )
-           << " | PARAM calls=" << g_param_calls << " bad=" << g_param_bad
-           << " maxdev(vsTrue)=" << g_param_maxdev
-           << " oracle_maxdev(vsTrue)=" << g_param_ormaxdev
-           << " gmin_maxdev(vsTrue)=" << g_gmin_maxdev
-           << " pcs/call="
-           << ( g_param_calls ? double( g_param_pcs ) / g_param_calls : 0 )
-           << std::endl;
-#else
  if( stage < dp_OK )
   run_DP();
 
  if( stage < sol_OK )
   build_solution();
-#endif
 
  assert( stage == sol_OK );
  return( f_best_cost >= TUEDPINF ? int( kInfeasible ) : int( kOK ) );
@@ -219,77 +153,6 @@ void ThermalUnitExtDPSolver::invalidate( change_kind what )
 // build_reserve_discount / sliding_min_corr / reserve_corr_argmin) are
 // implemented in the base class ThermalUnitDPSolverBase
 // (ThermalUnitDPSolverBase.cpp).
-
-/*--------------------------------------------------------------------------*/
-
-double ThermalUnitExtDPSolver::eval_allon_cost(
-                                    const std::vector< double > & P ) const
-{
- double c = 0;
- const Index N = P.size();
- for( Index t = 0 ; t < N ; ++t ) {
-  c += ( quad_term[ t ] * P[ t ] + linear_term[ t ] ) * P[ t ] +
-       const_term[ t ];
-  const double A = std::min( P[ t ] - min_power[ t ] ,
-                             max_power[ t ] - P[ t ] );
-  double H = ( A > 0 ) ? A : 0;   // t=0: capacity band (no in-horizon ramp)
-  if( t > 0 ) {
-   const double d = P[ t ] - P[ t - 1 ];
-   double B = std::min( delta_ramp_up[ t ] - d ,
-                        delta_ramp_down[ t ] + d );
-   if( B < 0 )
-    B = 0;
-   H = ( A > 0 ) ? std::min( A , B ) : 0;
-   }
-  c += reserve_reward( t , P[ t ] , H );
-  }
- return( c );
- }
-
-/*--------------------------------------------------------------------------*/
-
-std::vector< double > ThermalUnitExtDPSolver::ff_at_traj(
-                                    const std::vector< double > & P ) const
-{
- std::vector< double > tr( P.size() , TUEDPINF );
- for( Index t = 0 ; ( t < P.size() ) && ( t < f_F.size() ) ; ++t ) {
-  double best = TUEDPINF;
-  for( const auto & F : f_F[ t ] )
-   for( const auto & pc : F )
-    if( ( P[ t ] >= pc.left - 1e-9 ) && ( P[ t ] <= pc.right + 1e-9 ) ) {
-     const double v = eval_piece( pc , P[ t ] );
-     if( v < best )
-      best = v;
-     break;
-     }
-  tr[ t ] = best;
-  }
- return( tr );
- }
-
-/*--------------------------------------------------------------------------*/
-
-void ThermalUnitExtDPSolver::dump_states_at( Index t , double p ) const
-{
- std::cerr.precision( 10 );
- std::cerr << "STATES t=" << t << " p=" << p << " (#states="
-           << f_F[ t ].size() << "):";
- for( std::size_t i = 0 ; i < f_F[ t ].size() ; ++i ) {
-  const PQFun & F = f_F[ t ][ i ];
-  double v = TUEDPINF;
-  for( const auto & pc : F )
-   if( ( p >= pc.left - 1e-9 ) && ( p <= pc.right + 1e-9 ) ) {
-    v = eval_piece( pc , p );
-    break;
-    }
-  std::cerr << "\n  tau=" << f_tau[ t ][ i ] << " dom=["
-            << F.front().left << "," << F.back().right << "] npc="
-            << F.size() << " v(p)="
-            << ( v >= TUEDPINF ? std::string( "INF/uncovered" )
-                               : std::to_string( v ) );
-  }
- std::cerr << "\n";
- }
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- THE BOUND OF THE COMPLETION ----------------------*/
@@ -442,8 +305,9 @@ bool ThermalUnitExtDPSolver::completion_bound( Index t , Index tau ,
 //
 // The pruning is the key to speed: without it the number of F entries grows
 // ~ n per time step, making the DP O(n^2) overall; with it the surviving set
-// stays O(1) in practice (Wuijts reports k <= 5 on the benchmark instances),
-// bringing the DP down to O(n).
+// stays small for a thermal unit (often one state per instant), while the
+// labels of a nuclear unit, which keep apart states that the run-length
+// alone would compare, may leave hundreds.
 
 void ThermalUnitExtDPSolver::run_DP( void )
 {
@@ -752,16 +616,6 @@ void ThermalUnitExtDPSolver::run_DP( void )
                      std::vector< OnLink > & v_link ) {
   if( v_F.size() <= 1 )
    return;
-#if TUEDPS_PROFILE
-  // diagnostic: keep ALL states (no pruning)
-  if( TUEDPS_ENV( "TUEDPS_NOPRUNE" ) )
-   return;
-#endif
-  double domeps = 0.0;
-#if TUEDPS_PROFILE
-  if( TUEDPS_ENV( "TUEDPS_DOMEPS" ) )
-   domeps = std::atof( TUEDPS_ENV( "TUEDPS_DOMEPS" ) );
-#endif
   // j can do what i can if it reaches the minimum up time no later, the
   // run-length only gating the shut-down
   PruneCount cnt;
@@ -777,7 +631,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
 		[ & ]( std::size_t i , std::pair< double , double > m ) {
 		 v_on[ i ] = { m.first , m.second }; } ,
 		m_prune , m_ldom_g.empty() ? nullptr : & m_ldom_g , NL ,
-		domeps , cnt );
+		0.0 , cnt );
   f_stats.pairs += cnt.pairs;
   f_stats.dominated += cnt.dominated;
   f_stats.trimmed += cnt.trimmed;
@@ -839,17 +693,6 @@ void ThermalUnitExtDPSolver::run_DP( void )
   const auto read_tau1 = [ & ]( std::size_t i ) {
    return( shut_read_start( sc , f_F[ t ][ i ] ) );
    };
-#if TUEDPS_PROFILE
-  // diagnostic: skip the shut-down re-run
-  if( TUEDPS_ENV( "TUEDPS_NOSDFIX" ) ) {
-   for( std::size_t i = 0 ; i < f_F[ t ].size() ; ++i ) {
-    if( f_tau[ t ][ i ] < mut ) continue;
-    auto [ v , p ] = min_over( f_F[ t ][ i ] , sc.lo , sc.hi );
-    upd( shut_label( t , f_link[ t ][ i ].lab ) , v , f_tau[ t ][ i ] , p ,
-         f_link[ t ][ i ] ); }
-   return;
-   }
-#endif
   const bool correct = sc.cap_bites && ( t >= 1 );
   if( ! correct ) {                      // plain readout
    // at t == 0 the states that are not a start-up are those of the on-run
@@ -1064,89 +907,6 @@ void ThermalUnitExtDPSolver::run_DP( void )
  count_kept( f_F[ 0 ] );
  hold_ub( 0 , f_F[ 0 ] , f_link[ 0 ] );
 
-#if TUEDPS_PROFILE
- // CLEAN-REFERENCE on-run (TUEDPS_CLEANREF): propagate a pure all-on run
- // two ways from the SAME clean input each step: (1) the solver's
- // sliding_min_corr, (2) a dense-grid BRUTE of the
- // identical formula min_q[F(q)+reserve_reward(min(A,B))]. Reveals the
- // true per-transition drift (breaks the out=Gmin self-consistency).
- if( TUEDPS_ENV( "TUEDPS_CLEANREF" ) ) {
-  double glo = 1e300 , ghi = -1e300;
-  for( Index t = 0 ; t < n ; ++t ) { glo = std::min( glo , min_power[ t ] );
-                                     ghi = std::max( ghi , max_power[ t ] ); }
-  const int N = TUEDPS_ENV( "TUEDPS_CRN" )
-                ? std::atoi( TUEDPS_ENV( "TUEDPS_CRN" ) ) : 2000;
-  const int NQ = TUEDPS_ENV( "TUEDPS_CRNQ" )
-                 ? std::atoi( TUEDPS_ENV( "TUEDPS_CRNQ" ) ) : 1500;
-  std::vector< double > cf( N + 1 );
-  auto gp = [ & ]( int i ){ return( glo + ( ghi - glo ) * i / N ); };
-  for( int i = 0 ; i <= N ; ++i ) { double p = gp( i );
-   cf[ i ] = ( p >= min_power[ 0 ] - 1e-9 && p <= max_power[ 0 ] + 1e-9 )
-           ? ( quad_term[ 0 ] * p + linear_term[ 0 ] ) * p + const_term[ 0 ]
-           : TUEDPINF; }
-  auto cfEval = [ & ]( double q )->double {
-   if( q < glo - 1e-9 || q > ghi + 1e-9 ) return( TUEDPINF );
-   double x = ( q - glo ) / ( ghi - glo ) * N; int i = ( int )x;
-   if( i < 0 ) i = 0;
-   if( i >= N ) i = N - 1;
-   double a = cf[ i ] , b = cf[ i + 1 ];
-   if( a>=TUEDPINF || b>=TUEDPINF ) return( std::min( a , b ) );
-   return( a + ( b - a ) * ( x - i ) ); };
-  auto cfToPQ = [ & ]()->PQFun { PQFun G;
-   for( int i = 0 ; i < N ; ++i ) {
-    if( cf[ i ]>=TUEDPINF || cf[ i + 1 ]>=TUEDPINF ) continue;
-    double pa = gp( i ) , pb = gp( i + 1 ) ,
-           sl = ( cf[ i + 1 ] - cf[ i ] ) / ( pb - pa );
-    G.push_back( { 0.0 , sl , cf[ i ] - sl * pa , pa , pb } ); }
-   return( G ); };
-  const double crstop = TUEDPS_ENV( "TUEDPS_CRSTOP" )
-                        ? std::atof( TUEDPS_ENV( "TUEDPS_CRSTOP" ) ) : 1e30;
-  for( Index t = 1 ; t < n ; ++t ) {
-   PQFun Fprev = cfToPQ(); if( Fprev.empty() ) break;
-   const double dru = delta_ramp_up[ t ] , drd = delta_ramp_down[ t ];
-   PQFun outM;
-   sliding_min_corr( Fprev , dru , drd , min_power[ t ] ,
-                     max_power[ t ] , t , outM );
-   if( ! outM.empty() )
-    add_quadratic( outM , quad_term[ t ] , linear_term[ t ] ,
-                   const_term[ t ] );
-   std::vector< double > nf( N + 1 , TUEDPINF );
-   double maxdev = 0 , mx = 0;
-   const double fl = Fprev.front().left , fr = Fprev.back().right;
-   for( int i = 0 ; i <= N ; ++i ) { double p = gp( i );
-    if( p < min_power[ t ] - 1e-9 || p > max_power[ t ] + 1e-9 ) continue;
-    const double A = std::min( p - min_power[ t ] , max_power[ t ] - p );
-    const double qlo = std::max( p - dru , fl ) ,
-                 qhi = std::min( p + drd , fr );
-    if( qlo > qhi + 1e-12 ) continue;
-    double best = TUEDPINF;
-    for( int j = 0 ; j <= NQ ; ++j ) {
-     double q = qlo + ( qhi - qlo ) * j / NQ;
-     const double fq = cfEval( q ); if( fq >= TUEDPINF ) continue;
-     const double d = p - q;
-     double B = std::min( dru - d , drd + d ); if( B<0 )B = 0;
-     const double H = ( A<=0 ) ? 0 : std::min( A , B );
-     const double v = fq + reserve_reward( t , p , H );
-     if( v < best ) best = v; }
-    if( best < TUEDPINF ) {
-     nf[ i ] = best + ( quad_term[ t ] * p + linear_term[ t ] ) * p +
-               const_term[ t ];
-     const double vm = eval( outM , p );
-     if( vm < TUEDPINF ) { const double dd = std::abs( vm - nf[ i ] );
-      if( dd > maxdev ) { maxdev = dd; mx = p; } } } }
-   std::cerr.precision( 10 );
-   std::cerr << "CLEANREF t=" << t << " maxdev(corr-brute)=" << maxdev
-             << " at p=" << mx << " |Fprev|=" << Fprev.size()
-             << " |outM|=" << outM.size() << "\n";
-   cf = nf;   // propagate the CLEAN (brute) F
-   if( maxdev > crstop ) {
-    std::cerr << "CLEANREF STOP: corr diverges from brute at t=" << t
-              << " by " << maxdev << " at p=" << mx << "\n";
-    break; }
-   }
-  std::exit( 0 );
-  }
-#endif
  // cheapest ready off-state of each on label a restart can land in, and the
  // off label it comes from
  std::vector< double > rs_best( NL );
@@ -1345,53 +1105,6 @@ void ThermalUnitExtDPSolver::run_DP( void )
     // g^0 for period t is folded into corr (=g(p,min(A,B))) inside
     // sliding_min_corr, so no separate eff_disc add here (keeps F
     // exactly convex).
-#if TUEDPS_PROFILE
-   // DIAGNOSTIC (env TUEDPS_SIMP=eps): lossy compressor of the convex
-   // F. Greedily fuses a maximal run of adjacent pieces into one
-   // quadratic interpolating the run endpoints+midpoint, accepted only
-   // if within eps*(1+|f|) at 11 samples and still convex. Measures the
-   // accuracy/speed tradeoff of bounding |F|.
-   { static const char * senv = TUEDPS_ENV( "TUEDPS_SIMP" );
-     if( senv && ( F.size() > 2 ) ) {
-      const double eps = std::atof( senv );
-      auto ev = []( const PieceQuad & pc , double x )
-       { return( ( pc.alfa * x + pc.beta ) * x + pc.gamma ); };
-      auto evF = [ & ]( std::size_t lo , std::size_t hi , double x ) {
-       for( std::size_t k = lo ; k <= hi ; ++k )
-        if( ( x >= F[ k ].left - 1e-12 ) && ( x <= F[ k ].right + 1e-12 ) )
-         return( ev( F[ k ] , x ) );
-       return( ev( F[ hi ] , x ) ); };
-      PQFun sout; sout.reserve( F.size() );
-      std::size_t si = 0;
-      while( si < F.size() ) {
-       std::size_t sj = si; PieceQuad cur = F[ si ];
-       while( sj + 1 < F.size() ) {
-        const double L = F[ si ].left , R = F[ sj + 1 ].right ,
-                     Mm = 0.5 * ( L + R );
-        const double fL = evF( si , sj + 1 , L ) ,
-                     fM = evF( si , sj + 1 , Mm ) ,
-                     fR = evF( si , sj + 1 , R );
-        const double aa = ( ( fR - fM ) / ( R - Mm ) -
-                            ( fM - fL ) / ( Mm - L ) ) / ( R - L );
-        const double bb = ( fM - fL ) / ( Mm - L ) - aa * ( L + Mm );
-        const double cc = fL - aa * L * L - bb * L;
-        if( aa < -1e-12 ) break;
-        bool ok = true;
-        for( int s = 0 ; s <= 10 && ok ; ++s ) {
-         const double x = L + ( R - L ) * s / 10.0 ,
-                      fx = evF( si , sj + 1 , x );
-         if( std::abs( ( aa * x + bb ) * x + cc - fx ) >
-             eps * ( 1 + std::abs( fx ) ) )
-          ok = false;
-         }
-        if( ! ok ) break;
-        cur = { aa , bb , cc , L , R }; ++sj;
-        }
-       sout.push_back( cur ); si = sj + 1;
-       }
-      F.swap( sout );
-      } }
-#endif
     auto [ v , p ] = min_over( F , Plo , Phi );
     m_new_F   .push_back( std::move( F ) );
     m_new_tau .push_back( f_tau[ t - 1 ][ i ] + 1 );
@@ -1430,56 +1143,6 @@ void ThermalUnitExtDPSolver::run_DP( void )
   count_kept( f_F[ t ] );
   hold_ub( t , f_F[ t ] , f_link[ t ] );
 
-#if TUEDPS_PROFILE
-  // GROWTH TRACE (env TUEDPS_TRACE): for the max-|F| state at selected
-  // periods, report |F| and how many pieces survive a value-merge at
-  // 1e-10/1e-8/1e-6, distinguishing genuine cost-to-go complexity from
-  // representation bloat.
-  if( TUEDPS_ENV( "TUEDPS_TRACE" ) ) {
-   std::size_t bi = 0 , bm = 0;
-   for( std::size_t i = 0 ; i < f_F[ t ].size() ; ++i )
-    if( f_F[ t ][ i ].size() > bm ) { bm = f_F[ t ][ i ].size(); bi = i; }
-   static std::size_t gmax = 0 , gmaxt = 0;
-   if( bm > gmax ) { gmax = bm; gmaxt = t; }
-   if( t + 1 == n )
-    std::cerr << "TUEDPS_TRACE GLOBAL-MAX |F|=" << gmax << " at t=" << gmaxt
-              << std::endl;
-   if( ( bm > 100 ) || ( t % 200 == 0 ) || ( t + 1 == n ) ) {
-    const PQFun & Fb = f_F[ t ][ bi ];
-    auto ev = []( const PieceQuad & pc , double x )
-     { return( ( pc.alfa * x + pc.beta ) * x + pc.gamma ); };
-    auto merged = [ & ]( double eps ) -> std::size_t {
-     if( Fb.size() <= 1 ) return( Fb.size() );
-     std::size_t cnt = 1; PieceQuad b = Fb[ 0 ];
-     for( std::size_t i = 1 ; i < Fb.size() ; ++i ) {
-      const PieceQuad & c = Fb[ i ];
-      const double x1 = c.right , x2 = 0.5 * ( c.left + c.right );
-      const double e1 = std::abs( ev( b , x1 ) - ev( c , x1 ) ) ,
-                   e2 = std::abs( ev( b , x2 ) - ev( c , x2 ) );
-      const double sc = std::max( 1.0 , std::abs( ev( c , x2 ) ) );
-      if( ( e1 <= eps * sc ) && ( e2 <= eps * sc ) ) b.right = c.right;
-      else { ++cnt; b = c; } }
-     return( cnt ); };
-    std::cerr << "TUEDPS_TRACE t=" << t << " states=" << f_F[ t ].size()
-              << " tau=" << f_tau[ t ][ bi ] << " |F|=" << bm
-              << " merge1e-10=" << merged( 1e-10 )
-              << " merge1e-8=" << merged( 1e-8 )
-              << " merge1e-6=" << merged( 1e-6 ) << std::endl;
-    }
-   }
-#endif
-#if TUEDPS_PROFILE
-  // per-t objective trajectory (diff mpQP vs param)
-  if( TUEDPS_ENV( "TUEDPS_TTRACE" ) ) {
-   double bon = TUEDPINF; std::size_t nf = 0;
-   for( const auto & s : f_on[ t ] ) bon = std::min( bon , s.min_val );
-   for( const auto & Fv : f_F[ t ] ) nf += Fv.size();
-   std::cerr.precision( 12 );
-   std::cerr << "TT t=" << t << " bon=" << bon << " coff=" << c_off_any[ t ]
-             << " vsd=" << v_shutdown[ t * E ] << " states=" << f_F[ t ].size()
-             << " sumF=" << nf << "\n";
-   }
-#endif
   }  // end( for( t ) )
 
  // finalise best cost at the end of the horizon. Two options:

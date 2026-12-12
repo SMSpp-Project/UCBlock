@@ -357,18 +357,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 /*------------------------------ PUBLIC TYPES ------------------------------*/
 /*--------------------------------------------------------------------------*/
 
- /// diagnostic: the cost, in the model of the DP, of the schedule on at all
- /// the instants with active power P, the reserve term included
- double eval_allon_cost( const std::vector< double > & P ) const;
-
- /// diagnostic: for each t, the least value at P[ t ] of the on-states that
- /// survive at t, +INF if none covers P[ t ]
- std::vector< double > ff_at_traj( const std::vector< double > & P ) const;
-
- /// diagnostic: print the on-states that survive at t, with their
- /// run-length, domain and value at p
- void dump_states_at( Index t , double p ) const;
-
  /// what the last run of the dynamic program did, counted over the horizon
  /** The counters do not depend on the machine nor on its load:
   *

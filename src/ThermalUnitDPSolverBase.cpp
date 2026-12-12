@@ -7,12 +7,6 @@
  * model shared by ThermalUnitDPSolver and ThermalUnitExtDPSolver. */
 /*--------------------------------------------------------------------------*/
 
-// Diagnostic instrumentation shared with ThermalUnitExtDPSolver.cpp; keep 0
-// in production. Defined BEFORE the header include so the profiling counters
-// at the end of ThermalUnitDPSolverBase.h (under #if TUEDPS_PROFILE) get a
-// single shared definition across the two translation units.
-#define TUEDPS_PROFILE 0
-
 #include "ThermalUnitDPSolverBase.h"
 
 #include "ThermalUnitBlock.h"
@@ -60,6 +54,8 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
   throw( std::runtime_error(
   "ThermalUnitDPSolverBase::load_common_parameters: unable to lock the Block."
    ) );
+ // the read lock is released however the method ends, a throw included
+ ReadUnlock unlock{ owned ? nullptr : f_Block };
 
  auto b = static_cast< ThermalUnitBlock * >( f_Block );
 
@@ -208,9 +204,6 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
  has_design = ( b->get_investment_cost() != 0 );
  design_cost = b->get_design_cost();
  design_on = false;
-
- if( ! owned )
-  f_Block->read_unlock();
 
  fill_reactive_delta();  // the reactive increment of being on
 
@@ -2080,12 +2073,6 @@ void ThermalUnitDPSolverBase::sliding_min_corr(
   }
  if( F.empty() || ( lo > hi + 1e-12 ) || ( wu + wd < -1e-12 ) )
   return;
-#if TUEDPS_PROFILE
- ++g_smc;
- g_Fsum += F.size();
- if( F.size() > g_Fmax )
-  g_Fmax = F.size();
-#endif
 
  R.set_F( F );
  const double p0 = std::max( lo , R.domL - wd );
@@ -2102,9 +2089,6 @@ void ThermalUnitDPSolverBase::sliding_min_corr(
   out.push_back( { 0 , 0 , eval_piece( F[ RampReward::piece( F , x.v ) ] ,
                                        x.v ) + rs * p0 + rt ,
                    p0 , std::max( p0 , p1 ) } );
-#if TUEDPS_PROFILE
-  ++g_pieces;
-#endif
   return;
   }
 
@@ -2204,9 +2188,6 @@ void ThermalUnitDPSolverBase::sliding_min_corr(
   }
  flush();
 
-#if TUEDPS_PROFILE
- g_pieces += out.size();
-#endif
 
  }  // end( ThermalUnitDPSolverBase::sliding_min_corr )
 
@@ -2765,6 +2746,8 @@ void ThermalUnitDPSolverBase::load_fixings( void )
  if( ( ! owned ) && ( ! f_Block->read_lock() ) )
   throw( std::runtime_error(
    classname() + "::load_fixings: unable to lock the Block." ) );
+ // the read lock is released however the method ends, a throw included
+ ReadUnlock unlock{ owned ? nullptr : f_Block };
 
  auto b = static_cast< ThermalUnitBlock * >( f_Block );
 
@@ -2825,13 +2808,9 @@ void ThermalUnitDPSolverBase::load_fixings( void )
  auto refuse = [ & ]( const ColVariable * v , Index n , const char * name ,
 		      auto && structural ) {
   for( Index t = 0 ; v && ( t < n ) ; ++t )
-   if( v[ t ].is_fixed() && ( ! structural( t , v[ t ].get_value() ) ) ) {
-    if( ! owned )
-     f_Block->read_unlock();
-    throw( std::logic_error(
-     std::string( "ThermalUnitDPSolver: fixed " ) + name +
-     " Variable not supported (yet)" ) );
-    }
+   if( v[ t ].is_fixed() && ( ! structural( t , v[ t ].get_value() ) ) )
+    throw( std::logic_error( classname() + "::load_fixings: fixed " + name +
+                             " Variable not supported (yet)" ) );
   };
 
  const bool init_on = init_up_down_time > 0;
@@ -2859,16 +2838,9 @@ void ThermalUnitDPSolverBase::load_fixings( void )
  // nor can a fixing of a Variable of an extended formulation be honoured,
  // and ThermalUnitBlock makes none
  const auto ext = fixed_extended_variable();
- if( ! ext.empty() ) {
-  if( ! owned )
-   f_Block->read_unlock();
+ if( ! ext.empty() )
   throw( std::logic_error( classname() + "::load_fixings: fixed Variable "
 			   "of the group " + ext + " not supported" ) );
-  }
-
- // unlock the Block
- if( ! owned )
-  f_Block->read_unlock();
 
  force_on_fixed_to_maximum();
 

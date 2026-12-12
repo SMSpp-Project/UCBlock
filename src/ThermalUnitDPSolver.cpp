@@ -35,18 +35,8 @@
  * to reconstruct the optimal dual solution in the end. However, this is not
  * implemented yet, so that currently the setting makes no sense. */
 
-#ifndef TUDPS_PROFILE
- #define TUDPS_PROFILE 0
-#endif
-/* If TUDPS_PROFILE > 0, compute() accumulates per-phase wall-clock time
- * (build_graph / compute_EDPs / min_path / compute_solutions) into static
- * counters and prints a cumulative summary to cerr at each call. Only the DP
- * phases are timed, so any other solver running in the same process (e.g. the
- * MILP comparison solver in the test harness) does not pollute the figures.
- * Temporary instrumentation: keep at 0 in committed code. */
-
-/* TUDPS_PARALLEL and the default TUDPS_PAR_MIN_N are defined in the header.
- * Below the time horizon f_par_min_n (the run-time intParMinN parameter,
+/* The default TUDPS_PAR_MIN_N is defined in the header. Below the time
+ * horizon f_par_min_n (the run-time intParMinN parameter,
  * defaulting to TUDPS_PAR_MIN_N) compute_EDPs() stays serial, since the
  * thread-dispatch overhead is not amortised on short horizons. */
 
@@ -67,16 +57,10 @@
 
 #include <ostream>
 
-#if TUDPS_PROFILE
- #include <chrono>
- #include <iostream>
-#endif
 
-#if TUDPS_PARALLEL
  #include <atomic>
  #include <thread>
  #include "ADS/parallel/ThreadPool.h"
-#endif
 
 #include "PBeFS/astar/AStarScheme.h"
 
@@ -100,12 +84,10 @@ SMSpp_insert_in_factory_cpp_0( ThermalUnitDPSolver );
 /*--------------------------- Solver INTERFACE -----------------------------*/
 /*--------------------------------------------------------------------------*/
 
-#if TUDPS_PARALLEL
 // the pool of threads of the solver, the caller included
 struct ThermalUnitDPSolver::Pool : ADS::ThreadPool {
  using ADS::ThreadPool::ThreadPool;
  };
-#endif
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- THE BEST-FIRST SEARCHES --------------------------*/
@@ -254,13 +236,8 @@ void ThermalUnitDPSolver::expand_node( Index k , std::size_t w , double b ,
  if( bk >= b )
   return;
  bk = b;
-#if TUDPS_PARALLEL
  EDSolver & ed = par ? *f_wed[ w ] : *f_ed;
  auto & cost = par ? f_tcost[ w ] : f_search->cost;
-#else
- EDSolver & ed = *f_ed;
- auto & cost = f_search->cost;
-#endif
  const Index h = h_of_node( &nd );
  ed.set_bound( b < TUDPINF ? f_gb.data() : nullptr , b + f_cf[ h ] );
  c.steps += solve_node( ed , nd , cost );
@@ -311,49 +288,6 @@ int ThermalUnitDPSolver::compute( bool changedvars )
 
  process_modifications();
 
-#if TUDPS_PROFILE
- static double t_bg = 0 , t_ed = 0 , t_mp = 0 , t_cs = 0;
- static unsigned long n_bg = 0 , n_ed = 0 , n_mp = 0 , n_cs = 0 , n_call = 0;
- using clk = std::chrono::steady_clock;
- auto tic = clk::now();
- #define TUDPS_TIME( acc , cnt ) { auto now = clk::now(); \
-   acc += std::chrono::duration< double >( now - tic ).count(); ++cnt; \
-   tic = now; }
- if( stage == start ) {
-  build_graph();
-  TUDPS_TIME( t_bg , n_bg )
-  }
- if( f_bound_prune || f_labelled ) {
-  if( stage < path_OK ) {
-   if( ! f_bound_prune )
-    lazy_path();
-   else
-    bound_search();
-   TUDPS_TIME( t_ed , n_ed )
-   }
-  }
- else {
-  if( stage == graph_OK ) {
-   compute_EDPs();
-   TUDPS_TIME( t_ed , n_ed )
-   }
-  if( stage == edps_OK ) {
-   min_path();
-   TUDPS_TIME( t_mp , n_mp )
-   }
-  }
- if( stage == path_OK ) {
-  compute_solutions();
-  TUDPS_TIME( t_cs , n_cs )
-  }
- #undef TUDPS_TIME
- ++n_call;
- std::cerr << "TUDPS_PROF n=" << time_horizon << " calls=" << n_call
-           << " build_graph=" << t_bg << "s/" << n_bg
-           << " compute_EDPs=" << t_ed << "s/" << n_ed
-           << " min_path=" << t_mp << "s/" << n_mp
-           << " compute_solutions=" << t_cs << "s/" << n_cs << std::endl;
-#else
  // the stages that are not done yet, in their order: with intBoundPrune, or
  // with labels, the economic dispatches and the path are done at once
  const bool solved = ( stage < path_OK );
@@ -417,7 +351,6 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   *f_log << std::endl;
   f_log->precision( prec );
   }
-#endif
 
  assert( stage == sol_OK );
  return( f_end.lab == TUDPINF ? int( kInfeasible ) : int( kOK ) );
@@ -1033,7 +966,6 @@ void ThermalUnitDPSolver::compute_EDPs( void )
  // writes only its own arcs, and each worker has its own ED solver and cost
  // scratch, so that the rest of the solver state is read-only here
 
-#if TUDPS_PARALLEL
  const long nw = workers();
  if( nw > 1 ) {
   make_workers( nw );
@@ -1045,7 +977,6 @@ void ThermalUnitDPSolver::compute_EDPs( void )
    f_ed_steps += s;
   }
  else
-#endif
   for( Index i = 0 ; i < f_non ; ++i ) {
    auto & nd = v_on_nodes[ i ];
    if( ! nd.v_arcs.empty() )   // else unreachable: nothing to do
@@ -1141,7 +1072,6 @@ ThermalUnitDPSolver::Index ThermalUnitDPSolver::solve_node(
 
 long ThermalUnitDPSolver::workers( void ) const
 {
-#if TUDPS_PARALLEL
  // the workers are intMaxThread, at most the cores (1 = serial, 0 = all the
  // cores), and the path is parallel only if there are more than one and the
  // horizon is long enough for the thread overhead to pay off
@@ -1150,7 +1080,6 @@ long ThermalUnitDPSolver::workers( void ) const
  const long nw = std::min< long >( max_thread( f_max_thread ) , ncores );
  if( ( nw > 1 ) && ( long( time_horizon ) >= long( f_par_min_n ) ) )
   return( nw );
-#endif
  return( 1 );
 
  }  // end( ThermalUnitDPSolver::workers )
@@ -1159,7 +1088,6 @@ long ThermalUnitDPSolver::workers( void ) const
 
 void ThermalUnitDPSolver::make_workers( long nw )
 {
-#if TUDPS_PARALLEL
  // the pool (hence its threads) is made once per solver and reused by
  // every solve, its idle threads going to sleep after a while; it
  // has the threads that are asked for, the caller included, not one per
@@ -1178,7 +1106,6 @@ void ThermalUnitDPSolver::make_workers( long nw )
   if( c.size() < time_horizon * f_E )
    c.resize( time_horizon * f_E );
  f_tsteps.assign( nw , 0 );
-#endif
 
  }  // end( ThermalUnitDPSolver::make_workers )
 
@@ -1187,7 +1114,6 @@ void ThermalUnitDPSolver::make_workers( long nw )
 template< class F >
 void ThermalUnitDPSolver::parallel_eds( std::size_t n , long nw , F && nd )
 {
-#if TUDPS_PARALLEL
  // the calls of bulk() are tasks, which a thread may run one after the
  // other: the call w is the worker w, whose solver and scratch no other
  // call touches, and the nodes go to whichever worker asks first
@@ -1198,7 +1124,6 @@ void ThermalUnitDPSolver::parallel_eds( std::size_t n , long nw , F && nd )
    if( node * v = nd( i ) )
     f_tsteps[ w ] += solve_node( *f_wed[ w ] , *v , f_tcost[ w ] );
   } );
-#endif
 
  }  // end( ThermalUnitDPSolver::parallel_eds )
 
@@ -1462,7 +1387,6 @@ void ThermalUnitDPSolver::bound_search( void )
   S.dom.f_s = this;
   auto scheme = pbefs::astar_scheme( f_astar_scheme );
   long nw = 1;
-#if TUDPS_PARALLEL
   nw = workers();
   if( nw == 1 )
    scheme = pbefs::AStarScheme::astar;
@@ -1470,11 +1394,6 @@ void ThermalUnitDPSolver::bound_search( void )
   if( par )
    make_workers( nw );
   ADS::ThreadPool * ex = par ? f_pool.get() : nullptr;
-#else
-  scheme = pbefs::AStarScheme::astar;
-  const bool par = false;
-  ADS::ThreadPool * ex = nullptr;
-#endif
   S.dom.f_par = par;
   S.count.assign( std::size_t( nw ) , Search::Count() );
   S.budget.assign( NT , - TUDPINF );
@@ -1619,12 +1538,10 @@ void ThermalUnitDPSolver::lazy_path( void )
    else
     grp.push_back( & nd );
    }
-#if TUDPS_PARALLEL
   if( ( nw > 1 ) && ( grp.size() > 1 ) )
    parallel_eds( grp.size() , std::min< long >( nw , long( grp.size() ) ) ,
 		 [ & grp ]( std::size_t g ) { return( grp[ g ] ); } );
   else
-#endif
    for( auto nd : grp )
     f_ed_steps += solve_node( *f_ed , *nd , cost );
   f_on_exp += grp.size();
@@ -1639,11 +1556,9 @@ void ThermalUnitDPSolver::lazy_path( void )
    process_node( nd );
    }
   }
-#if TUDPS_PARALLEL
  if( nw > 1 )
   for( auto st : f_tsteps )
    f_ed_steps += st;
-#endif
 
  close_path();
 

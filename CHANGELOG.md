@@ -341,7 +341,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   system, instead of in a child process made by `fork()` where there is
   one; a crash of a case stops the test, which ctest reports
 
+### Removed
+
+- the profiling instrumentation of `ThermalUnitDPSolver` and
+  `ThermalUnitExtDPSolver` (the macros `TUDPS_PROFILE` and
+  `TUEDPS_PROFILE`, the environment switches and the counters they read,
+  the copy of the stages of `ThermalUnitDPSolver::compute()` they timed),
+  the macro `TUDPS_PARALLEL`, which was always 1, and the diagnostic
+  methods `eval_allon_cost()`, `ff_at_traj()` and `dump_states_at()` of
+  `ThermalUnitExtDPSolver`, which wrote on `std::cerr`
+
 ### Fixed
+
+- a fixed Variable that the dynamic programming Solvers of `UCBlock` do not
+  support is refused with the name of the class of the Solver in the
+  message (`NuclearUnitExtDPSolver::load_fixings: ...`), in place of
+  `ThermalUnitDPSolver: ...` whatever the Solver, and the read lock of the
+  Block taken by `ThermalUnitDPSolverBase::load_common_parameters()`,
+  `ThermalUnitDPSolverBase::load_fixings()` and
+  `NuclearUnitRules::load_parameters()` is released by a guard however
+  they end, as `NuclearUnitRules::load_fixings()` did
 
 - the allowances for the rounding of the cost-to-go of
   `ThermalUnitDPSolverBase::build_ramp_ctg()` (with and without the labels)

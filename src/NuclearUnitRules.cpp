@@ -46,6 +46,8 @@ void NuclearUnitRules< Algo >::load_parameters( void )
  if( ( ! owned ) && ( ! f_Block->read_lock() ) )
   throw( std::runtime_error(
    this->classname() + "::load_parameters: unable to lock the Block." ) );
+ // the read lock is released however the method ends, a throw included
+ typename Algo::ReadUnlock unlock{ owned ? nullptr : f_Block };
 
  auto b = static_cast< NuclearUnitBlock * >( f_Block );
 
@@ -103,9 +105,6 @@ void NuclearUnitRules< Algo >::load_parameters( void )
  f_deep_grad = b->get_deep_decrease_gradient();
  f_deep_cost = b->get_deep_decrease_cost();
 
- if( ! owned )
-  f_Block->read_unlock();
-
  // the sizes of the parts of the labels: the (mode, lockout or steps)
  // pairs, and the ranges of the counters that are limited
  f_ncore = lockout_max() + 1 + 2 * ( f_max_mod_length - 1 );
@@ -160,11 +159,8 @@ void NuclearUnitRules< Algo >::load_fixings( void )
    throw( std::runtime_error(
     this->classname() + "::load_fixings: unable to lock the Block." ) );
 
-  // the read lock is released however the method ends, a throw included
-  struct ReadUnlock {
-   Block * b;
-   ~ReadUnlock() { if( b ) b->read_unlock(); }
-   } read_unlock{ owned ? nullptr : f_Block };
+  // the read lock is released however the scope ends, a throw included
+  typename Algo::ReadUnlock unlock{ owned ? nullptr : f_Block };
 
   auto b = static_cast< NuclearUnitBlock * >( f_Block );
 
