@@ -52,24 +52,7 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
  min_down_time = b->get_min_down_time();
  initial_power = b->get_initial_power();
 
- // t_init: first instant at which the commitment decision is genuinely
- // free. If the unit was on before the horizon and min_up_time has not
- // been satisfied yet, the first few instants must stay on; symmetrically
- // for init_up_down_time < 0 and min_down_time. This mirrors the same
- // bookkeeping of ThermalUnitDPSolver and is used only to correctly
- // compute the start_up / shut_down indicator variables in get_var_solution.
- if( init_up_down_time > 0 )
-  if( min_up_time > Index( init_up_down_time ) )
-   t_init = std::min( time_horizon ,
-                      min_up_time - Index( init_up_down_time ) );
-  else
-   t_init = 0;
- else
-  if( Index( - init_up_down_time ) < min_down_time )
-   t_init = std::min( time_horizon ,
-                      min_down_time - Index( - init_up_down_time ) );
-  else
-   t_init = 0;
+ compute_t_init();
 
  // startup and shutdown costs, power bounds and shutdown/startup ramp bounds
  startup_costs = b->get_start_up_cost();
@@ -194,6 +177,77 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
  fill_reactive_delta();  // the reactive increment of being on
 
 }  // end( ThermalUnitDPSolverBase::load_common_parameters )
+
+/*--------------------------------------------------------------------------*/
+
+// t_init: first instant at which the commitment decision is genuinely
+// free. If the unit was on before the horizon and min_up_time has not
+// been satisfied yet, the first few instants must stay on; symmetrically
+// for init_up_down_time < 0 and min_down_time. It is used only to compute
+// the start_up / shut_down indicator variables in get_var_solution().
+
+void ThermalUnitDPSolverBase::compute_t_init( void )
+{
+ if( init_up_down_time > 0 )
+  if( min_up_time > Index( init_up_down_time ) )
+   t_init = std::min( time_horizon ,
+                      min_up_time - Index( init_up_down_time ) );
+  else
+   t_init = 0;
+ else
+  if( Index( - init_up_down_time ) < min_down_time )
+   t_init = std::min( time_horizon ,
+                      min_down_time - Index( - init_up_down_time ) );
+  else
+   t_init = 0;
+
+ }  // end( ThermalUnitDPSolverBase::compute_t_init )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::design_value( double v )
+{
+ // the reactive power, separable from the schedule: the end of the box
+ // that minimises the cost of each instant
+ double Q_star = 0;
+ if( ( v < TUEDPINF ) && ( ! reactive_linear_term.empty() ) )
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   const double c = reactive_linear_term[ t ];
+   if( c != 0 )
+    Q_star += std::min( c * reactive_min[ t ] , c * reactive_max[ t ] );
+   }
+
+ if( ! has_design )
+  return( v + Q_star );  // the reactive term is always incurred
+
+ // a commitment fixed ON (or the design variable fixed to 1) forces the
+ // unit to be built regardless of the economics; if it cannot (no feasible
+ // schedule, or the design variable fixed to 0) the problem is infeasible,
+ // since the all-zero "not built" solution violates the fixings
+ if( ( ! f_no_build ) && ( v < TUEDPINF ) &&
+     ( f_must_build || ( v + Q_star + design_cost <= 0 ) ) ) {
+  design_on = true;
+  return( v + ( Q_star + design_cost ) );
+  }
+ design_on = false;
+ return( f_must_build ? TUEDPINF : 0.0 );
+
+ }  // end( ThermalUnitDPSolverBase::design_value )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::least_on_cost( Index t , double c ,
+                                               const PQFun & disc ,
+                                               PQFun & G ) const
+{
+ G.assign( 1 , { quad_term[ t ] , linear_term[ t ] , c , min_power[ t ] ,
+                 max_power[ t ] } );
+ add_pwq( G , disc );
+ if( min_power[ t ] > max_power[ t ] + 1e-12 )
+  return( TUEDPINF );
+ return( min_over( G , min_power[ t ] , max_power[ t ] ).first );
+
+ }  // end( ThermalUnitDPSolverBase::least_on_cost )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2929,16 +2983,7 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
      init_up_down_time = b->get_init_up_down_time();
      min_up_time = b->get_min_up_time();
      min_down_time = b->get_min_down_time();
-     if( init_up_down_time > 0 )
-      if( min_up_time > init_up_down_time )
-       t_init = std::min( time_horizon , min_up_time - init_up_down_time );
-      else
-       t_init = 0;
-     else
-      if( min_down_time > - init_up_down_time )
-       t_init = std::min( time_horizon , min_down_time + init_up_down_time );
-      else
-       t_init = 0;
+     compute_t_init();
      invalidate( eHistory );
      return( false );
 

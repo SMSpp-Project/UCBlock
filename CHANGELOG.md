@@ -355,6 +355,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instant that take the same move; the values and the schedules are the
   same
 
+- the reactive power and the design decision that close a solve of
+  `ThermalUnitDPSolver` and of `ThermalUnitExtDPSolver`, the least cost of
+  being on at an instant and the first free instant `t_init` are each
+  computed by one method of `ThermalUnitDPSolverBase` (`design_value()`,
+  `least_on_cost()`, `compute_t_init()`) in place of a copy in each place
+  that needs them
+
 ### Removed
 
 - the profiling instrumentation of `ThermalUnitDPSolver` and

@@ -421,6 +421,36 @@ class ThermalUnitDPSolverBase : public Solver
   * set_Block). */
  void load_common_parameters( void );
 
+ /// the value of the unit given the value \p v of its best schedule
+ /** The best schedule of the active power and of the reserves has the
+  * value \p v (TUEDPINF if there is none), found as if the unit existed.
+  * The reactive power, if priced, is separable from it: \f$ q_t \f$ is the
+  * end of its box \f$ [ Q^{mn}_t , Q^{mx}_t ] \f$ that minimises \f$ c_t
+  * q_t \f$, and the sum \f$ Q^* \f$ of these minima is part of the cost
+  * of the unit being there. Without the design variable the value is
+  * \f$ v + Q^* \f$. With it, building costs design_cost on top, and the
+  * unit is built (design_on true) iff \f$ v + Q^* + \f$ design_cost
+  * \f$ \leq 0 \f$, or a fixing requires it (f_must_build), unless the
+  * design variable is fixed to 0 (f_no_build) or \p v is TUEDPINF; a
+  * unit not built has the value 0, or TUEDPINF if a fixing requires it
+  * built. A unit with an investment cost is always off before the
+  * horizon (ThermalUnitBlock forbids InitUpDownTime >= 0 with it), so that
+  * it can always stay off; the same threshold works for an integer design
+  * variable, but not for a continuous one. */
+ double design_value( double v );
+
+ /// the least cost of being on at \p t
+ /** The minimum of \f$ f_t \f$ plus the constant \p c and the reserve term
+  * \p disc (none if empty) over the operational bounds of \p t, TUEDPINF
+  * if they are empty; the function minimised is left in \p G. */
+ double least_on_cost( Index t , double c , const PQFun & disc ,
+                       PQFun & G ) const;
+
+ /// t_init from init_up_down_time, min_up_time and min_down_time: the
+ /// first instant at which the commitment is not fixed by the state
+ /// before the horizon
+ void compute_t_init( void );
+
  /// adds the instants at which "FixToMaximum" keeps the unit on
  /** If the unit is fixed to its maximum power [see
   * ThermalUnitBlock::is_fixed_to_maximum()], marks as fixed on, in the

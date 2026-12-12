@@ -188,10 +188,9 @@ void ThermalUnitExtDPSolver::prepare_completion_bound(
  for( Index s = 0 ; s < n ; ++s ) {
   if( f_has_fixings && ( nxt_off[ s ] == s ) )
    continue;
-  PQFun G{ { quad_term[ s ] , linear_term[ s ] , const_term[ s ] + qd[ s ] ,
-             min_power[ s ] , max_power[ s ] } };
-  add_pwq( G , disc[ s ] );
-  const double m = min_over( G , min_power[ s ] , max_power[ s ] ).first;
+  PQFun G;
+  const double m = least_on_cost( s , const_term[ s ] + qd[ s ] , disc[ s ] ,
+                                  G );
   if( m < TUEDPINF ) {
    const double mc = std::min( 0.0 , min_move_cost( s ) );
    on[ s ] = m + mc;
@@ -418,12 +417,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
  f_hold.assign( n , { 0.0 , 0.0 , 0.0 , - TUEDPINF , TUEDPINF } );
  for( Index t = n - 1 ; t-- > 0 ; ) {
   const Index s = t + 1;
-  PQFun G{ { quad_term[ s ] , linear_term[ s ] ,
-             const_term[ s ] + reactive_delta[ s ] ,
-             min_power[ s ] , max_power[ s ] } };
-  add_pwq( G , eff_disc[ s ] );
-  double m = ( min_power[ s ] <= max_power[ s ] + 1e-12 ) ?
-             min_over( G , min_power[ s ] , max_power[ s ] ).first : TUEDPINF;
+  PQFun G;
+  double m = least_on_cost( s , const_term[ s ] + reactive_delta[ s ] ,
+                            eff_disc[ s ] , G );
   if( m < TUEDPINF )
    m += std::min( 0.0 , startup_costs.empty() ? 0.0 : startup_costs[ s ] ) +
         std::min( 0.0 , min_move_cost( s ) );
@@ -1160,55 +1156,8 @@ void ThermalUnitExtDPSolver::run_DP( void )
 
  f_best_cost = std::min( best_on , best_off );
 
- // reactive power contribution (AC instances): q[t] in [Qmin,Qmax] is
- // separable from the commitment/active-power DP and carries the
- // dualized linear cost reactive_linear_term[t]. The optimal q*[t] is
- // the box endpoint minimising c*q, contributing min(c*Qmin, c*Qmax);
- // being path-independent it is computed once. It is part of the
- // operational cost (the unit holds q only if it exists), hence folded
- // in BEFORE the design decision below; for a non-built unit
- // get_var_solution() reports q*[t] = 0.
- double Q_star = 0;
- if( f_best_cost < TUEDPINF && ! reactive_linear_term.empty() )
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   const double c = reactive_linear_term[ t ];
-   if( c != 0 )
-    Q_star += std::min( c * reactive_min[ t ] , c * reactive_max[ t ] );
-   }
-
- // design (investment) decision: the DP above solved the operational
- // problem as if the unit exists (design == 1), so f_best_cost + Q_star
- // is the optimal operational cost p*, the active-power schedule plus
- // the reactive contribution, both available only if the unit is built.
- // Building costs design_cost on top; it is worth building iff
- // p* + design_cost <= 0, otherwise the unit is not built and
- // contributes nothing (cost 0, zero schedule, zero reactive). A unit
- // carrying an investment cost is always initially off
- // (ThermalUnitBlock forbids InitUpDownTime >= 0 with an investment
- // cost), so the design is never forced on. Generalises to an integer
- // design by the same threshold argument; the continuous case does not
- // apply (binary commitment decisions inside).
- if( has_design ) {
-  // a commitment fixed ON (or the design variable fixed to 1) forces the
-  // unit to be built regardless of the economics; if it cannot (no feasible
-  // schedule, or the design variable is fixed to 0) the problem is
-  // unfeasible, since the all-zero "not built" solution violates the fixings
-  if( ( ! f_no_build ) && ( f_best_cost < TUEDPINF ) &&
-      ( f_must_build || ( f_best_cost + Q_star + design_cost <= 0 ) ) ) {
-   design_on = true;
-   f_best_cost += Q_star + design_cost;
-   }
-  else if( f_must_build ) {
-   design_on = false;
-   f_best_cost = TUEDPINF;   // unfeasible: must be built, but cannot
-   }
-  else {
-   design_on = false;
-   f_best_cost = 0;          // not built: the unit is absent
-   }
-  }
- else
-  f_best_cost += Q_star;    // no design: the reactive term is always incurred
+ // the reactive power and the design decision [see design_value()]
+ f_best_cost = design_value( f_best_cost );
 
  f_solved = ( f_best_cost < TUEDPINF );
 

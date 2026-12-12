@@ -1142,21 +1142,16 @@ void ThermalUnitDPSolver::build_bounds( void )
  f_cf.assign( T + 1 , 0 );
  f_bscale = 0;
 
+ const PQFun nodisc;
+ PQFun G;
  for( Index t = 0 ; t < T ; ++t ) {
   const double c = const_term[ t ] + reactive_delta[ t ];
-  lb[ t ] = TUDPINF;
-  if( min_power[ t ] <= max_power[ t ] + 1e-12 ) {
-   PQFun G{ { quad_term[ t ] , linear_term[ t ] , 0.0 ,
-	      double( min_power[ t ] ) ,
-	      double( max_power[ t ] ) } };
-   if( f_rewarded )
-    add_pwq( G , eff_disc[ t ] );
-   lb[ t ] = min_over( G , min_power[ t ] , max_power[ t ] ).first;
-   // with labels, also the least cost of a move into t [see
-   // min_move_cost()], which the labelled economic dispatch comprises
-   if( f_labelled && ( lb[ t ] < TUDPINF ) )
-    lb[ t ] += std::min( 0.0 , min_move_cost( t ) );
-   }
+  lb[ t ] = least_on_cost( t , 0.0 , f_rewarded ? eff_disc[ t ] : nodisc ,
+                           G );
+  // with labels, also the least cost of a move into t [see
+  // min_move_cost()], which the labelled economic dispatch comprises
+  if( f_labelled && ( lb[ t ] < TUDPINF ) )
+   lb[ t ] += std::min( 0.0 , min_move_cost( t ) );
   f_cf[ t + 1 ] = f_cf[ t ] + c;
   f_lbp[ t + 1 ] = f_lbp[ t ] + ( lb[ t ] < TUDPINF ? lb[ t ] : 0 );
   f_ninf[ t + 1 ] = f_ninf[ t ] + ( lb[ t ] < TUDPINF ? 0 : 1 );
@@ -1570,57 +1565,11 @@ void ThermalUnitDPSolver::lazy_path( void )
 
 void ThermalUnitDPSolver::close_path( void )
 {
-
- // reactive power contribution (AC instances): q[t] in [Qmin,Qmax] is
- // separable from the commitment/active-power shortest path and carries the
- // dualized linear cost reactive_linear_term[t]; the optimal q*[t] is the
- // box endpoint minimising c*q, contributing min(c*Qmin, c*Qmax).
- // Path-independent, so computed once. It is part of the operational cost
- // (the unit holds q only if it exists), hence it is folded in BEFORE the
- // design decision below, and get_var_solution() reports q*[t] = 0 for a
- // non-built unit
- double Q_star = 0;
- if( ( f_end.lab < TUDPINF ) && ! reactive_linear_term.empty() )
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   const double c = reactive_linear_term[ t ];
-   if( c != 0 )
-    Q_star += std::min( c * reactive_min[ t ] , c * reactive_max[ t ] );
-   }
-
- // design (investment) decision: the shortest path above solved the
- // operational problem assuming the unit exists (design == 1), so
- // f_end.lab + Q_star is the optimal operational cost p*, the active-power
- // schedule plus the reactive contribution, both available only if the unit
- // is built. Building costs design_cost on top; it is worth building iff
- // p* + design_cost <= 0, otherwise the unit is not built and contributes
- // nothing (cost 0, zero schedule, zero reactive). A designable unit is
- // always initially off (ThermalUnitBlock forbids InitUpDownTime >= 0 with
- // an investment cost) so it can always stay off the whole horizon and the
- // design is never forced on. Generalises to an integer design by the same
- // threshold argument; the continuous case does not apply (binary
- // commitments inside)
- if( has_design ) {
-  // a commitment fixed ON (or the design variable fixed to 1) forces the
-  // unit to be built regardless of the economics; if it cannot (no feasible
-  // path, or the design variable is fixed to 0) the problem is unfeasible,
-  // since the all-zero "not built" solution violates the fixings
-  if( ( ! f_no_build ) && ( f_end.lab < TUDPINF ) &&
-      ( f_must_build || ( f_end.lab + Q_star + design_cost <= 0 ) ) ) {
-   design_on = true;
-   f_end.lab += Q_star + design_cost;
-   }
-  else if( f_must_build ) {
-   design_on = false;
-   f_end.lab = TUDPINF;    // unfeasible: must be built, but cannot
-   f_end.pred = nullptr;
-   }
-  else {
-   design_on = false;
-   f_end.lab = 0;          // not built: the unit is absent
-   }
-  }
- else
-  f_end.lab += Q_star;     // no design: the reactive term is always incurred
+ // the reactive power and the design decision [see design_value()]; a
+ // unit that has to be built and cannot has no path
+ f_end.lab = design_value( f_end.lab );
+ if( has_design && f_must_build && ( ! design_on ) )
+  f_end.pred = nullptr;
 
  }  // end( ThermalUnitDPSolver::close_path )
 
