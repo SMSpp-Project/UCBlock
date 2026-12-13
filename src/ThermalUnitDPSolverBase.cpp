@@ -1279,6 +1279,26 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
    Woff[ std::size_t( n - 1 ) * E + e ] = 0;
 
  PQFun V , A , Am , H;
+ // F restricted to [ lo , hi ], kept as a single point where the two meet
+ // in one, which clamp_domain() would drop: a start-up whose cap is the
+ // minimum power, or a move into an instant with P^mn_s = P^mx_s, is still
+ // a step of the relaxation, and without it W would not be a lower bound
+ const auto restrict_to = [ & ]( PQFun & F , double lo , double hi ) {
+  if( F.empty() )
+   return;
+  const double l = std::max( F.front().left , lo );
+  const double r = std::min( F.back().right , hi );
+  if( r - l > 1e-12 ) {
+   clamp_domain( F , lo , hi );
+   return;
+   }
+  const double v = ( r < l - 1e-12 ) ? TUEDPINF :
+   eval( F , std::min( std::max( l , F.front().left ) , F.back().right ) );
+  if( v < TUEDPINF )
+   F.assign( 1 , { 0 , 0 , v , l , l } );
+  else
+   F.clear();
+  };
  std::vector< PQFun > As;
  std::vector< std::pair< double , double > > pts , hull;
  for( Index t = n - 1 ; t-- > t0 ; ) {
@@ -1309,7 +1329,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
       // the band of the reserve under the start-up cap, the range of the
       // label only restricting the power
       H = cost( s , phs , TUEDPINF , 0.0 , true );
-      clamp_domain( H , lo , std::max( lo , hi ) );
+      restrict_to( H , lo , std::max( lo , hi ) );
       if( H.empty() )
        continue;
       double a , b;
@@ -1349,7 +1369,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
       tent_step( t , Ws , Am );
      else {
       sum( H , Ws , V );
-      clamp_domain( V , m.lo , m.hi );
+      restrict_to( V , m.lo , m.hi );
       if( V.empty() )
        continue;
       sliding_min( f_scratch , V , m.win_down , m.win_up , lt , ht , Am );
