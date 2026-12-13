@@ -42,8 +42,8 @@ network of a carrier may have lines with a design, as that of the
 electricity. Other kinds of units
 and networks can easily be added, and specialised solution methods for certain
 units (e.g., `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` for
-`ThermalUnitBlock`, `NuclearUnitExtDPSolver` for `NuclearUnitBlock`) can be
-developed.
+`ThermalUnitBlock`, `NuclearUnitDPSolver` and `NuclearUnitExtDPSolver` for
+`NuclearUnitBlock`) can be developed.
 
 
 ## Getting started
@@ -59,6 +59,14 @@ SMS++ lists. What follows is about building it yourself.
 ### Requirements
 
 - [SMS++ core library](https://gitlab.com/smspp/smspp)
+- The headers of [PBeFS](https://github.com/dmeoli/PBeFS) and of
+  [ADS](https://github.com/dmeoli/ADS) (`ThermalUnitDPSolver` runs its
+  economic dispatches in parallel on a pool of threads of ADS): CMake
+  downloads their sources, without building them, at the commit of PBeFS
+  that `UCB_PBEFS_COMMIT` gives and at the commit of ADS that PBeFS pins,
+  unless `FETCHCONTENT_SOURCE_DIR_PBEFS` and `FETCHCONTENT_SOURCE_DIR_ADS`
+  give their sources or installations; the makefiles find them at
+  `PBeFS_ROOT` and `ADS_ROOT`.
 
 ### Build and install with CMake
 

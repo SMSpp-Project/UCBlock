@@ -392,8 +392,8 @@ void ThermalUnitBlock::deserialize( const netCDF::NcGroup & group )
   }
 
  // start-up, shut-down limits: when not given, the operational minimum
- // power, which they follow when the availability changes [see
- // set_default_limits()]
+ // power of the instant they cap, which they follow when the availability
+ // changes [see set_default_limits()]
  f_default_start_up_limit = ! ::deserialize( group , "StartUpLimit" ,
                                              f_time_horizon , v_StartUpLimit ,
                                              true , true ,
@@ -597,18 +597,22 @@ void ThermalUnitBlock::check_data_consistency( void ) const
      std::to_string( get_operational_max_power( t ) ) ) );
 
  // ShutDownLimit - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
- for( Index t = 0 ; t < f_time_horizon ; ++t )
-  if( ( v_ShutDownLimit[ t ] < get_operational_min_power( t ) ) ||
-      ( v_ShutDownLimit[ t ] > get_operational_max_power( t ) ) )
+ // ShutDownLimit[ t ] caps the power at t - 1, hence the operational bounds
+ // of t - 1 (of 0 at t == 0, where it caps InitialPower)
+ for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+  const Index s = t > 0 ? t - 1 : 0;
+  if( ( v_ShutDownLimit[ t ] < get_operational_min_power( s ) ) ||
+      ( v_ShutDownLimit[ t ] > get_operational_max_power( s ) ) )
    throw( std::logic_error( "ThermalUnitBlock::check_data_consistency: "
                             "shut-down limit at time " +
                             std::to_string( t ) + " is " +
                             std::to_string( v_ShutDownLimit[ t ] ) +
                             ", but it must be between " +
-                            std::to_string( get_operational_min_power( t ) )
+                            std::to_string( get_operational_min_power( s ) )
                             + " and " +
-                            std::to_string( get_operational_max_power( t ) )
+                            std::to_string( get_operational_max_power( s ) )
                             ) );
+  }
 
  }  // end( ThermalUnitBlock::check_data_consistency )
 
@@ -5421,17 +5425,27 @@ void ThermalUnitBlock::check_power_limits( const std::string & who ,
                            " is not consistent" ) );
 
  // a given limit has to stay within the operational bounds, a default one
- // follows them [see set_default_limits()]
- auto check = [ & ]( bool dflt , double lim , const char * name ) {
+ // follows them [see set_default_limits()]: StartUpLimit[ t ] caps the
+ // power at t, ShutDownLimit[ t + 1 ] that at t, and so does ShutDownLimit[
+ // 0 ], which caps InitialPower
+ auto check = [ & ]( bool dflt , double lim , const char * name ,
+                     Index s ) {
   if( ( ! dflt ) && ( ( lim < opmin ) || ( lim > opmax ) ) )
-   throw( std::logic_error( who + ": " + name + at + " is " +
+   throw( std::logic_error( who + ": " + name + " at time " +
+                            std::to_string( s ) + " is " +
                             std::to_string( lim ) + ", but the operational "
-                            "bounds would be " + std::to_string( opmin ) +
-                            " and " + std::to_string( opmax ) ) );
+                            "bounds" + at + " would be " +
+                            std::to_string( opmin ) + " and " +
+                            std::to_string( opmax ) ) );
   };
- check( f_default_start_up_limit , v_StartUpLimit[ t ] , "start-up limit" );
- check( f_default_shut_down_limit , v_ShutDownLimit[ t ] ,
-        "shut-down limit" );
+ check( f_default_start_up_limit , v_StartUpLimit[ t ] , "start-up limit" ,
+        t );
+ if( t == 0 )
+  check( f_default_shut_down_limit , v_ShutDownLimit[ 0 ] ,
+         "shut-down limit" , 0 );
+ if( t + 1 < f_time_horizon )
+  check( f_default_shut_down_limit , v_ShutDownLimit[ t + 1 ] ,
+         "shut-down limit" , t + 1 );
 
  }  // end( ThermalUnitBlock::check_power_limits )
 
@@ -5443,9 +5457,10 @@ void ThermalUnitBlock::set_default_limits( void )
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    v_StartUpLimit[ t ] = get_operational_min_power( t );
 
+ // ShutDownLimit[ t ] caps the power at t - 1 (InitialPower at t == 0)
  if( f_default_shut_down_limit )
   for( Index t = 0 ; t < f_time_horizon ; ++t )
-   v_ShutDownLimit[ t ] = get_operational_min_power( t );
+   v_ShutDownLimit[ t ] = get_operational_min_power( t > 0 ? t - 1 : 0 );
 
  }  // end( ThermalUnitBlock::set_default_limits )
 
@@ -7565,6 +7580,14 @@ void ThermalUnitBlock::set_solution( void )
  if( ( ! Pi ) || ( ! Ci ) )
   return;             // no canonical variables: nothing to derive from
 
+ // a start-up or a shut-down fixed by the initial state keeps its value,
+ // which is the derived one at a feasible point; the point written may not
+ // be one (e.g., the one that is_sol_feasible() writes back)
+ auto put = []( ColVariable & v , double value ) {
+  if( ! v.is_fixed() )
+   v.set_value( value );
+  };
+
  // start_up[ t ] = 1 iff commitment goes off->on at t. start_up is
  // indexed from init_t onwards (size = time_horizon - init_t); the
  // boundary case t == init_t == 0 is handled via the pre-horizon
@@ -7573,12 +7596,12 @@ void ThermalUnitBlock::set_solution( void )
  // start-up at t = 0; otherwise start_up[ 0 ] = 0
  if( auto sup_it = get_start_up() ) {
   if( init_t == 0 )
-   sup_it[ 0 ].set_value(
+   put( sup_it[ 0 ] ,
     ( ( f_InitUpDownTime <= 0 ) && ( Ci[ 0 ].get_value() > 0.5 ) )
     ? 1.0 : 0.0 );
   for( Index t = std::max( init_t , Index( 1 ) ) ;
        t < f_time_horizon ; ++t )
-   sup_it[ t - init_t ].set_value(
+   put( sup_it[ t - init_t ] ,
     ( ( Ci[ t ].get_value() > 0.5 ) && ( Ci[ t - 1 ].get_value() <= 0.5 ) )
     ? 1.0 : 0.0 );
   }
@@ -7586,12 +7609,12 @@ void ThermalUnitBlock::set_solution( void )
  // shut_down[ t ] = 1 iff commitment goes on->off at t (symmetric)
  if( auto sdn_it = get_shut_down() ) {
   if( init_t == 0 )
-   sdn_it[ 0 ].set_value(
+   put( sdn_it[ 0 ] ,
     ( ( f_InitUpDownTime > 0 ) && ( Ci[ 0 ].get_value() <= 0.5 ) )
     ? 1.0 : 0.0 );
   for( Index t = std::max( init_t , Index( 1 ) ) ;
        t < f_time_horizon ; ++t )
-   sdn_it[ t - init_t ].set_value(
+   put( sdn_it[ t - init_t ] ,
     ( ( Ci[ t ].get_value() <= 0.5 ) && ( Ci[ t - 1 ].get_value() > 0.5 ) )
     ? 1.0 : 0.0 );
   }

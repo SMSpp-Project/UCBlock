@@ -30,6 +30,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quadratic cost is exact once the master solves its continuous relaxation
   with the separation loop (`intRelaxIntVars` 2 of `MILPSolver`)
 
+- `ThermalUnitExtDPSolver` (hence `NuclearUnitExtDPSolver`) has the int
+  parameters `intWCtg` (the cost-to-go that bounds the states: 0 none, 1,
+  the default, that of the relaxation with the ramps, 2 also the one per
+  label of a unit whose states carry labels, which a nuclear unit used
+  before and which costs it more than it saves), `intWCtgMinStates` (the
+  on-states of an instant above which that cost-to-go is built, default
+  4), `intCBMinStates` (those above which the bound of the completion is
+  used, default 0) and `intTrimDomination` (1: the domination also trims
+  the domains of the states of a thermal unit, as it does for a nuclear
+  one; default 0), which change the work of a solve but not its value (up
+  to the rounding, with `intTrimDomination`), the schedule being possibly
+  another one of the same value; with a log, a solve writes the counters
+  of its states on it; and `intBoundPrune` (0: no bound, the states being
+  removed by the domination only; 1, the default, the bounds as they are)
+  and `intDomination` (0: a state is dominated only by one past the minimum
+  up time, as in Wuijts et al. (2021); 1, the default, also by one of an
+  older run that has not reached it yet), which together give the
+  run-length algorithm as it was published; the `TUDPBSCfg.txt` of the
+  unit test has it as a 9th Solver, `TUEDPCfg-vanilla.txt`
+
+- `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) has the string
+  parameter `strAStarScheme`, the best-first search of `intBoundPrune` 2:
+  `astar` (A*), `batch` (the default, the batch A*, which expands 8 nodes
+  at a time on the pool of threads of the Solver, with the same nodes and
+  result whatever the threads), `hda` (the hash distributed A*), `farm`
+  and `kbfs` (a master that hands the nodes to the other threads, the
+  second by synchronous rounds); the threads are those of `intMaxThread`,
+  and with one thread, or a time horizon below `intParMinN`, the search is
+  A*; any other name makes `set_par()` throw `std::invalid_argument`
+
+- `ThermalUnitDPSolverBase::build_ramp_ctg()` computes, for a unit whose
+  states carry labels, the cost-to-go of its relaxation per instant and
+  label, which keeps the moves, the windows, the ranges, the costs, the
+  shut-downs, the idle instants and the restarts of the labels and drops
+  only the minimum up and down times and the fixings; the bounds of
+  `intBoundPrune` of `NuclearUnitDPSolver` and the bounding of the states of
+  `NuclearUnitExtDPSolver` use it on top of the one without labels, and the
+  thermal units are unchanged. On the 250 units of `nuclear/48` and
+  `nuclear/96` the on nodes that `NuclearUnitDPSolver` expands with
+  `intBoundPrune` 2 go from 72 to 41 and from 196 to 83 in the family e7,
+  and the states that `NuclearUnitExtDPSolver` keeps drop by 7% to 60%,
+  the values unchanged
+
+- `NuclearUnitDPSolver`, the Solver of a `NuclearUnitBlock` by the dynamic
+  programme of `ThermalUnitDPSolver` over the on-intervals, whose states
+  carry the labels of the operating rules: the graph has one off node per
+  instant and off label and one on node per instant, label and range of the
+  start-up power that a start-up reaches, and the runs from an on node are
+  priced by the labelled economic dispatch, which carries the on-states of
+  the run with their labels and value functions; the economic dispatches
+  of an on node are solved when the shortest path reaches it, those of the
+  on nodes of an instant by the workers at once if there are more than
+  one, with the same path as one worker. An on node
+  is not expanded when another one of the same instant has a label at
+  least as good, a range of the start-up power that contains its own and a
+  label of the shortest path not larger, and the bounds of `intBoundPrune`
+  hold under the rules, the arcs having the fixed costs and the least costs
+  of the moves in their bound. Its value is that of `NuclearUnitExtDPSolver`;
+  on the 200 units of `nuclear/48` the dominated nodes halve the on nodes
+  expanded in the families with daily limits and bands, and the bounds
+  leave 25 to 263 of them out of 769 to 5485
+
+- `NuclearUnitRules< Algo >`, the rules of a `NuclearUnitBlock` as the
+  labels, the moves and the fixings of the states of a dynamic programme of
+  a thermal unit `Algo`, instantiated for `ThermalUnitDPSolver`
+  (`NuclearUnitDPSolver`) and for `ThermalUnitExtDPSolver`
+  (`NuclearUnitExtDPSolver`), and `ThermalUnitDPSolverBase::has_labels()`,
+  which says whether the states of a unit carry labels
+
 - the data (version 2026-12-02b) hold also the cases of Man0euVRE as
   `SDDPBlock`s of pypsa2smspp at the capacities of their two-stage optimum,
   with one stage and with 12 (`man0euvre_<case>_sddp1` and
@@ -119,6 +188,116 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the search of `intBoundPrune` 2 of `ThermalUnitDPSolver` is the
+  best-first search of `strAStarScheme` on the graph, whose expansion of an
+  on node solves its economic dispatches with the budget of the search, in
+  place of the A* of the Solver; the expansions of the parallel searches
+  run on the pool of threads of the Solver, `intBoundPrune` 1 is
+  unchanged. The costs are compared exactly and a tie goes to the node
+  that comes first in the topological order, so that the values and the
+  schedules are those of `intBoundPrune` 0 for every search and every
+  `intMaxThread` (on 800 solves of 600 dumps of thermal units and on 300
+  nuclear units, to the last bit), and A* expands the nodes that the A* of
+  the Solver expanded
+
+- the economic dispatches that `ThermalUnitDPSolver` (hence
+  `NuclearUnitDPSolver`) solves in parallel in `compute_EDPs()` and in the
+  wavefront of `lazy_path()` run on a pool of threads, an executor that the
+  Solver makes at its first parallel solve and keeps for all the others,
+  made again only when `intMaxThread` changes, which counts its threads
+  with the caller (1 serial, k > 1 the caller and k - 1 threads more, 0 one
+  per core); `intParMinN` is unchanged, and so are the values and the
+  schedules for every `intMaxThread`; the headers of the executor are
+  fetched at configuration time [see the README], and FastFlow is no
+  longer used
+
+- `ThermalUnitDPSolver` solves the economic dispatches of its on nodes by a
+  single solver whose buffers are those of the longest run, one per worker
+  when they run in parallel, and solves again those of the on-runs of the
+  optimal path to recover their dispatch, instead of keeping one solver per
+  instant: the peak memory of a unit of 2976 instants goes from 2.56 GB to
+  0.23 GB, with the value and the schedule unchanged to the last bit
+
+- the domination of the on-states of `ThermalUnitExtDPSolver`, with the
+  trimming of the domains, is `ThermalUnitDPSolverBase::prune_states()`,
+  with `ThermalUnitDPSolverBase::not_larger()`, which the labelled economic
+  dispatch of `ThermalUnitDPSolver` uses too; the states, the values and the
+  schedules of `ThermalUnitExtDPSolver` are unchanged
+
+- the `ParallelFor` of `ThermalUnitDPSolver` has the workers that
+  `intMaxThread` asks for, instead of one per core, and it is made again if
+  more are asked later
+
+- `NuclearUnitExtDPSolver` is `NuclearUnitRules< ThermalUnitExtDPSolver >`
+  with its bound of the completion, the rules being in `NuclearUnitRules`;
+  its results are unchanged
+
+- `ThermalUnitExtDPSolver` keeps fewer states, with the same optimal value
+  and schedule: an on-state is also dominated by one with a longer run that
+  has not yet reached the minimum up time, the run-length only gating the
+  shut-down, as `NuclearUnitExtDPSolver` already did; and the bounding of
+  the states adds to the minimum of a state the cost-to-go of the
+  commitment with the minimum up and down times, the start-up and shut-down
+  costs and the fixings, each instant on at its least cost and no ramps,
+  computed backwards in O(T), in place of the sum of the least per-instant
+  costs; `completion_bound()` takes the run-length of the state, and
+  `completion_bound_after()` says from how many states at an instant the
+  bound is prepared (0, from the first instant; 256 for
+  `NuclearUnitExtDPSolver`, whose bound is unchanged)
+
+- the bounds of `ThermalUnitDPSolver` (with `intBoundPrune`) and of
+  `ThermalUnitExtDPSolver` see the ramps, with the same optimal value and
+  schedule: `ThermalUnitDPSolverBase::build_ramp_ctg()` computes backwards,
+  one sliding minimum per instant, the convex cost-to-go of the power of a
+  unit on, and that of a unit off, of a relaxation that keeps the ramps,
+  the start-up and shut-down costs and the fixings and drops the minimum up
+  and down times, the reward of the reserves on a band capped by the half
+  sum of the ramps or, with intervals of the power, by their tent.
+  `ThermalUnitDPSolver` takes the maximum of its heuristic and of this
+  bound, and stops the economic dispatch of a node also when the minimum of
+  the value function plus the bound exceeds the budget, with `T / 8`
+  intervals (none below 16): on the units of the Lagrangian of a UC with
+  rewarded reserves the economic dispatches go through 85% fewer instants
+  over a week and 82% fewer over a month.
+  `ThermalUnitExtDPSolver`, from the first instant with more than 4
+  on-states to bound, removes the states whose minimum plus the bound
+  exceeds the best schedule seen so far and cuts the domain of the others
+  to the interval where it does not, which keeps 18% fewer states over a
+  week and 14% fewer over a month
+
+- `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` do not compute again
+  the transition into the last instant k of a run with the cap of the
+  shut-down on the reserve band when the minimum of the interior transition
+  over [P^mn_k , min( P^sd_k+1 , ( P^mn_k + P^sd_k+1 ) / 2 )] is before the
+  right end, the two transitions coinciding there and the one with the cap
+  being convex; `ThermalUnitDPSolver` does not compute it again either when
+  no reserve is rewarded at k, as `ThermalUnitExtDPSolver` already did
+
+- the closed-form transition of `ThermalUnitDPSolverBase` with rewarded
+  reserves emits fewer pieces, the same function: the reward of a cell is
+  the sum over the reserves of the affine form of the band, or of the tent
+  of the ramps, that is active there, rather than the sum of terms that
+  cancel, whose rounding made two copies of a piece; the consecutive cells
+  with the same piece of the value function, the same line of the
+  minimiser and the same reward are one piece; and `add_quadratic()` merges
+  two consecutive pieces that the sum makes the same quadratic
+
+- the transition into an on instant at which a reserve is rewarded,
+  `ThermalUnitDPSolverBase::sliding_min_corr()`, which `ThermalUnitDPSolver`,
+  `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver` share, is computed
+  in closed form, exactly: the minimiser over the power at t-1 is the
+  projection of the minimiser of the value function on nested intervals
+  given by the ramps and by the fractions of the reserves, which is affine
+  in the power at t between the crossings of O(1) lines, and the pieces of
+  the value function at t follow from it; it replaces the sweep that
+  identified the pieces by finite differences and covered the parts where
+  it failed by linear interpolation, the value functions are no longer
+  approximated there, and `reserve_corr_argmin()` returns the same
+  minimiser. A piece whose chord is within the rounding error of its
+  evaluation is replaced by the chord, which keeps the curvatures that the
+  repeated compressions by the loci of slope 2 would give within what a
+  quadratic can represent
+
 - the DP formulation of `ThermalUnitBlock` writes its rows run by run
   (`dp_min_power_rows()`, `dp_max_power_rows()`, `dp_ramp_rows()`,
   `dp_init_pc_rows()`), each run finding its powers in `v_P_h_k` from the
@@ -203,6 +382,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   system, instead of in a child process made by `fork()` where there is
   one; a crash of a case stops the test, which ctest reports
 
+- the scratch of the operations on the value functions of the dynamic
+  programming Solvers of `UCBlock` (the pool of spare `PQFun`, the buffers
+  of `sliding_min()`, `sliding_min_corr()` and `move_steps()`) is a
+  `ThermalUnitDPSolverBase::Scratch` that the Solver owns for the work it
+  does itself, and each economic dispatch solver of `ThermalUnitDPSolver`
+  for the worker that runs it, in place of static `thread_local` storage
+  shared by all the Solvers of a thread and kept by it; `sliding_min()`
+  translates the minimum of a one-sided window in place instead of in a
+  new `PQFun`, sorts its pieces only if they are not already in order, and
+  `sliding_min_corr()` computes the crossings of the lines of its mesh
+  that do not depend on the value function once for all the states of an
+  instant that take the same move; the values and the schedules are the
+  same
+
+- the reactive power and the design decision that close a solve of
+  `ThermalUnitDPSolver` and of `ThermalUnitExtDPSolver`, the least cost of
+  being on at an instant and the first free instant `t_init` are each
+  computed by one method of `ThermalUnitDPSolverBase` (`design_value()`,
+  `least_on_cost()`, `compute_t_init()`) in place of a copy in each place
+  that needs them
+
+- `ThermalUnitDPSolverBase::prune_states()`, the domination of the
+  on-states of an instant of `ThermalUnitExtDPSolver` (hence
+  `NuclearUnitExtDPSolver`) and of the labelled economic dispatch, finds
+  the states whose domain meets that of a state by two binary searches in
+  each label group, kept sorted by the left end of the domains with the
+  running maximum of the right ends, in place of a scan of all the states
+  of the group; the candidates and their order are the same
+
+- `ThermalUnitDPSolverBase::build_ramp_ctg()` takes the first instant
+  `t0` of the cost-to-go to compute (0 by default), and stops its backward
+  recursion there; `ThermalUnitExtDPSolver` builds it from the instant at
+  which it is first needed, the only ones it reads, with the same values
+
+### Removed
+
+- the bound of the completion of `NuclearUnitExtDPSolver` on a grid of the
+  output (a relaxation of the rules computed backwards from the instant
+  with more than 256 states), whose work the cost-to-go per label already
+  does: the unit takes the bound of the completion of
+  `ThermalUnitExtDPSolver`, which depends on the run-length, and the states
+  built change by -10 of 15.2 million on the 50 units of `nuclear/672` and
+  by +9 of 112.4 million on the 50 of `nuclear/2976`, with the same values
+  and schedules
+
+- the profiling instrumentation of `ThermalUnitDPSolver` and
+  `ThermalUnitExtDPSolver` (the macros `TUDPS_PROFILE` and
+  `TUEDPS_PROFILE`, the environment switches and the counters they read,
+  the copy of the stages of `ThermalUnitDPSolver::compute()` they timed),
+  the macro `TUDPS_PARALLEL`, which was always 1, and the diagnostic
+  methods `eval_allon_cost()`, `ff_at_traj()` and `dump_states_at()` of
+  `ThermalUnitExtDPSolver`, which wrote on `std::cerr`
+
 ### Fixed
 
 - in the DP formulation (3) of `ThermalUnitBlock` with reserves, every run
@@ -218,6 +450,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the value of `ThermalUnitDPSolver` and the bundle stopped at an inexact
   oracle; the optimum is unchanged, as are the formulation without
   reserves and the other formulations
+
+- `ThermalUnitBlock::set_solution()` leaves as they are the start-up and
+  shut-down variables that the initial state fixes, instead of writing on
+  them the value derived from the commitments, which a point that is not
+  feasible, e.g., the one that `Block::is_sol_feasible()` writes back, can
+  make different from the fixed one, so that `ColVariable::set_value()`
+  threw
+
+- a fixed Variable that the dynamic programming Solvers of `UCBlock` do not
+  support is refused with the name of the class of the Solver in the
+  message (`NuclearUnitExtDPSolver::load_fixings: ...`), in place of
+  `ThermalUnitDPSolver: ...` whatever the Solver, and the read lock of the
+  Block taken by `ThermalUnitDPSolverBase::load_common_parameters()`,
+  `ThermalUnitDPSolverBase::load_fixings()` and
+  `NuclearUnitRules::load_parameters()` is released by a guard however
+  they end, as `NuclearUnitRules::load_fixings()` did
+
+- the allowances for the rounding of the cost-to-go of
+  `ThermalUnitDPSolverBase::build_ramp_ctg()` (with and without the labels)
+  and of the completion bound of `ThermalUnitExtDPSolver` take the terms
+  of the functions that the recursion combines from their coefficients at
+  the ends of their domains [see `coef_mag()`], in place of the absolute
+  values of their minima, which may be much smaller than the terms whose
+  rounding they carry; the bounds are lowered by a bound on their rounding
+
+- `ThermalUnitDPSolverBase::is_dominated_by()` takes the minimum of the
+  difference of two pieces at its vertex whenever its quadratic
+  coefficient is positive, in place of above `1e-12` (below it the
+  endpoints alone were checked), so that no tolerance on the curvature
+  enters the domination of the states
+
+- `ThermalUnitBlock` takes the default of `ShutDownLimit[ t ]`, which caps
+  the power at `t - 1`, from the operational minimum power at `t - 1` (at
+  `0` for `t = 0`, where it caps `InitialPower`), and checks a given one
+  against the operational bounds of `t - 1`, in `deserialize()`,
+  `set_availability()` and `set_maximum_power()`, in place of those of `t`:
+  a unit unavailable from `t` on could not shut down at `t`, and had to be
+  off already at `t - 1`; the formulations and the dynamic programming
+  Solvers read the same limit
 
 - `NuclearUnitBlock::set_solution()` and `NuclearUnitExtDPSolver` give the
   indicators of a deep decrease (`deep_low`, `deep_drop`) values that

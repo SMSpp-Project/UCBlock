@@ -117,13 +117,9 @@
  * (2) whose right-hand side is affine in \f$ ( p , q ) \f$ (which the
  * convention would break across \f$ H = 0 \f$ when a cost is negative);
  * \f$ G \f$ is then convex and piecewise quadratic. This function is computed
- * exactly by sliding_min() when no reserve cost is negative, and otherwise by
- * sliding_min_corr(). In this case the computation is exact except on the
- * parts of the domain that it covers by linear interpolation of exact values
- * of \f$ G \f$; these are secants of the convex \f$ G \f$, i.e., an
- * approximation from above within a tolerance of
- * \f$ 10^{-7} \max\{ 1 , | G | \} \f$ (or on intervals shorter than
- * \f$ 10^{-5} \f$) [see sliding_min_corr()]. For a
+ * exactly, piece by piece, by sliding_min() when no reserve cost is negative,
+ * and otherwise by sliding_min_corr(), which gives the minimiser of (4) in
+ * closed form. For a
  * thermal unit the window is the ramp \f$ [ -\Delta^-_t , \Delta^+_t ] \f$ of
  * the step, while for a derived unit it may be a narrower one (a
  * NuclearUnitBlock that does not modulate). However, the last two terms of
@@ -141,9 +137,7 @@
  *
  * - a fixed Variable other than the commitment and the design (and those
  *   that ThermalUnitBlock fixes for the initial state) is refused by the
- *   load_fixings() of each solver;
- *
- * - the parts of (4) computed by interpolation, above.
+ *   load_fixings() of each solver.
  *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
@@ -170,6 +164,10 @@
 #include "Solver.h"
 
 #include "ThermalUnitBlock.h"
+
+#include <algorithm>
+
+#include <typeinfo>
 
 #include <cmath>
 #include <vector>
@@ -208,6 +206,41 @@ class ThermalUnitDPSolverBase : public Solver
  ThermalUnitDPSolverBase( void ) {}
 
  ~ThermalUnitDPSolverBase() override = default;
+
+/*--------------------------------------------------------------------------*/
+ /// sets the Block that the Solver has to solve
+ /** The Block must be of the class block_class(), exactly, and the data are
+  * loaded at once [see load_parameters()]. */
+ void set_Block( Block * block ) override;
+
+ /// writes the current solution in the Block
+ void get_var_solution( Configuration * solc ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// returns the schedule the DP has found as a ThermalUnitBlockSolution
+ /** Returns the schedule the dynamic programming has found as a
+  * ThermalUnitBlockSolution [see ThermalUnitBlock.h], filled straight out of
+  * the data structures of the Solver rather than by writing it in the
+  * Variable of the ThermalUnitBlock and having it read back from there: no
+  * abstract representation is therefore required to exist, and the
+  * ThermalUnitBlock is not written into at all, hence it is not lock()-ed
+  * and any number of Solver attached to it can produce their own Solution at
+  * the same time.
+  *
+  * The active power, the commitment and the dimensioning variable are always
+  * saved; the spinning reserves and the reactive power only if the unit has
+  * them, which is the same rule get_var_solution() follows by only writing
+  * the Variable that exist. */
+
+ [[nodiscard]] Solution * get_Solution( Configuration * solc = nullptr )
+  override;
+
+/*--------------------------------------------------------------------------*/
+ /// the Solution is filled from the data of the DP, not from the Variable
+
+ [[nodiscard]] bool is_get_Solution_physical( void ) const override {
+  return( true );
+  }
 
 /*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED PART OF THE CLASS -------------------------*/
@@ -292,9 +325,92 @@ class ThermalUnitDPSolverBase : public Solver
   int tag;
  };
 
+ /// releases the read lock of the Block b, if not nullptr, however the
+ /// scope ends, a throw included
+ struct ReadUnlock {
+  Block * b;
+  ~ReadUnlock() { if( b ) b->read_unlock(); }
+ };
+
+ /// the reusable storage of the operations on PQFun of one thread
+ /** The Solver keeps one for the work it does itself [see f_scratch], and
+  * each economic dispatch solver of ThermalUnitDPSolver one for the worker
+  * that runs it; the buffers keep their capacity from one call to the
+  * next. */
+ struct Scratch {
+  std::vector< PQFun > pool;  ///< spare PQFun [see pool_take()]
+  PQFun raw;                  ///< of sliding_min()
+  PQFun win;                  ///< of move_steps()
+  std::vector< double > ms;   ///< the mesh of sliding_min_corr()
+  std::vector< double > cut;  ///< the kinks of F in a cell of the mesh
+  /// the data of the lines of the mesh that do not depend on F, the lines
+  /// (slopes and intercepts) and all their crossings [see
+  /// sliding_min_corr()], kept for the next mesh with the same data
+  std::vector< double > mkey , mls , mlt , mcross;
+ };
+
 /*--------------------------------------------------------------------------*/
 /*----------------------- PROTECTED METHODS --------------------------------*/
 /*--------------------------------------------------------------------------*/
+
+ /// what a Modification changes [see invalidate()]
+ enum change_kind {
+  eCosts ,      ///< the costs of the power at each instant
+  eStructure ,  ///< anything else the DP is built on
+  eHistory      ///< the initial state or the fixings
+  };
+
+ /// the class of the Block the Solver is for, exactly [see set_Block()]
+ virtual const std::type_info & block_class( void ) const {
+  return( typeid( ThermalUnitBlock ) );
+  }
+
+ /// read all the parameters from the Block
+ /** Loads the shared data via load_common_parameters() and then resets the
+  * state of the DP; a derived solver loads its own data on top. */
+ virtual void load_parameters( void ) = 0;
+
+ /// what the DP has computed is invalid after a change of the kind \p what
+ /** Called by guts_of_process_modifications() after it has read the new
+  * data: each DP drops the stages that depend on them. */
+ virtual void invalidate( change_kind what ) = 0;
+
+ /// process the queue of Modifications
+ void process_modifications( void );
+
+ /// process one Modification; returns true if a full reload is required
+ /** Reads the data that the Modification changes and tells the DP [see
+  * invalidate()]; virtual, so that a derived solver can intercept its own
+  * Modifications. */
+ virtual bool guts_of_process_modifications( const p_Mod mod );
+
+ /// read the fixed status of the Variable of the ThermalUnitBlock
+ /** Reads which commitment (and design) Variable are fixed, translating the
+  * commitment fixings into the nxt_off / nxt_on tables that the DP uses to
+  * prune the incompatible arcs or states, the instants of forced_on()
+  * included; throws std::logic_error if any Variable that the DP cannot
+  * honor (active power, reserves, start-up, shut-down, reactive, or a
+  * Variable of an extended formulation [see fixed_extended_variable()]) is
+  * fixed. virtual, so that a derived solver can read the fixings of its own
+  * Variable first. */
+ virtual void load_fixings( void );
+
+ /// true if the rules of a derived unit need it on at \p t
+ /** E.g., because a Variable that implies the commitment is fixed to 1 at
+  * \p t; load_fixings() then takes the commitment as fixed ON there. The
+  * default false is that of a thermal unit. */
+ virtual bool forced_on( Index t ) const { return( false ); }
+
+ /// recovers the schedule the DP has found
+ /** Writes the active power \p p, the commitment \p u, the reserves \p pr
+  * and \p sr at the recovered schedule, the reactive power \p q, and
+  * whether the unit is \p built, out of P and U and of the design. */
+ void recover_schedule( std::vector< double > & p ,
+                        std::vector< double > & u ,
+                        std::vector< double > & pr ,
+                        std::vector< double > & sr ,
+                        std::vector< double > & q ,
+                        bool & built ) const;
 
  /// load the data shared by both solvers from the ThermalUnitBlock
  /** Reads (under a read-lock) the scalar parameters, the power/ramp/cost
@@ -304,6 +420,36 @@ class ThermalUnitDPSolverBase : public Solver
   * DP-specific state. Requires f_Block to be a ThermalUnitBlock (checked in
   * set_Block). */
  void load_common_parameters( void );
+
+ /// the value of the unit given the value \p v of its best schedule
+ /** The best schedule of the active power and of the reserves has the
+  * value \p v (TUEDPINF if there is none), found as if the unit existed.
+  * The reactive power, if priced, is separable from it: \f$ q_t \f$ is the
+  * end of its box \f$ [ Q^{mn}_t , Q^{mx}_t ] \f$ that minimises \f$ c_t
+  * q_t \f$, and the sum \f$ Q^* \f$ of these minima is part of the cost
+  * of the unit being there. Without the design variable the value is
+  * \f$ v + Q^* \f$. With it, building costs design_cost on top, and the
+  * unit is built (design_on true) iff \f$ v + Q^* + \f$ design_cost
+  * \f$ \leq 0 \f$, or a fixing requires it (f_must_build), unless the
+  * design variable is fixed to 0 (f_no_build) or \p v is TUEDPINF; a
+  * unit not built has the value 0, or TUEDPINF if a fixing requires it
+  * built. A unit with an investment cost is always off before the
+  * horizon (ThermalUnitBlock forbids InitUpDownTime >= 0 with it), so that
+  * it can always stay off; the same threshold works for an integer design
+  * variable, but not for a continuous one. */
+ double design_value( double v );
+
+ /// the least cost of being on at \p t
+ /** The minimum of \f$ f_t \f$ plus the constant \p c and the reserve term
+  * \p disc (none if empty) over the operational bounds of \p t, TUEDPINF
+  * if they are empty; the function minimised is left in \p G. */
+ double least_on_cost( Index t , double c , const PQFun & disc ,
+                       PQFun & G ) const;
+
+ /// t_init from init_up_down_time, min_up_time and min_down_time: the
+ /// first instant at which the commitment is not fixed by the state
+ /// before the horizon
+ void compute_t_init( void );
 
  /// adds the instants at which "FixToMaximum" keeps the unit on
  /** If the unit is fixed to its maximum power [see
@@ -400,89 +546,162 @@ class ThermalUnitDPSolverBase : public Solver
   * \f$ [see build_reserve_discount()]. */
  PQFun initial_reserve_discount( double cap ) const;
 
+ /// the reserve terms of the instants with no on predecessor, as PQFuns
+ /** Computes eff_disc[ t ] and eff_disc_su[ t ], i.e.,
+  * build_reserve_discount() at \p t with the cap \f$ P^{mx}_t \f$ and
+  * \f$ P^{su}_t \f$, empty where no reserve cost is negative, and
+  * f_rewarded, which says whether some reserve cost is negative anywhere.
+  */
+ void build_reserve_discounts( void );
+
+ /// the data of the readout of the runs that close at \p k [see
+ /// shut_read_start()]
+ struct ShutCap {
+  double lo;         ///< \f$ P^{mn}_k \f$
+  double hi;         ///< the shut-down cap \f$ P^{sd}_{k+1} \f$
+  bool cap_bites;    ///< the cap is below \f$ P^{mx}_k \f$, rewarded
+  bool use_delta1;   ///< the cap is below \f$ P^{su}_k \f$, rewarded
+  PQFun delta1;      ///< the reserve term under the cap less that of a
+                     ///< start-up, for a run of one instant
+  bool use_delta0;   ///< the cap bites at \f$ k = 0 \f$
+  PQFun delta0;      ///< the same, for the run from before the horizon
+  };
+
+ /// prepares the readout of the runs that close at \p k < T - 1
+ /** The unit is off at \p k + 1, hence its power at \p k is at most
+  * \f$ P^{sd}_{k+1} \f$, which is also the cap \f$ K_k \f$ of the reserve
+  * band (3) of instant \p k when a reserve is rewarded there. */
+ void shut_cap( Index k , ShutCap & sc ) const;
+
+ /// the minimum of \p G + \p d over [ \p lo , \p hi ], \p d being defined
+ /// only there, with its minimiser
+ static std::pair< double , double > read_capped( const PQFun & G ,
+                                                  const PQFun & d ,
+                                                  double lo , double hi );
+
+ /// the readout of a run of one instant, the start-up at \p k
+ /** Returns the minimum, and the minimiser, over \f$ [ P^{mn}_k ,
+  * P^{sd}_{k+1} ] \f$ of the on-state \p F of the start-up at \p k, whose
+  * band, priced under \f$ P^{su}_k \f$, is also capped by the shut-down cap:
+  * the function \p sc.delta1 fixes it exactly, there being no transition. */
+ std::pair< double , double > shut_read_start( const ShutCap & sc ,
+                                               const PQFun & F ) const;
+
+ /// the readout of the run from before the horizon that closes at 0
+ /** As shut_read_start(), for the on-state at 0 of a unit on before the
+  * horizon, the band being that of the move from InitialPower [see
+  * initial_reserve_discount()]. */
+ std::pair< double , double > shut_read_first( const ShutCap & sc ,
+                                               const PQFun & F ) const;
+
+ /// the readout of a run that closes at \p k >= 1 by a move
+ /** The run reaches \p k by the move \p mv out of the on-state \p Fp at
+  * \p k - 1, and \p Fk is the result (nullptr if it is not known). If the
+  * cap bites, the closing transition is redone under it [see move_step()],
+  * \p tmp as its scratch, unless the minimum of \p Fk over \f$ [ P^{mn}_k
+  * , \min\{ P^{sd}_{k+1} , \bar{p} \} ] \f$, \f$ \bar{p} = ( P^{mn}_k +
+  * P^{sd}_{k+1} ) / 2 \f$, is before the right end: where \f$ p \leq
+  * \bar{p} \f$ the band \f$ \min\{ p - P^{mn}_k , K_k - p \} \f$ is
+  * \f$ p - P^{mn}_k \f$ for both caps, hence the two transitions coincide
+  * there, and a local minimum of the closing one, which is convex, is its
+  * minimum. Otherwise, the readout of \p Fk. */
+ std::pair< double , double > shut_read_moved( Scratch & scr ,
+                                               const ShutCap & sc , Index k ,
+                                               const PQFun * Fk ,
+                                               const PQFun & Fp ,
+                                               const OnMove & mv ,
+                                               PQFun & tmp );
+
  /// the value \f$ g_t( p , H ) \f$ of (2), without the reserves
  /** Returns \f$ g_t( p , H ) \f$, which is 0 when \f$ H \leq 0 \f$ or
-  * when no reserve cost is negative; used by sliding_min_corr(). */
+  * when no reserve cost is negative. */
  double reserve_reward( Index t , double p , double H ) const;
+
+ /// the data of the closed form of (4) at an instant [see sliding_min_corr()]
+ struct RampReward;
 
  /// the on-to-on transition (4) into instant t, reserves included
  /** Computes in \p out the function \f$ G \f$ of (4) on
   * \f$ [ \mbox{lo} , \mbox{hi} ] \f$, where the ramp terms of the band
   * (3) are those of \p ramp_up and \p ramp_down and the window of the move
   * is \f$ [ -\omega^- , \omega^+ ] \f$, \f$ \omega^+ \f$ being \p win_up and
-  * \f$ \omega^- \f$ being \p win_down. When no reserve cost is negative at
-  * \p t this is the plain sliding minimum [see sliding_min()].
+  * \f$ \omega^- \f$ being \p win_down, with \f$ \omega^\pm \leq
+  * \Delta^\pm_t \f$. When no reserve cost is negative at \p t this is the
+  * plain sliding minimum [see sliding_min()].
   *
-  * Otherwise \f$ G \f$ is built exactly, piece by piece, on the following
-  * grounds. Let \f$ \bar{\rho}_1 \f$ be the fraction \f$ \rho \f$ of the
-  * reserve with the most negative cost and, if both costs are negative,
-  * \f$ \bar{\rho}_2 = \rho^{pr}_t + \rho^{sc}_t \f$, so that
-  * \f$ H \mapsto g_t( p , H ) \f$ in (2) is piecewise linear, with the
-  * most negative cost as its slope on \f$ [ 0 , \bar{\rho}_1 p ] \f$, the
-  * other cost on \f$ [ \bar{\rho}_1 p , \bar{\rho}_2 p ] \f$ (if it is
-  * negative) and 0 beyond. For a
-  * fixed \f$ p \f$ the function
-  * \f$ \phi_p( q ) = F( q ) + g_t( p , \mathcal{H}_t( p , q ) ) \f$ is convex
-  * on the window (see the file comment), and on every set of \f$ p \f$ where
-  * the configuration of a minimizer \f$ q^*( p ) \f$ is fixed (the piece of
-  * \f$ F \f$ holding it, the term of (3) that gives \f$ H \f$, the segment
-  * of \f$ g_t \f$ and the active end of the window, if any) the optimality
-  * condition \f$ 0 \in \partial \phi_p( q ) \f$ is affine in
-  * \f$ ( p , q ) \f$. Hence \f$ q^* \f$ is either constant there (a kink of
-  * \f$ F \f$, the stationary point of a quadratic piece of \f$ F \f$ plus a
-  * slope of \f$ g_t \f$, an end of the domain of \f$ F \f$, or one of
-  * \f$ \Delta^-_t + P^{mn}_t \f$ and \f$ K_t - \Delta^+_t \f$, where a ramp
-  * term of (3) equals the band) or it runs on one of the lines
+  * Otherwise, let \f$ c_1 \leq \ldots \leq c_J < 0 \f$ be the negative ones
+  * among \f$ c^{pr}_t \f$ and \f$ c^{sc}_t \f$ (\f$ J \leq 2 \f$),
+  * \f$ \rho^{(j)} \f$ the sum of the fractions of the first \f$ j \f$
+  * reserves, \f$ w_j = c_j - c_{j+1} \leq 0 \f$ and \f$ w_J = c_J \f$, so
+  * that the greedy solution of (2) gives \f$ g_t( p , H ) = \sum_j w_j
+  * \min\{ \rho^{(j)} p , H \} \f$ for \f$ H \geq 0 \f$. With the capacity
+  * band \f$ \beta( p ) = \min\{ p - P^{mn}_t , K_t - p \} \f$, let
+  * \f$ a_j( p ) = \max\{ 0 , \min\{ \rho^{(j)} p , \beta( p ) \} \} \f$,
+  * and let \f$ B( p , q ) = \min\{ \Delta^+_t - ( p - q ) , \Delta^-_t +
+  * ( p - q ) \} \f$ be the ramp tent, which is nonnegative on the window
+  * and whose peak \f$ \bar{B} = ( \Delta^+_t + \Delta^-_t ) / 2 \f$ is at
+  * \f$ q = T( p ) = p - ( \Delta^+_t - \Delta^-_t ) / 2 \f$. Since
+  * \f$ \min\{ a , B \} = a - ( a - B )_+ \f$ and \f$ ( a_j - B )_+ =
+  * ( a_j - \bar{B} )_+ + \mbox{dist}( q , I_j( p ) ) \f$, with
   * \f[
-  *   q = p - \omega^+ \, , \;\; q = p + \omega^- \, , \;\;
-  *   q = p - \tfrac{1}{2} ( \Delta^+_t - \Delta^-_t ) \, , \;\;
-  *   q = 2 p - \Delta^+_t - P^{mn}_t \, , \;\;
-  *   q = 2 p + \Delta^-_t - K_t \, , \;\;
-  *   q = ( 1 \pm \bar{\rho}_m ) p \mp \Delta^\pm_t \tag{5}
+  *   I_j( p ) = [ \, \min\{ p - \Delta^+_t + a_j( p ) , T( p ) \} \, , \,
+  *                \max\{ p + \Delta^-_t - a_j( p ) , T( p ) \} \, ] \, ,
   * \f]
-  * (an end of the window, the peak of the two ramp terms of (3), a ramp
-  * term equal to the band, a ramp term equal to \f$ \bar{\rho}_m p \f$,
-  * \f$ m = 1 , 2 \f$, with \f$ \Delta^+_t \f$ for the upper sign and
-  * \f$ \Delta^-_t \f$ for the lower one). On such a set
-  * \f$ q^*( p ) = s p + c \f$, \f$ F \f$ is one quadratic and \f$ g_t \f$ is
-  * affine in \f$ ( p , H ) \f$ with \f$ H \f$ affine in \f$ ( p , q ) \f$,
-  * so that \f$ G( p ) = \phi_p( s p + c ) \f$ is a quadratic in \f$ p \f$
-  * with curvature \f$ s^2 \f$ times that of the piece of \f$ F \f$; and
-  * \f$ G \f$ is convex, being the minimum over \f$ q \f$ of a function
-  * jointly convex in \f$ ( p , q ) \f$ on the convex set
-  * \f$ p - \omega^+ \leq q \leq p + \omega^- \f$. The construction sweeps
-  * \f$ p \f$ upwards: it computes \f$ q^* \f$ exactly at two points just right
-  * of the current \f$ p \f$ and takes as the current set the line of (5)
-  * through both points, or the constant \f$ q^* \f$ if the measured slope is
-  * below \f$ 1 / 2 \f$ (a measured locus that matches no line is kept as it
-  * is). Then it emits the quadratic piece up to the next point where the
-  * configuration can change, and accepts it only if the optimality
-  * conditions of \f$ q^* \f$ hold at both ends of it; since these
-  * conditions are affine in \f$ p \f$ under a fixed configuration, they
-  * then hold in between. A slope
-  * below \f$ 1 / 2 \f$ is that of a constant only when every
-  * \f$ \bar{\rho}_m \f$ is at most \f$ 1 / 2 \f$: the line
-  * \f$ q = ( 1 - \bar{\rho}_m ) p + \Delta^-_t \f$ of a larger
-  * \f$ \bar{\rho}_m \in ( 1 / 2 , 1 ) \f$ (e.g., with both reserves
-  * rewarded and the ramp-down term of (3) binding) has a slope in
-  * \f$ ( 0 , 1 / 2 ) \f$, and it is taken whenever it fits the two points
-  * within the relative tolerance \f$ 10^{-6} \f$ and better than the
-  * constant does. The lines of a \f$ \bar{\rho}_m \geq 1 \f$, whose slope
-  * is not positive, are never tried, and need not be: if \f$ P^{mn}_t > 0
-  * \f$ such a locus is never active, since \f$ \mathcal{H}_t \leq p -
-  * P^{mn}_t < \bar{\rho}_m p \f$, i.e., the fraction never binds before the
-  * band, and if \f$ P^{mn}_t = 0 \f$ and \f$ \bar{\rho}_m = 1 \f$ the line
-  * \f$ q = \Delta^-_t \f$ is the constant \f$ \Delta^-_t + P^{mn}_t \f$
-  * above, and the other one the line of the band term. Wherever no set is
-  * identified, or the budget of steps of the sweep is spent, the rest of
-  * the domain is covered by linear pieces that interpolate exact values of
-  * \f$ G \f$, refined until the value at the midpoint is within
-  * \f$ 10^{-7} \max\{ 1 , | G | \} \f$ of the secant (\f$ G \f$ at the
-  * midpoint of the part covered) or the piece is shorter than
-  * \f$ 10^{-5} \f$, within a budget of \f$ 2 \cdot 10^5 \f$ bisections that
-  * the cases met so far never reach, so that the domain of \f$ G \f$, i.e.,
-  * the set of reachable powers at \p t, is not cut short, and \f$ G \f$ is
-  * approximated there from above (a secant of a convex function).
+  * the function minimised in (4) is, on the window,
+  * \f[
+  *   F( q ) + \sum_j | w_j | \, \mbox{dist}( q , I_j( p ) ) +
+  *   \sum_j \big( w_j a_j( p ) + | w_j | ( a_j( p ) - \bar{B} )_+ \big)
+  *   \tag{5}
+  * \f]
+  * (where \f$ \beta( p ) < 0 \f$, all the \f$ a_j \f$ are 0 and (5) is
+  * \f$ F( q ) \f$, as (2) is 0 there by its convention). The intervals are
+  * nested, \f$ I_1( p ) \supseteq \ldots \supseteq I_J( p ) \f$, and on the
+  * left (right) of \f$ I_j( p ) \f$ the terms \f$ j , \ldots , J \f$ of the
+  * first sum have the slope \f$ -| c_j | \f$ (\f$ | c_j | \f$). Hence, with
+  * \f$ \zeta( s ) \f$ the leftmost minimiser of \f$ F( q ) + s q \f$, which
+  * does not depend on \f$ p \f$, a minimiser of (5) over all \f$ q \f$ is
+  * obtained from \f$ x = \zeta( 0 ) \f$ by projecting \f$ x \f$, for
+  * \f$ j = J , \ldots , 1 \f$, first onto \f$ I_j( p ) \f$ and then onto
+  * \f$ [ \zeta( | c_j | ) , \zeta( - | c_j | ) ] \f$; the minimiser
+  * \f$ q^*( p ) \f$ over the window is the projection of \f$ x \f$ onto
+  * \f$ [ \max\{ p - \omega^+ , l_F \} , \min\{ p + \omega^- , r_F \} ] \f$,
+  * with \f$ [ l_F , r_F ] \f$ the domain of \f$ F \f$, since (5) is convex
+  * in \f$ q \f$.
+  *
+  * The ends of all these intervals are affine functions of \f$ p \f$ as
+  * long as the affine function that gives each \f$ a_j \f$ is fixed. Hence,
+  * between two consecutive crossings of the affine functions involved
+  * (those that give \f$ a_j \f$, with each other, with 0 and with
+  * \f$ \bar{B} \f$, and the lines that \f$ q^* \f$ may be on, i.e., the ends
+  * of the window and of the domain of \f$ F \f$, \f$ T \f$, the
+  * \f$ \zeta \f$ and the ends of \f$ I_j \f$ for each affine function that
+  * may give \f$ a_j \f$), \f$ q^*( p ) = \sigma p + \theta \f$, and the
+  * distances and the last sum of (5) are affine in \f$ p \f$; the line and
+  * the side of each \f$ I_j \f$ are those of the projections at the
+  * midpoint. Where \f$ q^* \f$ also stays in the same piece \f$ F_i \f$ of
+  * \f$ F \f$, \f$ G( p ) = F_i( \sigma p + \theta ) + r_1 p + r_0 \f$, a
+  * quadratic whose curvature is \f$ \sigma^2 \f$ times that of \f$ F_i \f$;
+  * there the reward is \f$ \sum_j w_j \min\{ a_j( p ) , B( p , q^*( p ) )
+  * \} \f$, each minimum being one affine form of \f$ a_j \f$ or of a side
+  * of the tent, which is taken as such rather than through the terms of (5)
+  * whose sum it is, so that the rounding of their cancellation does not
+  * make two copies of a piece. These are the pieces of \f$ G \f$, the
+  * consecutive cells with the same piece of \f$ F \f$, the same line of
+  * \f$ q^* \f$ and the same reward being one piece, as are the consecutive
+  * pieces that are the same quadratic, and \f$ G \f$ is exact up to the
+  * rounding.
+  * To keep it so, a piece on \f$ [ a , b ] \f$ with curvature \f$ \alpha
+  * \f$ whose chord is closer to it than the rounding error of its
+  * evaluation, i.e., \f$ \alpha ( b - a )^2 \leq 10^{-14} ( \alpha m^2 +
+  * | \beta | m + | \gamma | ) \f$ with \f$ m = \max\{ | a | , | b | \}
+  * \f$, is replaced by the chord, which keeps \f$ G \f$ convex: a line of
+  * slope 2 maps a piece of \f$ F \f$ into one of half the width and 4
+  * times the curvature, and repeated over the instants this would give
+  * curvatures that PieceQuad cannot evaluate accurately. Note that
+  * \f$ \sigma \in \{ 0 , 1 , 2 , 1 \pm \rho^{(j)} \} \f$, so that
+  * \f$ q^* \f$ need not be monotone when \f$ \rho^{(j)} > 1 \f$. The cost
+  * is \f$ O( | F | ) \f$ for the \f$ \zeta \f$, \f$ O( 1 ) \f$ for the
+  * mesh, and \f$ O( \log | F | ) \f$ per piece of \f$ G \f$.
   *
   * @param F the value function at \f$ t - 1 \f$, convex
   * @param ramp_up \f$ \Delta^+_t \f$ in the ramp terms of (3)
@@ -499,7 +718,7 @@ class ThermalUnitDPSolverBase : public Solver
   * @param win_down \f$ \omega^- \f$, \p ramp_down if NaN; a derived unit whose
   *        scheduled move is narrower than the ramp passes a smaller window,
   *        the ramp terms of (3) staying those of the ramp */
- void sliding_min_corr( const PQFun & F ,
+ void sliding_min_corr( Scratch & scr , const PQFun & F ,
                         double ramp_up , double ramp_down ,
                         double lo , double hi , Index t , PQFun & out ,
                         double acap = -1.0 ,
@@ -507,10 +726,12 @@ class ThermalUnitDPSolverBase : public Solver
                         double win_down = std::nan( "" ) );
 
  /// the minimizer \f$ q \f$ of (4) at a fixed power \p p at t
- /** Returns a \f$ q \f$ that attains the minimum in (4) at \p p, with the
-  * same arguments as sliding_min_corr(), i.e., the power at \f$ t - 1 \f$
-  * of the schedule the value \f$ G( p ) \f$ priced; the backward pass of
-  * the solvers uses it to recover the schedule. */
+ /** Returns the minimiser \f$ q^*( p ) \f$ of (4) at \p p of
+  * sliding_min_corr(), with the same arguments, i.e., the power at
+  * \f$ t - 1 \f$ of the schedule that the value \f$ G( p ) \f$ prices (the
+  * projection of a minimiser of \p F onto the window when no reserve cost
+  * is negative); the backward pass of the solvers uses it to recover the
+  * schedule. */
  double reserve_corr_argmin( const PQFun & F , double ramp_up ,
                              double ramp_down , Index t , double p ,
                              double acap = -1.0 ,
@@ -525,6 +746,23 @@ class ThermalUnitDPSolverBase : public Solver
  static double eval_piece( const PieceQuad & pc , double p ) {
   return( pc.alfa * p * p + pc.beta * p + pc.gamma );
  }
+
+ /// a bound on the terms of F on its domain
+ /** The largest \f$ | \alpha | m^2 + | \beta | m + | \gamma | \f$ over
+  * the pieces of F, \f$ m \f$ the largest absolute value of an end of the
+  * piece, 0 if F is empty: every term of a value of F, and of the pieces
+  * that an operation on F computes from them, is not larger, so that the
+  * rounding of the operation is at most a small multiple of the machine
+  * epsilon times it. */
+ static double coef_mag( const PQFun & F ) {
+  double r = 0;
+  for( const auto & pc : F ) {
+   const double m = std::max( std::abs( pc.left ) , std::abs( pc.right ) );
+   r = std::max( r , ( std::abs( pc.alfa ) * m + std::abs( pc.beta ) ) * m +
+                     std::abs( pc.gamma ) );
+   }
+  return( r );
+  }
 
  /// (re)builds reactive_delta from the current reactive price and boxes
  /** When the reactive box of the unit is gated by the commitment (the _on
@@ -544,8 +782,9 @@ class ThermalUnitDPSolverBase : public Solver
   * cap [see sliding_min_corr()], restricted to [ \p lo , \p hi ] and to the
   * range of the move, plus \f$ f_t \f$ and the cost of the move. Returns
   * false, with \p out empty, if no power is feasible. */
- bool move_step( const PQFun & F , Index t , const OnMove & mv , double lo ,
-                 double hi , double acap , PQFun & out );
+ bool move_step( Scratch & scr , const PQFun & F , Index t ,
+                 const OnMove & mv , double lo , double hi , double acap ,
+                 PQFun & out );
 
  /// the value functions at \p t of all the moves out of an on-state
  /** As move_step() for each move of \p mv, the value function of the k-th
@@ -555,7 +794,7 @@ class ThermalUnitDPSolverBase : public Solver
   * only in their ranges (the parts of a split by the landing output), share
   * one minimisation over the hull of their ranges, restricted to the range
   * of each: the minimum at an output does not depend on the range. */
- void move_steps( const PQFun & F , Index t ,
+ void move_steps( Scratch & scr , const PQFun & F , Index t ,
                   const std::vector< OnMove > & mv , double lo , double hi ,
                   double acap , std::vector< PQFun > & out );
 
@@ -575,6 +814,8 @@ class ThermalUnitDPSolverBase : public Solver
  static void shift_by( PQFun & F , double c );
 
  /// pointwise addition of \f$ \alpha p^2 + \beta p + \gamma \f$ to F
+ /** Two consecutive pieces that the addition makes the same quadratic, to
+  * the last bit, are merged into one. */
  static void add_quadratic( PQFun & F ,
                             double alfa , double beta , double gamma );
 
@@ -592,20 +833,30 @@ class ThermalUnitDPSolverBase : public Solver
  static bool is_dominated_by( const PQFun & F1 , const PQFun & F2 ,
                               double eps = 1e-9 );
 
- /// take a spare PQFun from the pool (empty, capacity retained) or a new one
- PQFun pool_take( void ) {
-  if( m_pqpool.empty() )
+ /// take a spare PQFun from the pool of \p scr (empty, capacity
+ /// retained) or a new one
+ static PQFun pool_take( Scratch & scr ) {
+  if( scr.pool.empty() )
    return( PQFun{} );
-  PQFun f = std::move( m_pqpool.back() );
-  m_pqpool.pop_back();
+  PQFun f = std::move( scr.pool.back() );
+  scr.pool.pop_back();
   f.clear();  // keeps capacity
   return( f );
   }
 
- /// return a PQFun's storage to the pool for later reuse
- void pool_give( PQFun & f ) {
+ /// the most PQFun the pool keeps, the others being freed
+ static constexpr std::size_t POOL_MAX = std::size_t( 1 ) << 15;
+
+ /// return a PQFun's storage to the pool of \p scr for later reuse
+ /** The pool keeps at most POOL_MAX of them, so that it does not grow with
+  * the buffers that a caller makes outside of it. */
+ static void pool_give( Scratch & scr , PQFun & f ) {
+  if( scr.pool.size() >= POOL_MAX ) {
+   PQFun().swap( f );
+   return;
+   }
   f.clear();  // keeps capacity
-  m_pqpool.push_back( std::move( f ) );
+  scr.pool.push_back( std::move( f ) );
   }
 
  /// the sliding minimum of a convex PQFun F over the window of a move
@@ -621,11 +872,420 @@ class ThermalUnitDPSolverBase : public Solver
   * on its left, and constant at \f$ F( p^* ) \f$ in between; a window that
   * does not contain 0 (a move that must go upwards, or downwards) is
   * reduced to one that does by a translation, and the window of a single
-  * point is the translation of F. It uses a scratch buffer of the object,
-  * hence it is not static. */
- void sliding_min( const PQFun & F ,
-                   double ramp_up , double ramp_down ,
-                   double lo , double hi , PQFun & out );
+  * point is the translation of F. It uses the buffers of \p scr. */
+ static void sliding_min( Scratch & scr , const PQFun & F ,
+                          double ramp_up , double ramp_down ,
+                          double lo , double hi , PQFun & out );
+
+ /// the minimum of F + G on the intersection of their domains
+ /** Returns the minimum of \f$ F + G \f$ on the intersection of the domains
+  * of the two convex PQFun, \f$ + \infty \f$ if it is empty, and writes in
+  * \p a and \p b the ends of the sublevel set \f$ \{ p : F( p ) + G( p )
+  * \leq \mbox{lev} \} \f$, an interval since \f$ F + G \f$ is convex
+  * (\p a \f$ > \f$ \p b if it is empty). The cost is
+  * \f$ O( | F | + | G | ) \f$. */
+ static double min_sum( const PQFun & F , const PQFun & G , double lev ,
+                        double & a , double & b );
+
+ /// the lower convex envelope of a convex PQFun and of a point, in place
+ /** Replaces \p H with the largest convex function that is not larger than
+  * \p H on its domain and than \p y0 at \p x0, on the hull of the domain
+  * of \p H and of \p x0: the lines through the point that touch the graph
+  * of \p H, and \p H beyond the points they touch (\p H itself if the point
+  * is not below its graph). */
+ static void hull_with_point( PQFun & H , double x0 , double y0 );
+
+ /// the intervals of [ a , b ] where G is not larger than F
+ /** The intervals of \f$ [ a , b ] \f$ (within the domains of both) where
+  * \f$ G \leq F \f$, up to a tolerance, in increasing order and merged when
+  * contiguous. On each segment on which both are a single quadratic piece
+  * the difference is a quadratic, whose sign changes at most at its two
+  * roots. */
+ static void not_larger( const PQFun & F , const PQFun & G , double a ,
+                         double b ,
+                         std::vector< std::pair< double , double > > & out );
+
+/*--------------------------------------------------------------------------*/
+ /// the scratch of prune_states(), one for each list being pruned at a time
+ struct PruneScratch {
+  std::vector< char > keep;   ///< whether each state is kept
+  std::vector< Index > labs;  ///< the distinct labels of the list
+  std::vector< std::size_t > lid , cand;
+  std::vector< std::vector< std::size_t > > members;
+  std::vector< signed char > ldom;
+  std::vector< std::pair< double , double > > cover , rest;
+  /// the states of each label group at the start, gidx[ gofs[ k ] ] ,
+  /// ... , gidx[ gofs[ k + 1 ] - 1 ] those of the k-th one, sorted by
+  /// the left end gleft of their domain, gpmax the running maximum of the
+  /// right ends [see prune_states()]
+  std::vector< std::size_t > gofs , gidx;
+  std::vector< double > gleft , gpmax;
+  };
+
+ /// the counters of prune_states()
+ struct PruneCount {
+  unsigned long long pairs = 0;      ///< the states compared
+  unsigned long long dominated = 0;  ///< the states removed
+  unsigned long long trimmed = 0;    ///< the domains trimmed
+  unsigned long long split = 0;      ///< the states added by the trimming
+  };
+
+ /// the domination of the on-states of an instant
+ /** Marks in \p ws.keep the states of the list whose value functions are
+  * \p F (in parallel with the data of the caller) that the domination keeps:
+  * a state \f$ i \f$ is removed if a state \f$ j \f$ whose label is at least
+  * as good [see label_dominates()], and which \p gate( j , i ) allows, is
+  * not larger on the whole domain of \f$ i \f$ (up to \p domeps), or at the
+  * point of a domain narrower than \f$ 10^{-9} \f$; if trim_domination(),
+  * \f$ i \f$ also loses the part of its domain where such a \f$ j \f$ is not
+  * larger, what remains being one or two intervals, i.e., one or two states,
+  * each with the restriction of the (convex) function of \f$ i \f$. The
+  * argument is pointwise in the power, and the states so removed are
+  * dominated downstream too. A state is only compared with the states whose
+  * label dominates its own and whose domain meets its own, in increasing
+  * order: the others change nothing. The states added by the trimming are
+  * appended to \p F, and \p split( i , m ) appends the data of the caller of
+  * the new state, a copy of \f$ i \f$ whose minimum and minimiser are
+  * \p m; \p shrink( i , m ) is called when the domain of \f$ i \f$ is
+  * trimmed. The label of state \f$ i \f$ is \p lab_of( i ); whether a label
+  * dominates another one is asked once for each pair, the answers being
+  * kept in \p gcache, by the codes of the labels (\p NL of them), if it is
+  * not nullptr, and otherwise in \p ws for the call. The caller compacts its
+  * lists by \p ws.keep. */
+
+ template< class LabOf , class Gate , class Split , class Shrink >
+ void prune_states( Scratch & scr , std::vector< PQFun > & F ,
+                    LabOf lab_of , Gate gate ,
+                    Split split , Shrink shrink , PruneScratch & ws ,
+                    std::vector< signed char > * gcache , Index NL ,
+                    double domeps , PruneCount & cnt ) {
+  const bool trim = trim_domination();
+  ws.keep.assign( F.size() , 1 );
+  auto & keep = ws.keep;
+  ws.labs.clear();
+  for( std::size_t i = 0 ; i < F.size() ; ++i )
+   ws.labs.push_back( lab_of( i ) );
+  std::sort( ws.labs.begin() , ws.labs.end() );
+  ws.labs.erase( std::unique( ws.labs.begin() , ws.labs.end() ) ,
+                 ws.labs.end() );
+  const std::size_t K = ws.labs.size();
+  const auto lab_id = [ & ]( Index lab ) {
+   return( std::size_t( std::lower_bound( ws.labs.begin() , ws.labs.end() ,
+                                          lab ) - ws.labs.begin() ) );
+   };
+  // the answers are cached for the whole run, by the codes of the labels,
+  // if there are not too many labels, and otherwise for the call, by their
+  // indices (if there are not too many of them either)
+  const bool glob = ( gcache != nullptr ) && ( ! gcache->empty() );
+  const bool cache = glob || ( K <= 2048 );
+  if( ! glob )
+   ws.ldom.assign( cache ? K * K : 0 , -1 );
+  if( ws.members.size() < K )
+   ws.members.resize( K );
+  for( std::size_t k = 0 ; k < K ; ++k )
+   ws.members[ k ].clear();
+  ws.lid.resize( F.size() );
+  for( std::size_t i = 0 ; i < F.size() ; ++i ) {
+   ws.lid[ i ] = lab_id( lab_of( i ) );
+   ws.members[ ws.lid[ i ] ].push_back( i );
+   }
+  // the states of each group sorted by the left end of their domain, with
+  // the running maximum of the right ends: those whose domain meets [ c , d
+  // ] are among the ones from the first whose running maximum reaches c to
+  // the last whose left end is not beyond d, since the domains only shrink
+  // below; the states that the trimming appends to a group are seen apart
+  const std::size_t n0 = F.size();
+  ws.gofs.assign( K + 1 , 0 );
+  for( std::size_t k = 0 ; k < K ; ++k )
+   ws.gofs[ k + 1 ] = ws.gofs[ k ] + ws.members[ k ].size();
+  ws.gidx.resize( n0 );
+  ws.gleft.resize( n0 );
+  ws.gpmax.resize( n0 );
+  for( std::size_t k = 0 ; k < K ; ++k ) {
+   const auto b = ws.gidx.begin() + ws.gofs[ k ];
+   std::copy( ws.members[ k ].begin() , ws.members[ k ].end() , b );
+   std::sort( b , ws.gidx.begin() + ws.gofs[ k + 1 ] ,
+              [ & ]( std::size_t x , std::size_t y ) {
+               return( F[ x ].front().left < F[ y ].front().left );
+               } );
+   double mx = - TUEDPINF;
+   for( std::size_t p = ws.gofs[ k ] ; p < ws.gofs[ k + 1 ] ; ++p ) {
+    ws.gleft[ p ] = F[ ws.gidx[ p ] ].front().left;
+    ws.gpmax[ p ] = mx = std::max( mx , F[ ws.gidx[ p ] ].back().right );
+    }
+   }
+  const auto ldom = [ & ]( std::size_t kj , std::size_t ki ) {
+   if( ! cache )
+    return( label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) );
+   signed char & d = glob ? ( *gcache )[ std::size_t( ws.labs[ kj ] ) * NL +
+                                         ws.labs[ ki ] ]
+                          : ws.ldom[ kj * K + ki ];
+   if( d < 0 )
+    d = label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) ? 1 : 0;
+   return( d > 0 );
+   };
+  for( std::size_t i = 0 ; i < F.size() ; ++i ) {
+   if( ! keep[ i ] ) continue;
+   // a domain narrower than the parts that the trimming below drops is a
+   // point, at which the values of the states are totally ordered: the
+   // test of is_dominated_by() piece by piece would see the rounding of
+   // the pieces of two equal functions (which shift by the ramps and are
+   // clamped to the bounds, and hence land as slivers of different bits at
+   // the same bound), find each one smaller somewhere and keep them all
+   const bool point = ( F[ i ].back().right - F[ i ].front().left <= 1e-9 );
+   const double xi = 0.5 * ( F[ i ].front().left + F[ i ].back().right );
+   const double fi = point ? eval( F[ i ] , xi ) : 0.0;
+   // the candidates: the states there are now whose label dominates that
+   // of i and whose domain meets that of i (which can only shrink in the
+   // loop), then those that the trimming of i adds at the end of the list
+   const double ci = F[ i ].front().left , di = F[ i ].back().right;
+   ws.cand.clear();
+   const auto meets = [ & ]( std::size_t j ) {
+    return( keep[ j ] && ( j != i ) &&
+            ( F[ j ].back().right >= ci - 1e-9 ) &&
+            ( F[ j ].front().left <= di + 1e-9 ) );
+    };
+   for( std::size_t k = 0 ; k < K ; ++k ) {
+    if( ! ldom( k , ws.lid[ i ] ) )
+     continue;
+    const auto lb = ws.gleft.begin() , pb = ws.gpmax.begin();
+    const std::size_t e = std::upper_bound( lb + ws.gofs[ k ] ,
+                                            lb + ws.gofs[ k + 1 ] ,
+                                            di + 1e-9 ) - lb;
+    for( std::size_t p = std::lower_bound( pb + ws.gofs[ k ] , pb + e ,
+                                           ci - 1e-9 ) - pb ;
+         p < e ; ++p )
+     if( meets( ws.gidx[ p ] ) )
+      ws.cand.push_back( ws.gidx[ p ] );
+    const auto & mk = ws.members[ k ];
+    for( std::size_t q = ws.gofs[ k + 1 ] - ws.gofs[ k ] ; q < mk.size() ;
+         ++q )
+     if( meets( mk[ q ] ) )
+      ws.cand.push_back( mk[ q ] );
+    }
+   std::sort( ws.cand.begin() , ws.cand.end() );
+   const std::size_t n_old = F.size();
+   for( std::size_t c = 0 ; ; ++c ) {
+    std::size_t j;
+    if( c < ws.cand.size() )
+     j = ws.cand[ c ];
+    else {
+     j = n_old + ( c - ws.cand.size() );
+     if( j >= F.size() )
+      break;
+     if( ! ldom( ws.lid[ j ] , ws.lid[ i ] ) )
+      continue;
+     }
+    if( j == i ) continue;
+    if( ! keep[ j ] ) continue;
+    if( ! gate( j , i ) )
+     continue;
+    ++cnt.pairs;
+    if( is_dominated_by( F[ i ] , F[ j ] , domeps ) ||
+        ( point && ( eval( F[ j ] , xi ) <= fi ) ) ) {
+     keep[ i ] = 0;
+     ++cnt.dominated;
+     break;
+     }
+    if( point )
+     continue;
+    if( ! trim )
+     continue;
+    // the part of the domain of i where j is not larger
+    const double li = F[ i ].front().left , ri = F[ i ].back().right;
+    const double oa = std::max( li , F[ j ].front().left );
+    const double ob = std::min( ri , F[ j ].back().right );
+    if( ob - oa <= 1e-9 )
+     continue;
+    not_larger( F[ i ] , F[ j ] , oa , ob , ws.cover );
+    if( ws.cover.empty() )
+     continue;
+    // what remains of [ li , ri ]: its first part stays in i, the others
+    // become new states at the end of the list (they will be checked too)
+    // a part narrower than 1e-9 is dropped only where j is defined (and not
+    // larger than i up to that sliver): beyond the domain of j it may be
+    // the only output from which a move lands on a bound exactly, and it is
+    // kept down to 1e-12, the precision of the moves
+    const auto narrow = [ & ]( double l , double r ) {
+     return( ( ( r <= oa + 1e-12 ) || ( l >= ob - 1e-12 ) ) ? 1e-12 : 1e-9 );
+     };
+    ws.rest.clear();
+    double from = li;
+    for( const auto & iv : ws.cover ) {
+     if( iv.first > from + narrow( from , iv.first ) )
+      ws.rest.emplace_back( from , iv.first );
+     from = std::max( from , iv.second );
+     }
+    if( ri > from + narrow( from , ri ) )
+     ws.rest.emplace_back( from , ri );
+    if( ws.rest.empty() ) {       // dominated on the whole domain
+     keep[ i ] = 0;
+     ++cnt.dominated;
+     break;
+     }
+    ++cnt.trimmed;
+    for( std::size_t k = 1 ; k < ws.rest.size() ; ++k ) {
+     PQFun Fr = pool_take( scr );
+     Fr = F[ i ];
+     clamp_domain( Fr , ws.rest[ k ].first , ws.rest[ k ].second );
+     if( Fr.empty() ) {
+      pool_give( scr , Fr );
+      continue;
+      }
+     const auto vp = min_over( Fr , ws.rest[ k ].first ,
+                               ws.rest[ k ].second );
+     F.push_back( std::move( Fr ) );
+     split( i , vp );
+     keep.push_back( 1 );
+     ws.lid.push_back( ws.lid[ i ] );
+     ws.members[ ws.lid[ i ] ].push_back( F.size() - 1 );
+     ++cnt.split;
+     }
+    clamp_domain( F[ i ] , ws.rest[ 0 ].first , ws.rest[ 0 ].second );
+    if( F[ i ].empty() ) {
+     keep[ i ] = 0;
+     break;
+     }
+    shrink( i , min_over( F[ i ] , ws.rest[ 0 ].first ,
+                          ws.rest[ 0 ].second ) );
+    }
+   }
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the most pieces of a function of build_ramp_ctg()
+ static constexpr std::size_t WCTG_PIECES = 64;
+
+ /// a convex piecewise linear minorant of a convex PQFun, in place
+ /** Replaces \p H with the maximum of its tangents at WCTG_PIECES + 1
+  * points evenly spaced on its domain, which is convex and not larger than
+  * \p H; the slope at a breakpoint is that of the piece on its right (on
+  * its left at the right end of the domain). */
+ static void tangent_minorant( PQFun & H );
+
+ /// the cost-to-go of a relaxation that keeps the ramps
+ /** Computes f_wctg and f_wctg_off, the cost-to-go of the relaxation of the
+  * problem of the file comment that drops the minimum up and down times
+  * and keeps the commitment, its start-up and shut-down costs, its fixings
+  * and the ramps. Let
+  * \f[
+  *   h^{in}_s( p ) = f_s( p ) + c^{qd}_s + \min\{ 0 , \underline{c}^{mv}_s
+  *     \} + g_s\bigl( p , \min\{ p - P^{mn}_s , P^{mx}_s - p , \bar{B}_s
+  *     \} \bigr) \, , \quad \bar{B}_s = ( \Delta^+_s + \Delta^-_s ) / 2 \, ,
+  * \f]
+  * on \f$ [ P^{mn}_s , P^{mx}_s ] \f$, with \f$ c^{qd}_s \f$ the reactive
+  * increment of being on [see fill_reactive_delta()] and
+  * \f$ \underline{c}^{mv}_s \f$ min_move_cost(). It is not larger than the
+  * cost of the instant \f$ s \f$ inside an on-run with power \f$ p \f$, the
+  * cost of the move included, since the two ramp terms of the band (3) sum
+  * to \f$ \Delta^+_s + \Delta^-_s \f$ and \f$ g_s \f$ is not increasing in
+  * the band. Likewise, \f$ h^{su}_s( p ) = f_s( p ) + c^{qd}_s + g_s( p ,
+  * \min\{ p - P^{mn}_s , P^{su}_s - p \} ) \f$ on \f$ [ P^{mn}_s , \min\{
+  * P^{mx}_s , P^{su}_s \} ] \f$ is the cost of the first instant of an
+  * on-run started at \f$ s \f$. Backwards from \f$ W^{on}_{T-1} \equiv 0
+  * \f$ on \f$ [ P^{mn}_{T-1} , P^{mx}_{T-1} ] \f$ and \f$ W^{off}_{T-1} = 0
+  * \f$, with \f$ s = t + 1 \f$,
+  * \f{align*}{
+  *   W^{off}_t &= \min\Bigl\{ \, W^{off}_s \, , \; c^{su}_s + \min_q \bigl(
+  *     h^{su}_s( q ) + W^{on}_s( q ) \bigr) \, \Bigr\} \, , \\
+  *   A_t( p ) &= \min\bigl\{ \, h^{in}_s( q ) + W^{on}_s( q ) \, : \,
+  *     p - \Delta^-_s \leq q \leq p + \Delta^+_s \, \bigr\} \, , \\
+  *   W^{on}_t &= \mbox{the lower convex envelope of } \min\bigl\{ A_t( p )
+  *     \, , \; c^{sd}_s + W^{off}_s \mbox{ if } p \leq P^{sd}_s \bigr\}
+  * \f}
+  * on \f$ [ P^{mn}_t , P^{mx}_t ] \f$, where the terms that the fixings
+  * forbid are \f$ + \infty \f$, and so are \f$ W^{on}_t \f$ and
+  * \f$ W^{off}_t \f$ if the commitment is fixed off, or on, at \f$ t \f$ (or
+  * if the unit cannot be on at \f$ t \f$). By induction on \f$ t \f$,
+  * \f$ W^{on}_t( p ) \f$ is not larger than the cost of the instants after
+  * \f$ t \f$ of any schedule that is on at \f$ t \f$ with power \f$ p \f$,
+  * and \f$ W^{off}_t \f$ than that of any schedule that is off at
+  * \f$ t \f$: the minima cover all the steps out of \f$ t \f$ but for the
+  * minimum up and down times, and the envelope is not larger than the
+  * minimum. Each \f$ W^{on}_t \f$ is convex, \f$ A_t \f$ being the sliding
+  * minimum of a convex function [see sliding_min()], and the recursion costs
+  * one sliding minimum per instant.
+  *
+  * If \p intervals is positive, \f$ A_t \f$ is replaced at each \f$ s \f$
+  * at which a reserve is rewarded by a function that keeps the ramp terms of
+  * the band. With \f$ B( d ) = \min\{ \Delta^+_s - d , \Delta^-_s + d \} \f$
+  * and \f$ [ P^{mn}_t , P^{mx}_t ] \f$ split into \p intervals equal
+  * intervals \f$ [ q_i , q_{i+1} ] \f$, let
+  * \f[
+  *   c_i = \min_p \Bigl( f_s( p ) + c^{qd}_s + \min\{ 0 ,
+  *     \underline{c}^{mv}_s \} + W^{on}_s( p ) + g_s\bigl( p , \min\{ p -
+  *     P^{mn}_s , P^{mx}_s - p , B_i( p ) \} \bigr) \Bigr) \, , \quad
+  *   B_i( p ) = \max_{ q_i \leq q \leq q_{i+1} } B( p - q ) \, ,
+  * \f]
+  * over \f$ p \in [ q_i - \Delta^-_s , q_{i+1} + \Delta^+_s ] \f$. As
+  * \f$ g_s \f$ is not increasing in the band, \f$ c_i \f$ is not larger
+  * than the least cost of the instant \f$ s \f$ inside an on-run with
+  * power \f$ p \f$ after the power \f$ q \f$ at \f$ t \f$, the band (3)
+  * with its ramp terms, plus \f$ W^{on}_s( p ) \f$, for any \f$ q \in
+  * [ q_i , q_{i+1} ] \f$; hence the lower convex envelope of the step
+  * function equal to \f$ c_i \f$ on \f$ [ q_i , q_{i+1} ] \f$ may take
+  * the place of \f$ A_t \f$, and it costs \f$ O( \mbox{intervals} ) \f$
+  * minimisations per instant. Finally, a
+  * \f$ W^{on}_t \f$ with more than WCTG_PIECES pieces is replaced by the
+  * minorant of tangent_minorant(). The rounding of the values is bounded by
+  * f_wctg_eps, a multiple of the machine epsilon times the sum, over the
+  * instants, of the terms that the recursion combines there [see
+  * coef_mag()]: the coefficients of the functions of the instant, not
+  * their values, which may be much smaller than the terms whose rounding
+  * they carry.
+  *
+  * If \p labels, the same recursion is done for each instant \f$ t \f$ and
+  * label, i.e., with the rules of the labels of a derived unit [see the
+  * labels of the states below], and it fills f_lwctg, f_lwctg_off and
+  * f_lwctg_eps instead. With \f$ W^{on}_t( \ell ) \f$ the cost-to-go of a
+  * unit on at \f$ t \f$ with the on-label \f$ \ell \f$ and \f$ W^{off}_t(
+  * e ) \f$ that of a unit off at \f$ t \f$ with the off-label \f$ e \f$
+  * entering \f$ t \f$, and \f$ e' \f$ = idle_label( \f$ t , e , 1 \f$ ),
+  * \f{align*}{
+  *   W^{off}_t( e ) &= \min\Bigl\{ \, W^{off}_s( e' ) \, , \; c^{su}_s +
+  *     \min_{ ( \ell' , [ a , b ] ) } \min_{ q \in [ a , b ] } \bigl(
+  *     h^{su}_s( q ) + W^{on}_s( \ell' )( q ) \bigr) \, \Bigr\} \, , \\
+  *   A^m_t( p ) &= \min\bigl\{ \, h^{in}_s( q ) - \min\{ 0 ,
+  *     \underline{c}^{mv}_s \} + c_m + W^{on}_s( \ell_m )( q ) \, : \, p -
+  *     \omega^-_m \leq q \leq p + \omega^+_m \, , \; q \in [ p^{lo}_m ,
+  *     p^{hi}_m ] \, \bigr\} \, , \\
+  *   W^{on}_t( \ell ) &= \mbox{the lower convex envelope of } \min\bigl\{
+  *     \, \min_m A^m_t( p ) \, , \; c^{sd}_s + W^{off}_s( e_\ell ) \mbox{
+  *     if } p \leq P^{sd}_s \, \bigr\} \, ,
+  * \f}
+  * where the first minimum is over the labels and ranges of start_labels()
+  * at \f$ s \f$ out of \f$ e' \f$, \f$ m \f$ runs over the moves of
+  * on_moves() out of \f$ \ell \f$ into \f$ s \f$, with landing label
+  * \f$ \ell_m \f$, window \f$ [ -\omega^-_m , \omega^+_m ] \f$, range
+  * \f$ [ p^{lo}_m , p^{hi}_m ] \f$ and cost \f$ c_m \f$, and \f$ e_\ell
+  * \f$ = shut_label( \f$ t , \ell \f$ ), the terms with NO_LABEL being
+  * absent. As each \f$ A^m_t \f$ is not larger than the cost of the
+  * continuations by the move \f$ m \f$, and the envelope than their
+  * minimum, \f$ W^{on}_t( \ell )( p ) \f$ is not larger than the cost of
+  * the instants after \f$ t \f$ of any schedule that the rules allow from
+  * the on-state \f$ ( t , \ell , p ) \f$, and likewise for \f$ W^{off} \f$;
+  * since every window is within the ramps of the step and every cost is at
+  * least \f$ \min\{ 0 , \underline{c}^{mv}_s \} \f$, it is also not
+  * smaller than \f$ W^{on}_t \f$ but where the envelope of the moves
+  * takes the minorant of their tangents (with more than one move). With
+  * intervals, the ramp terms of the band of the reserves are those of
+  * \f$ A_t \f$ above for each move, over the window of the ramps. Only the
+  * labels that the moves, the shut-downs, the idle instants and the restarts
+  * reach from the initial state are computed, regardless of the power.
+  *
+  * The recursion stops at the instant \p t0, i.e., \f$ W_t \f$ is computed
+  * for \f$ t \geq t_0 \f$ only (with the same values, those of an instant
+  * depending only on the instants after it), the others being left empty:
+  * it is for a caller that reads it from \p t0 on. */
+ void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 );
+
+ /// the part of build_ramp_ctg() with the labels [see its comment]
+ template< class CanOn , class CanOff , class Rew , class Cost , class Sum ,
+           class Tent >
+ void build_label_ctg( int intervals , const CanOn & can_on ,
+                       const CanOff & can_off , const Rew & rewarded ,
+                       const Cost & cost , const Sum & sum ,
+                       const Tent & tent_step , Index t0 );
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- THE LABELS OF THE STATES -----------------------*/
@@ -639,7 +1299,7 @@ class ThermalUnitDPSolverBase : public Solver
  * thermal unit needs none, and all its states have label 0; a nuclear unit
  * labels its states by its mode, by how long it is still locked out from
  * modulating, by the band of its output and by the counters of the day
- * [see NuclearUnitExtDPSolver]. Each DP is the same for every unit: it only
+ * [see NuclearUnitRules]. Each DP is the same for every unit: it only
  * asks the methods below which labels exist, which moves leave an
  * on-state, how a label evolves across the off-states and which label is
  * at least as good as another one. Every move is a sliding minimum over its
@@ -651,6 +1311,14 @@ class ThermalUnitDPSolverBase : public Solver
  * taken at \f$ t \f$, i.e., the one entering \f$ t + 1 \f$; the same holds
  * for the label of an off-state.
  *  @{ */
+
+ /// true if the unit has rules on top of those of a thermal unit
+ /** True if the methods below are those of a derived unit, i.e., if the
+  * states carry labels and the moves out of them are not only the single
+  * move of a thermal unit; ThermalUnitDPSolver then prices its on-runs by
+  * the labelled economic dispatch [see ThermalUnitDPSolver]. The default
+  * false is that of a thermal unit. */
+ virtual bool has_labels( void ) const { return( false ); }
 
  /// the label that forbids a shut-down or a restart
  /** Returned by shut_label() when the unit cannot shut down after being on
@@ -733,8 +1401,9 @@ class ThermalUnitDPSolverBase : public Solver
   * into two states. This matters when the domains of the value functions
   * are narrow and shifted with respect to each other, e.g., with moves at
   * the full ramp; for a thermal unit, whose value functions span the whole
-  * reachable range, it is false. */
- virtual bool trim_domination( void ) const { return( false ); }
+  * reachable range, it is f_trim_dom, false unless the Solver sets it [see
+  * ThermalUnitExtDPSolver::intTrimDomination]. */
+ virtual bool trim_domination( void ) const { return( f_trim_dom ); }
 
  /// a lower bound on the cost of the moves into instant \p t
  /** Not larger than the cost of any move out of any label into \p t; the
@@ -828,7 +1497,37 @@ class ThermalUnitDPSolverBase : public Solver
  bool f_must_build{ false };    ///< commitment fixed ON, or design fixed to 1
  bool f_no_build{ false };      ///< the design variable is fixed to 0
 
+ /// whether the domination of a thermal unit trims [see trim_domination()]
+ bool f_trim_dom{ false };
+
  double eps{ 1e-10 };         ///< numerical tolerance
+
+ /// the reserve terms of the instants with no on predecessor [see
+ /// build_reserve_discounts()], and whether a reserve cost is negative
+ std::vector< PQFun > eff_disc;
+ std::vector< PQFun > eff_disc_su;  ///< the start-up variant of eff_disc
+ bool f_rewarded{ false };
+
+ /// the number of times the data have been loaded [see
+ /// load_common_parameters()], which tells the caches of what depends on
+ /// them, the labels included, whether they are still valid
+ unsigned long f_load_epoch{ 0 };
+
+ // -- the cost-to-go of build_ramp_ctg() ------------------------------- //
+ /// \f$ W_t \f$ for each instant t (empty vector if not computed, empty
+ /// PQFun if the relaxation has no completion at t)
+ std::vector< PQFun > f_wctg;
+ std::vector< double > f_wctg_off;  ///< the cost-to-go of an instant off
+ /// bound on the rounding of the \f$ W_t \f$ [see build_ramp_ctg()]
+ double f_wctg_eps{ 0 };
+
+ /// the cost-to-go of build_ramp_ctg() with the labels: f_lwctg[ t NL + l ]
+ /// is \f$ W^{on}_t( l ) \f$, NL = on_labels(), empty for the labels that
+ /// are not reached or have no completion, and f_lwctg_off[ t E + e ] is
+ /// \f$ W^{off}_t( e ) \f$, E = off_labels(), the label e entering t
+ std::vector< PQFun > f_lwctg;
+ std::vector< double > f_lwctg_off;
+ double f_lwctg_eps{ 0 };     ///< bound on their rounding
 
  // -- the recovered schedule ------------------------------------------ //
  // filled by the DP when it recovers the optimal schedule, and read by the
@@ -842,14 +1541,10 @@ class ThermalUnitDPSolverBase : public Solver
  std::vector< Index > U_lab;
  std::vector< int >   U_move;
 
- // -- reusable scratch for the PQ machinery --------------------------- //
- // static thread_local so the per-source sweeps of the parallel base
- // solver (parDP) can call sliding_min()/sliding_min_corr() concurrently
- // without racing on shared scratch; for the single-threaded run-length
- // solver the semantics are identical (one thread, storage merely recycled)
- static thread_local std::vector< PQFun > m_pqpool;  ///< spare PQFun storage
- static thread_local PQFun                m_raw;      ///< sliding_min scratch
- static thread_local PQFun                m_Fwin;  ///< shared by move_steps()
+ /// the scratch of the operations on PQFun that the Solver does itself,
+ /// those of the workers of ThermalUnitDPSolver being in their economic
+ /// dispatch solvers
+ Scratch f_scratch;
 
 /*--------------------------------------------------------------------------*/
 
@@ -858,29 +1553,6 @@ class ThermalUnitDPSolverBase : public Solver
 /*--------------------------------------------------------------------------*/
 
 };  // end( namespace SMSpp_di_unipi_it )
-
-/*--------------------------------------------------------------------------*/
-/*----------------- diagnostic profiling counters --------------------------*/
-/*--------------------------------------------------------------------------*/
-// Only compiled when TUEDPS_PROFILE > 0 (dev instrumentation, 0 in
-// production). These counters are shared by the reserve machinery /
-// sliding_min_corr() (ThermalUnitDPSolverBase.cpp) and compute()'s
-// cumulative PROF print (ThermalUnitExtDPSolver.cpp), so they need a single
-// storage across the two translation units; inline variables give exactly
-// one definition. Each of those two .cpp #defines TUEDPS_PROFILE *before*
-// including this header, so this block is compiled only there, and only
-// when profiling is on.
-
-#if defined( TUEDPS_PROFILE ) && TUEDPS_PROFILE
-namespace SMSpp_di_unipi_it
-{
- inline unsigned long g_smc = 0 , g_gmin = 0 , g_node = 0 ,
-                      g_Fsum = 0 , g_Fmax = 0 , g_pieces = 0 ,
-                      g_gmin_bite = 0 , g_smc_bite = 0 , g_fast = 0 ,
-                      g_param_calls = 0 , g_param_bad = 0 , g_param_pcs = 0;
- inline double g_param_maxdev = 0 , g_param_ormaxdev = 0 , g_gmin_maxdev = 0;
-}
-#endif
 
 #endif  /* ThermalUnitDPSolverBase.h included */
 
