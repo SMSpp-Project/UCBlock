@@ -10,14 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ThermalUnitExtDPSolver` (hence `NuclearUnitExtDPSolver`) has the int
-  parameters `intBoundPrune` (0: no bound, the states being removed by the
-  domination only; 1, the default, the bounds as they are) and
-  `intDomination` (0: a state is dominated only by one past the minimum up
-  time, as in Wuijts et al. (2021); 1, the default, also by one of an
-  older run that has not reached it yet), which together give the
-  run-length algorithm as it was published; the `TUDPBSCfg.txt` of the
-  unit test has it as a 9th Solver, `TUEDPCfg-vanilla.txt`
-- `ThermalUnitExtDPSolver` (hence `NuclearUnitExtDPSolver`) has the int
   parameters `intWCtg` (the cost-to-go that bounds the states: 0 none, 1,
   the default, that of the relaxation with the ramps, 2 also the one per
   label of a unit whose states carry labels, which a nuclear unit used
@@ -29,7 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one; default 0), which change the work of a solve but not its value (up
   to the rounding, with `intTrimDomination`), the schedule being possibly
   another one of the same value; with a log, a solve writes the counters
-  of its states on it
+  of its states on it; and `intBoundPrune` (0: no bound, the states being
+  removed by the domination only; 1, the default, the bounds as they are)
+  and `intDomination` (0: a state is dominated only by one past the minimum
+  up time, as in Wuijts et al. (2021); 1, the default, also by one of an
+  older run that has not reached it yet), which together give the
+  run-length algorithm as it was published; the `TUDPBSCfg.txt` of the
+  unit test has it as a 9th Solver, `TUEDPCfg-vanilla.txt`
 
 - `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) has the string
   parameter `strAStarScheme`, the best-first search of `intBoundPrune` 2:
