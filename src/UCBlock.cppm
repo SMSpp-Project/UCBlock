@@ -38,7 +38,6 @@ module;
 #include "NuclearUnitExtDPSolver.h"
 #include "OTSNetworkBlock.h"
 #include "SlackUnitBlock.h"
-#include "ThermalUnitDPSolver.h"
 #include "UCBlock.h"
 #include "UCBlockModel.h"
 
