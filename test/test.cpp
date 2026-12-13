@@ -17145,11 +17145,12 @@ static void test_nuclear_base_DP( void )
           "base DP: not two int parameters more than a Solver" );
    check( ext->get_num_int_par() ==
           Solver::idx_type( NuclearUnitExtDPSolver::intLastAlgParTUEDPS ) ,
-          "ext DP: not four int parameters more than a Solver" );
+          "ext DP: not six int parameters more than a Solver" );
    // the parameters of the run-length DP: names, defaults, read back
    const std::vector< std::pair< std::string , int > > xp = {
     { "intWCtg" , 1 } , { "intWCtgMinStates" , 4 } ,
-    { "intCBMinStates" , 0 } , { "intTrimDomination" , 0 } };
+    { "intCBMinStates" , 0 } , { "intTrimDomination" , 0 } ,
+    { "intBoundPrune" , 1 } , { "intDomination" , 1 } };
    for( const auto & [ name , dflt ] : xp ) {
     const auto k = ext->int_par_str2idx( name );
     check( ( k != Inf< Solver::idx_type >() ) &&

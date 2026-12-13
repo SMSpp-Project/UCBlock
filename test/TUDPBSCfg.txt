@@ -3,8 +3,9 @@
 #
 # BlockSolverConfig of a ThermalUnitBlock in the tests that compare every
 # dynamic programming Solver of the unit with a known optimum: the
-# run-length one, and the base one with the full pass and with each search
-# of its graph by the bounds [see TUDPCfg-*.txt]
+# run-length one, with its defaults and as in Wuijts et al. (2021) [see
+# TUEDPCfg-vanilla.txt], and the base one with the full pass and with each
+# search of its graph by the bounds [see TUDPCfg-*.txt]
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -13,7 +14,7 @@ BlockSolverConfig     # exact type of the Configuration object
 
 1  # the BlockSolverConfig is a "differential" one
 
-8  # number of (the names of) Solver in this BlockSolverConfig
+9  # number of (the names of) Solver in this BlockSolverConfig
 
 # now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
 ThermalUnitDPSolver    # name of 1st Solver
@@ -24,8 +25,9 @@ ThermalUnitDPSolver    # name of 5th Solver
 ThermalUnitDPSolver    # name of 6th Solver
 ThermalUnitDPSolver    # name of 7th Solver
 ThermalUnitDPSolver    # name of 8th Solver
+ThermalUnitExtDPSolver # name of 9th Solver
 
-8  # number of ComputeConfig in this BlockSolverConfig
+9  # number of ComputeConfig in this BlockSolverConfig
 
 # now all the ComputeConfig
 # 1st ComputeConfig, none: the defaults, the full pass - - - - - - - - - - -
@@ -51,6 +53,10 @@ ThermalUnitDPSolver    # name of 8th Solver
 
 # 8th ComputeConfig, the farm by synchronous rounds - - - - - - - - - - - -
 *TUDPCfg-kbfs.txt
+
+# 9th ComputeConfig, the run-length one with no bound and the domination of
+# Wuijts et al. (2021) - - - - - - - - - - - - - - - - - - - - - - - - - - -
+*TUEDPCfg-vanilla.txt
 
 # end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
 

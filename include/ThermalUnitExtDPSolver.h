@@ -461,6 +461,17 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    * prune_states()], as those of a NuclearUnitBlock always do; 0
    * (default): a state is only removed, when another one is not larger on
    * the whole of its domain. */
+  intBoundPrune ,     ///< whether the states are removed by bounds
+  /**< 1 (default): a state that no completion can take below a feasible
+   * schedule is removed, by the bound of the suffix and, as intCBMinStates
+   * and intWCtg say, by those of completion_bound() and of
+   * build_ramp_ctg(); 0: no bound, the states are only removed by the
+   * domination (intWCtg and intCBMinStates are then ignored). */
+  intDomination ,     ///< which states may dominate the others
+  /**< 1 (default): a state may be dominated by one of a run that reaches
+   * the minimum up time no later, i.e., either past the minimum up time or
+   * of a run-length not smaller; 0: only by one past the minimum up time,
+   * the rule of Wuijts et al. (2021). */
   intLastAlgParTUEDPS  ///< 1st allowed new int parameter for derived
                        ///< classes
   };
@@ -473,6 +484,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intWCtgMinStates ): f_wctg_min = value; return;
    case( intCBMinStates ): f_cb_min = value; return;
    case( intTrimDomination ): f_trim_dom = ( value != 0 ); return;
+   case( intBoundPrune ): f_bound_prune = ( value != 0 ); return;
+   case( intDomination ): f_dom_young = ( value != 0 ); return;
    }
   Solver::set_par( par , value );
   }
@@ -483,6 +496,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intWCtgMinStates ): return( f_wctg_min );
    case( intCBMinStates ): return( f_cb_min );
    case( intTrimDomination ): return( f_trim_dom ? 1 : 0 );
+   case( intBoundPrune ): return( f_bound_prune ? 1 : 0 );
+   case( intDomination ): return( f_dom_young ? 1 : 0 );
    }
   return( Solver::get_int_par( par ) );
   }
@@ -497,6 +512,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intWCtgMinStates ): return( 4 );
    case( intCBMinStates ): return( 0 );
    case( intTrimDomination ): return( 0 );
+   case( intBoundPrune ): return( 1 );
+   case( intDomination ): return( 1 );
    }
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -511,6 +528,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    return( intCBMinStates );
   if( name == "intTrimDomination" )
    return( intTrimDomination );
+  if( name == "intBoundPrune" )
+   return( intBoundPrune );
+  if( name == "intDomination" )
+   return( intDomination );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -518,7 +539,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   const override {
   static const std::string names[] = { "intWCtg" , "intWCtgMinStates" ,
                                        "intCBMinStates" ,
-                                       "intTrimDomination" };
+                                       "intTrimDomination" , "intBoundPrune" ,
+                                       "intDomination" };
   if( ( idx >= intWCtg ) && ( idx < intLastAlgParTUEDPS ) )
    return( names[ idx - intWCtg ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -711,6 +733,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  int f_wctg_mode{ 1 };  ///< intWCtg
  int f_wctg_min{ 4 };   ///< intWCtgMinStates
  int f_cb_min{ 0 };     ///< intCBMinStates
+ bool f_bound_prune{ true };  ///< intBoundPrune
+ bool f_dom_young{ true };    ///< intDomination
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >

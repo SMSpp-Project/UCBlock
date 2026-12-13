@@ -512,7 +512,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
                            std::vector< Index > & v_tau ,
                            std::vector< OnSlot > & v_on ,
                            std::vector< OnLink > & v_link ) {
-  if( f_ub >= TUEDPINF ) return;
+  if( ( ! f_bound_prune ) || ( f_ub >= TUEDPINF ) ) return;
   const double lev = f_ub + 1e-9 * std::max( 1.0 , std::abs( f_ub ) ) -
                      f_lbsuf[ t ];
   std::size_t out = 0;
@@ -628,11 +628,14 @@ void ThermalUnitExtDPSolver::run_DP( void )
   if( v_F.size() <= 1 )
    return;
   // j can do what i can if it reaches the minimum up time no later, the
-  // run-length only gating the shut-down
+  // run-length only gating the shut-down; with intDomination 0 only if it
+  // is past the minimum up time
   PruneCount cnt;
   prune_states( f_scratch , v_F ,
 		[ & ]( std::size_t i ) { return( v_link[ i ].lab ); } ,
 		[ & ]( std::size_t j , std::size_t i ) {
+		 if( ! f_dom_young )
+		  return( v_tau[ j ] >= mut );
 		 return( ! ( ( v_tau[ j ] < v_tau[ i ] ) &&
 			     ( v_tau[ j ] < mut ) ) ); } ,
 		[ & ]( std::size_t i , std::pair< double , double > m ) {
