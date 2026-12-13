@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ThermalUnitBlock` has the restricted DP formulation, the bit `DPRestr`
-  (524288) of the formulation int on top of the DP formulation (3), without
-  PCuts: it begins with the arcs of the path of the minimum commitment and
+  (524288) of the formulation int on top of the DP formulation (3): it
+  begins with the arcs of the path of the minimum commitment and
   of that of the unit always on (and, if no run out of the source of these
   is feasible, of the path by the first one that is, so that it is feasible
   whenever the DP formulation is), as dynamic Variable with their powers and
@@ -23,7 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DP formulation as the S2DW master; `get_Y_minus()`, `get_dp_y()`,
   `get_dp_ym()` and `is_dp_restricted()` give its arcs, and the unit test
   checks that with all the arcs the optimum and the continuous relaxation
-  are those of the DP formulation
+  are those of the DP formulation; with PCuts the quadratic cost is
+  charged on the z_t of the unit, as in the formulations by time, and each
+  new arc brings its z^{hk}_t, its term in the row that sums them into z_t
+  and its initial perspective cuts, so that the S2DW master of a unit with
+  quadratic cost is exact once the master solves its continuous relaxation
+  with the separation loop (`intRelaxIntVars` 2 of `MILPSolver`)
 
 - the data (version 2026-12-02b) hold also the cases of Man0euVRE as
   `SDDPBlock`s of pypsa2smspp at the capacities of their two-stage optimum,

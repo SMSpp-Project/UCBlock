@@ -13655,7 +13655,10 @@ static double relaxation_value( ThermalUnitBlock * tub )
  * being the optimum, as the costs are linear. The same with priced
  * primary and secondary reserves, whose rows of the runs make the
  * continuous relaxation that of the convex hull of the schedules also
- * when the reserve is worth more than the output. Last, a unit
+ * when the reserve is worth more than the output. The same with a
+ * quadratic cost and the perspective cuts (PCuts), whose variables
+ * \f$ z_t^{hk} \f$ and initial cuts the new arcs bring with them, the
+ * formulations being then those of the cuts. Last, a unit
  * on before the horizon whose runs out of the source of the two paths are
  * both infeasible, and another one is not: the first arcs keep a path by
  * the latter, and the restricted formulation is feasible. */
@@ -13663,7 +13666,7 @@ static double relaxation_value( ThermalUnitBlock * tub )
 static void test_thermal_DP_restricted( void )
 {
  const Index T = 6;
- auto make = []( int initUD , double initP , bool res ) {
+ auto make = []( int initUD , double initP , bool res , bool pc ) {
   std::vector< std::pair< std::string , std::vector< double > > > vecs = {
                             { "MinPower" , { 2 , 2 , 2 , 2 , 2 , 2 } } ,
                             { "MaxPower" , { 10 , 10 , 10 , 10 , 10 , 10 } } ,
@@ -13675,6 +13678,8 @@ static void test_thermal_DP_restricted( void )
                             { "ConstTerm" , { 6 , 6 , 6 , 6 , 6 , 6 } } ,
                             { "StartUpCost" , { 10 , 10 , 10 , 10 , 10 ,
                                                 10 } } };
+  if( pc )
+   vecs.push_back( { "QuadTerm" , { 0.5 , 0.3 , 0.4 , 0.2 , 0.6 , 0.1 } } );
   if( res ) {
    vecs.push_back( { "PrimaryRho" , { 0.2 , 0.2 , 0.3 , 0.2 , 0.2 , 0.3 } } );
    vecs.push_back( { "SecondaryRho" , { 0.1 , 0.2 , 0.1 , 0.2 , 0.1 ,
@@ -13691,18 +13696,23 @@ static void test_thermal_DP_restricted( void )
   };
  const auto sname = milp_solver( false );
 
- struct Init { int ud; double p; bool res; };
- for( const auto & init : std::vector< Init >{ { -3 , 0 , false } ,
-                                               { 5 , 4 , false } ,
-                                               { -3 , 0 , true } ,
-                                               { 5 , 4 , true } } ) {
+ struct Init { int ud; double p; bool res; bool pc; };
+ for( const auto & init : std::vector< Init >{ { -3 , 0 , false , false } ,
+                                               { 5 , 4 , false , false } ,
+                                               { -3 , 0 , true , false } ,
+                                               { 5 , 4 , true , false } ,
+                                               { -3 , 0 , false , true } ,
+                                               { 5 , 4 , true , true } } ) {
   const std::string what = "restricted DP formulation, InitUpDownTime " +
                            std::to_string( init.ud ) +
-                           ( init.res ? ", reserves" : "" );
-  auto full = make( init.ud , init.p , init.res );
-  auto tub = make( init.ud , init.p , init.res );
-  if( ( ! generate_from_file( full , "TUBCfg-DP.txt" ) ) ||
-      ( ! generate_from_file( tub , "TUBCfg-DPRestr.txt" ) ) ) {
+                           ( init.res ? ", reserves" : "" ) +
+                           ( init.pc ? ", perspective cuts" : "" );
+  auto full = make( init.ud , init.p , init.res , init.pc );
+  auto tub = make( init.ud , init.p , init.res , init.pc );
+  if( ( ! generate_from_file( full , init.pc ? "TUBCfg-DP-PC.txt"
+                                             : "TUBCfg-DP.txt" ) ) ||
+      ( ! generate_from_file( tub , init.pc ? "TUBCfg-DPRestr-PC.txt"
+                                            : "TUBCfg-DPRestr.txt" ) ) ) {
    check( false , what + ": cannot read the BlockConfig" );
    delete full;
    delete tub;

@@ -274,7 +274,7 @@ class ThermalUnitBlock : public UnitBlock
   * of the minimum commitment and that of the unit always on, and
   * generate_dynamic_variables() adds those of the paths of the schedules
   * it is given, with their powers and their rows. The bit is not kept in
-  * AR; it requires the DP formulation and does not allow PCuts. */
+  * AR; it requires the DP formulation. */
  static constexpr int DPRestr = 524288;
 
  /// the "three binaries" (3bin) formulation is used
@@ -579,9 +579,10 @@ class ThermalUnitBlock : public UnitBlock
   * the spinning reserves in the rows of the T formulation that bound the
   * active power, which tightens the continuous relaxation and does not
   * change the optimum; the bit 524288 (DPRestr), allowed only with the DP
-  * formulation and without PCuts (an exception is thrown otherwise), makes
-  * the DP formulation restricted: its arc variables \f$ y_\pm^{hk} \f$,
-  * the powers \f$ p_t^{hk} \f$ and the rows of each run are dynamic, only
+  * formulation (an exception is thrown otherwise), makes the DP
+  * formulation restricted: its arc variables \f$ y_\pm^{hk} \f$, the
+  * powers \f$ p_t^{hk} \f$, with PCuts the \f$ z_t^{hk} \f$, and the rows
+  * of each run are dynamic, only
   * the arcs of the path of the minimum commitment and of that of the unit
   * always on are there at first (those of runs that no power satisfies left
   * out, and a path by the first run out of the source that some power
@@ -1414,7 +1415,8 @@ class ThermalUnitBlock : public UnitBlock
  /** In the restricted DP formulation [see DPRestr], adds the arcs of the
   * path of the current commitment \f$ u \f$ that are not there yet, each
   * with its variable \f$ y_\pm^{hk} \f$, the powers \f$ p_t^{hk} \f$ of an
-  * on-arc and their rows, and then writes the path [see
+  * on-arc (and with PCuts its \f$ z_t^{hk} \f$) and their rows, and then
+  * writes the path [see
   * set_path_solution()]; nothing is added if \f$ u \f$ is fractional or is
   * not a path of the graph. It does nothing in any other formulation.
   *
@@ -1470,7 +1472,9 @@ class ThermalUnitBlock : public UnitBlock
   * formulations have the same Objective, with one exception: with PCuts the
   * quadratic term \f$ a_t ( p^{ac}_t )^2 \f$ is replaced by \f$ a_t z_t \f$
   * in the 3bin, T and pt formulations, by
-  * \f$ a_t \sum_{ (h,k) } z^{hk}_t \f$ in the DP one,
+  * \f$ a_t \sum_{ (h,k) } z^{hk}_t \f$ in the DP one (\f$ a_t z_t \f$ in
+  * the restricted DP one, \f$ z_t = \sum_{ (h,k) } z^{hk}_t \f$ being a
+  * row, so that a new arc changes the rows and not the Objective),
   * \f$ a_t \sum_{ h } z^h_t \f$ in the SU one,
   * \f$ a_t \sum_{ k } \tilde{z}^k_t \f$ in the SD one and
   * \f$ a_t \vartheta_t \f$ in the SUSD one (see
@@ -3011,7 +3015,19 @@ class ThermalUnitBlock : public UnitBlock
 /*--------------------------------------------------------------------------*/
  /// the variable \f$ z_t^{hk} \f$ of the \p j-th entry of v_Z_h_k
 
- ColVariable * dp_z( Index j ) { return( & v_cut_h_k[ j ] ); }
+ ColVariable * dp_z( Index j ) { return( v_dp_z[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// whether the variables of the perspective cuts in the Objective are
+ /// those of the instants, \f$ z_t \f$, rather than those of the arcs
+ /** True in the 3bin, T, pt and SUSD formulations and in the restricted DP
+  * one, false in the DP, SU and SD ones [see generate_objective()]. */
+
+ bool cut_by_time( void ) const {
+  const auto form = AR & FormMsk;
+  return( ( form == tbinForm ) || ( form == TForm ) || ( form == ptForm ) ||
+          ( form == SUSDForm ) || ( ( form == DPForm ) && f_dp_restricted ) );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// the position in v_P_h_k of the instant \p t of the \p i-th run of
@@ -3120,8 +3136,10 @@ class ThermalUnitBlock : public UnitBlock
  /// power, of each instant of the \p i-th run of v_Y_plus in the DP
  /// formulation, the rows 2 j and 2 j + 1 of the position j of the instant
  /// in v_P_h_k
+ /** In the restricted DP formulation the rows are in DPInitPC_Dyn, or in
+  * \p dst if it is not nullptr. */
 
- void dp_init_pc_rows( Index i );
+ void dp_init_pc_rows( Index i , DynRows * dst = nullptr );
 
 /*--------------------------------------------------------------------------*/
  /// the box \p lhs <= \p var <= \p rhs
@@ -3744,6 +3762,14 @@ class ThermalUnitBlock : public UnitBlock
  /// the perspective cuts variables for DP model
  std::vector< ColVariable > v_cut_h_k;
 
+ /// the perspective cuts variables of the restricted DP formulation,
+ /// dynamic
+ std::list< ColVariable > l_dp_z;
+
+ /// the perspective cuts variables of the DP formulation, those of
+ /// v_cut_h_k or of l_dp_z, in the order of v_Z_h_k
+ std::vector< ColVariable * > v_dp_z;
+
  /// the perspective cuts variables for SU model
  std::vector< ColVariable > v_cut_h;
 
@@ -3876,6 +3902,9 @@ class ThermalUnitBlock : public UnitBlock
 
  /// the SecondaryRho fraction rows of the restricted DP formulation
  DynRows DPSecondaryRho_Dyn;
+
+ /// the initial perspective cuts of the restricted DP formulation
+ DynRows DPInitPC_Dyn;
 
  /// the commitment bound constraints
  std::vector< ZOConstraint > Commitment_bound_Const;

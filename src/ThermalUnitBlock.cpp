@@ -193,6 +193,7 @@ ThermalUnitBlock::~ThermalUnitBlock()
  Constraint::clear( DPRampDown_Dyn.rows );
  Constraint::clear( DPPrimaryRho_Dyn.rows );
  Constraint::clear( DPSecondaryRho_Dyn.rows );
+ Constraint::clear( DPInitPC_Dyn.rows );
 
  Constraint::clear( Commitment_bound_Const );
  Constraint::clear( StartUp_Binary_bound_Const );
@@ -763,16 +764,12 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
   f_res_in_T = true;
   }
 
- // the restricted DP formulation, only with it and without the cuts
+ // the restricted DP formulation, only with it
  if( wf & DPRestr ) {
   if( ( wf & FormMsk ) != DPForm )
    throw( std::invalid_argument( "ThermalUnitBlock::generate_abstract_"
                                  "variables: DPRestr requires the DP "
                                  "formulation" ) );
-  if( f_cuts )
-   throw( std::invalid_argument( "ThermalUnitBlock::generate_abstract_"
-                                 "variables: DPRestr does not allow the "
-                                 "perspective cuts" ) );
   f_dp_restricted = true;
   }
 
@@ -988,10 +985,22 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
          std::make_pair( t , std::make_pair( v_Y_plus[ i ].first ,
                                              v_Y_plus[ i ].second ) ) );
 
-     v_cut_h_k.resize( v_Z_h_k.size() );
-     for( auto & var : v_cut_h_k )
-      var.set_type( ColVariable::kNonNegative );
-     add_static_variable( v_cut_h_k , "z_h_k_thermal" );
+     if( ! f_dp_restricted ) {
+      v_cut_h_k.resize( v_Z_h_k.size() );
+      for( auto & var : v_cut_h_k ) {
+       var.set_type( ColVariable::kNonNegative );
+       v_dp_z.push_back( & var );
+       }
+      add_static_variable( v_cut_h_k , "z_h_k_thermal" );
+      }
+     else {
+      l_dp_z.resize( v_Z_h_k.size() );
+      for( auto & var : l_dp_z ) {
+       var.set_type( ColVariable::kNonNegative );
+       v_dp_z.push_back( & var );
+       }
+      add_dynamic_variable( l_dp_z , "z_h_k_thermal" );
+      }
     }
    }
 
@@ -3175,10 +3184,14 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
   } else if( ( AR & FormMsk ) == DPForm ) {  // DP formulation- - - - - - - -
 
-   size_rows( Init_PC_Const , 2 * v_P_h_k.size() );
+   if( ! f_dp_restricted )
+    size_rows( Init_PC_Const , 2 * v_P_h_k.size() );
 
    for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
     dp_init_pc_rows( i );
+
+   if( f_dp_restricted )
+    add_dyn_rows( DPInitPC_Dyn , "Init_PC_DP_Thermal" );
   }
 
   if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SUSDForm )
@@ -3780,7 +3793,7 @@ void ThermalUnitBlock::dp_rho_rows( Index i , DynRows * dstp ,
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::dp_init_pc_rows( Index i )
+void ThermalUnitBlock::dp_init_pc_rows( Index i , DynRows * dst )
 {
  for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j )
   for( Index c = 0 ; c <= 1 ; ++c ) {
@@ -3792,8 +3805,15 @@ void ThermalUnitBlock::dp_init_pc_rows( Index i )
    if( j < v_Z_h_k.size() )
     vars.push_back( std::make_pair( dp_z( j ) , -1.0 ) );
    vars.push_back( std::make_pair( dp_y( i ) , -std::pow( value , 2 ) ) );
-   put_row( Init_PC_Const , 2 * j + c , std::move( vars ) ,
-            -Inf< double >() , 0.0 );
+   if( f_dp_restricted ) {
+    auto key = dp_key( i , t );
+    key.push_back( int( c ) );
+    put_dyn_row( dst ? * dst : DPInitPC_Dyn , std::move( key ) ,
+                 std::move( vars ) , -Inf< double >() , 0.0 );
+    }
+   else
+    put_row( Init_PC_Const , 2 * j + c , std::move( vars ) ,
+             -Inf< double >() , 0.0 );
    }
  }
 
@@ -3981,7 +4001,8 @@ void ThermalUnitBlock::dp_add_arcs(
 
  // the arcs, their Variable and the powers of the runs join after those
  // there are, so that the positions of these do not change
- std::list< ColVariable > ny , nym , np , npr , nsr;
+ std::list< ColVariable > ny , nym , np , npr , nsr , nz;
+ const bool cuts = AR & PCuts;
  for( const auto & a : on ) {
   const Index i = v_Y_plus.size();
   m_on_arc[ a ] = i;
@@ -3995,6 +4016,11 @@ void ThermalUnitBlock::dp_add_arcs(
     v_P_arc.push_back( i );
     np.emplace_back( nullptr , ColVariable::kNonNegative );
     v_dp_p.push_back( & np.back() );
+    if( cuts ) {
+     v_Z_h_k.push_back( std::make_pair( t , a ) );
+     nz.emplace_back( nullptr , ColVariable::kNonNegative );
+     v_dp_z.push_back( & nz.back() );
+     }
     if( ! v_primary_spinning_reserve.empty() ) {
      npr.emplace_back( nullptr , ColVariable::kNonNegative );
      v_dp_pr.push_back( & npr.back() );
@@ -4022,6 +4048,8 @@ void ThermalUnitBlock::dp_add_arcs(
  add_dynamic_variables( l_dp_y , ny , nAM );
  add_dynamic_variables( l_dp_ym , nym , nAM );
  add_dynamic_variables( l_dp_p , np , nAM );
+ if( cuts )
+  add_dynamic_variables( l_dp_z , nz , nAM );
  if( ! v_primary_spinning_reserve.empty() )
   add_dynamic_variables( l_dp_pr , npr , nAM );
  if( ! v_secondary_spinning_reserve.empty() )
@@ -4045,6 +4073,9 @@ void ThermalUnitBlock::dp_add_arcs(
    const Index k = v_Y_plus[ i ].second;
    for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j )
     put( Eq_ActivePower_Const[ v_P_h_k[ j ].first ] , dp_p( j ) , -1.0 );
+   if( cuts )
+    for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j )
+     put( Eq_PC_Const[ v_P_h_k[ j ].first ] , dp_z( j ) , -1.0 );
    for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
     const Index t = v_P_h_k[ j ].first;
     if( ! v_dp_pr.empty() )
@@ -4080,12 +4111,14 @@ void ThermalUnitBlock::dp_add_arcs(
    };
   const bool rup = has( DPRampUp_Dyn );
   const bool rdn = has( DPRampDown_Dyn );
-  DynRows mn , mx , ru , rd , rp , rs;
+  DynRows mn , mx , ru , rd , rp , rs , pc;
   for( Index i = first_on ; i < v_Y_plus.size() ; ++i ) {
    Index r = 0;
    dp_min_power_rows( i , & mn );
    dp_max_power_rows( i , & mx );
    dp_rho_rows( i , & rp , & rs );
+   if( cuts )
+    dp_init_pc_rows( i , & pc );
    if( rup )
     dp_ramp_rows( i , true , r , & ru );
    if( rdn )
@@ -4106,6 +4139,8 @@ void ThermalUnitBlock::dp_add_arcs(
    join( DPPrimaryRho_Dyn , rp );
   if( ! v_dp_sr.empty() )
    join( DPSecondaryRho_Dyn , rs );
+  if( cuts )
+   join( DPInitPC_Dyn , pc );
   }
 
  close_channel( par2chnl( nAM ) );  // at the end close the channel
@@ -4781,13 +4816,15 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
  if( AR & PCuts ) {
   // add the perspective cuts variables - - - - - - - - - - - - - - - - - - -
   // tbin, T and pt formulations- - - - - - - - - - - - - - - - - - - - - - -
+  // and restricted DP formulation, whose z_t = \sum z^{hk}_t is a row
   if( ( AR & FormMsk ) == tbinForm || ( AR & FormMsk ) == TForm ||
-   ( AR & FormMsk ) == ptForm )
+      ( AR & FormMsk ) == ptForm ||
+      ( ( ( AR & FormMsk ) == DPForm ) && f_dp_restricted ) )
    for( Index t = 0 ; t < f_time_horizon ; ++t )
     vars.push_back( std::make_tuple( &v_cut[ t ] ,
                                      v_QuadTerm[ t ] , 0.0 ) );
   // DP formulation - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-  if( ( AR & FormMsk ) == DPForm )
+  if( ( ( AR & FormMsk ) == DPForm ) && ( ! f_dp_restricted ) )
    for( Index i = 0 ; i < v_Z_h_k.size() ; ++i )
     vars.push_back( std::make_tuple( dp_z( i ) ,
                                      v_QuadTerm[ v_Z_h_k[ i ].first ] ,
@@ -4908,6 +4945,7 @@ bool ThermalUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
   && ColVariable::is_feasible( l_dp_y , tol )
   && ColVariable::is_feasible( l_dp_ym , tol )
   && ColVariable::is_feasible( l_dp_p , tol )
+  && ColVariable::is_feasible( l_dp_z , tol )
   && ColVariable::is_feasible( v_pr_h_k , tol )
   && ColVariable::is_feasible( v_sr_h_k , tol )
   && ColVariable::is_feasible( l_dp_pr , tol )
@@ -4993,8 +5031,8 @@ bool ThermalUnitBlock::is_sol_feasible_physical( void ) const
 			 & v_abs_ref_schedule } )
   if( fixed( *v ) )
    return( false );
- for( const auto * l : { & l_dp_y , & l_dp_ym , & l_dp_p , & l_dp_pr ,
-                         & l_dp_sr } )
+ for( const auto * l : { & l_dp_y , & l_dp_ym , & l_dp_p , & l_dp_z ,
+                         & l_dp_pr , & l_dp_sr } )
   if( fixed( *l ) )
    return( false );
 
@@ -6609,8 +6647,7 @@ void ThermalUnitBlock::set_quad_term( MF_dbl_sp values ,
    const Index dpos = cut_section_start();
    const auto form = AR & FormMsk;
 
-   if( ( form == tbinForm ) || ( form == TForm ) ||
-       ( form == ptForm ) || ( form == SUSDForm ) ) {
+   if( cut_by_time() ) {
     // time-indexed cut variables
     Subset tmps = subset_add( subset , dpos );
     DQuadFunction::Vec_FunctionValue tmplv( svalues );
@@ -6736,8 +6773,7 @@ void ThermalUnitBlock::set_quad_term( MF_dbl_sp values ,
    const Index dpos = cut_section_start();
    const auto form = AR & FormMsk;
 
-   if( ( form == tbinForm ) || ( form == TForm ) ||
-       ( form == ptForm ) || ( form == SUSDForm ) ) {
+   if( cut_by_time() ) {
     // time-indexed cut variables
     DQuadFunction::Vec_FunctionValue tmplv( svalues );
     static_cast< DQuadFunction * >( objective.get_function()
@@ -7707,7 +7743,7 @@ void ThermalUnitBlock::set_path_solution( void )
     agg[ e.first ].get_value() : 0 );
    }
   }
- for( Index j = 0 ; j < v_cut_h_k.size() ; ++j ) {
+ for( Index j = 0 ; j < v_dp_z.size() ; ++j ) {
   const auto & e = v_Z_h_k[ j ];
   dp_z( j )->set_value(
    run_hk( e.first , e.second.first , e.second.second ) ? sq( e.first ) : 0 );
@@ -7997,8 +8033,7 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    gl = gr;
    const auto form = AR & FormMsk;
 
-   if( ( form == tbinForm ) || ( form == TForm ) ||
-       ( form == ptForm ) || ( form == SUSDForm ) ) {
+   if( cut_by_time() ) {
     // time-indexed cut variables
     gr += th;
     if( l < gr ) {
@@ -8305,8 +8340,7 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    gl = gr;
    const auto form = AR & FormMsk;
 
-   if( ( form == tbinForm ) || ( form == TForm ) ||
-       ( form == ptForm ) || ( form == SUSDForm ) ) {
+   if( cut_by_time() ) {
     // time-indexed cut variables
     gr += th;
     if( *l < gr ) {
