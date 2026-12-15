@@ -462,6 +462,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   oracle; the optimum is unchanged, as are the formulation without
   reserves and the other formulations
 
+- `NuclearUnitDPSolver` (and the `NuclearUnitExtDPSolver` that uses the
+  same bound) no longer prunes the optimal schedule with `intBoundPrune` 1
+  or 2 when a start-up is capped at the minimum power, or an instant has
+  equal minimum and maximum power: the cost-to-go with the labels kept
+  such a single point as an empty domain, and hence was not a lower bound;
+  the unit test has the unit where it showed as the case "nuclear, bounds"
+
 - `ThermalUnitBlock::set_solution()` leaves as they are the start-up and
   shut-down variables that the initial state fixes, instead of writing on
   them the value derived from the commitments, which a point that is not

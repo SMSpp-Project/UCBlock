@@ -1443,6 +1443,33 @@ static void test_DP_nuclear( void )
 	       "nuclear, locked at 0" );
  delete tub;
 
+ // a unit that once went wrong with intBoundPrune: on at 2 since 4
+ // instants, the cheapest at the last instant
+ d = TUData();
+ d.nuclear = true;
+ d.T = 4;
+ d.minP = 2;
+ d.maxP = 7;
+ d.ru = 7;
+ d.rd = 2;
+ d.su = 2;
+ d.sd = 7;
+ d.initUD = 4;
+ d.initP = 2;
+ d.minUp = 4;
+ d.minDown = 1;
+ d.modT = 2;
+ d.initMod = 2;
+ d.mru = 5;
+ d.mrd = 1;
+ d.lin = { 0 , 2 , 2 , -5 };
+ d.cnst = { 5 , 2 , 1 , 0 };
+ d.suc = { 7 , 6 , 5 , 4 };
+ tub = new_TU( d );
+ check_all_DP( tub , brute_force( d , std::vector< int >( d.T , -1 ) ) ,
+	       "nuclear, bounds" );
+ delete tub;
+
  for( int i = 0 ; i < 80 ; ++i ) {
   auto r = random_TU( false );
   r.nuclear = true;
