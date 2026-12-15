@@ -892,7 +892,11 @@ void ThermalUnitDPSolverBase::sliding_min(
  raw.clear();
  raw.reserve( F.size() * 2 + 1 );
 
- // (1) left-shifted pieces: portions of F with q <= p_star.
+ // (1) left-shifted pieces: the portions of F with q <= p_star, cut at
+ // p_star exactly, so that no piece of F that ends within the rounding of
+ // p_star, a sliver that the shifts of the previous instants may leave,
+ // overlaps the flat piece (2): the pieces of the output must not overlap,
+ // as the operations that walk them in order [see not_larger()] assume.
  // The substitution q = p_t + ramp_down implies that the interval
  // [pc.left, pc.right] of the original variable q maps to
  // [pc.left - ramp_down, pc.right - ramp_down] of the new variable p_t,
@@ -902,22 +906,13 @@ void ThermalUnitDPSolverBase::sliding_min(
  //        = alfa p_t^2 + (2 alfa rd + beta) p_t
  //          + (alfa rd^2 + beta rd + gamma)
  for( const auto & pc : F ) {
-  double a = pc.left , b = pc.right;
-  if( b <= p_star + tol ) {
-   // piece entirely to the left of (or touching) p_star: shift whole piece
+  const double a = pc.left , b = std::min( pc.right , p_star );
+  if( b > a ) {
    double na = pc.alfa;
    double nb = 2 * pc.alfa * ramp_down + pc.beta;
    double nc = pc.alfa * ramp_down * ramp_down +
                pc.beta * ramp_down + pc.gamma;
    raw.push_back( { na , nb , nc , a - ramp_down , b - ramp_down } );
-   }
-  else if( a < p_star - tol ) {
-   // piece straddles p_star: keep only the left portion [a, p_star]
-   double na = pc.alfa;
-   double nb = 2 * pc.alfa * ramp_down + pc.beta;
-   double nc = pc.alfa * ramp_down * ramp_down +
-               pc.beta * ramp_down + pc.gamma;
-   raw.push_back( { na , nb , nc , a - ramp_down , p_star - ramp_down } );
    }
   }
 
@@ -928,28 +923,20 @@ void ThermalUnitDPSolverBase::sliding_min(
  if( ramp_up > tol || ramp_down > tol )
   raw.push_back( { 0 , 0 , f_star , p_star - ramp_down , p_star + ramp_up } );
 
- // (3) right-shifted pieces: portions of F with q >= p_star.
- // Symmetric to (1), with substitution q = p_t - ramp_up:
+ // (3) right-shifted pieces: the portions of F with q >= p_star, cut at
+ // p_star exactly as in (1). Symmetric to (1), with substitution
+ // q = p_t - ramp_up:
  //   F(q) = alfa (p_t - ru)^2 + beta (p_t - ru) + gamma
  //        = alfa p_t^2 + (-2 alfa ru + beta) p_t
  //          + (alfa ru^2 - beta ru + gamma)
  for( const auto & pc : F ) {
-  double a = pc.left , b = pc.right;
-  if( a >= p_star - tol ) {
-   // piece entirely to the right of (or touching) p_star
+  const double a = std::max( pc.left , p_star ) , b = pc.right;
+  if( b > a ) {
    double na = pc.alfa;
    double nb = - 2 * pc.alfa * ramp_up + pc.beta;
    double nc = pc.alfa * ramp_up * ramp_up -
                pc.beta * ramp_up + pc.gamma;
    raw.push_back( { na , nb , nc , a + ramp_up , b + ramp_up } );
-   }
-  else if( b > p_star + tol ) {
-   // straddling piece: keep only the right portion [p_star, b]
-   double na = pc.alfa;
-   double nb = - 2 * pc.alfa * ramp_up + pc.beta;
-   double nc = pc.alfa * ramp_up * ramp_up -
-               pc.beta * ramp_up + pc.gamma;
-   raw.push_back( { na , nb , nc , p_star + ramp_up , b + ramp_up } );
    }
   }
 

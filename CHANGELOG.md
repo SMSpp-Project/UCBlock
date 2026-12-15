@@ -422,6 +422,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NuclearUnitExtDPSolver` with `intWCtg` 2 no longer misses the optimum
+  of a nuclear unit after some rounds of changes of its costs (by 2.4e-4
+  on a unit of 48 instants): the sliding minimum of the dynamic
+  programming Solvers of `ThermalUnitBlock` shifted whole a piece of the
+  value function that ends within 1e-12 of its minimiser, a sliver that
+  the rounding leaves where two pieces meet, which then overlapped the flat
+  part of the result, and on overlapping pieces the domination of the
+  states, which walks them in order, removed from a state a part of its
+  domain that holds the optimal schedule; the pieces are cut at the
+  minimiser exactly, which concerns `ThermalUnitExtDPSolver`, the economic
+  dispatches of `NuclearUnitDPSolver` and the cost-to-go of
+  `build_ramp_ctg()`, and the unit test has the case of a sliver on either
+  side of the minimiser
+
 - `NuclearUnitDPSolver` (and the `NuclearUnitExtDPSolver` that uses the
   same bound) no longer prunes the optimal schedule with `intBoundPrune` 1
   or 2 when a start-up is capped at the minimum power, or an instant has

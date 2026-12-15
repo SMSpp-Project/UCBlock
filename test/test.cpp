@@ -1431,6 +1431,58 @@ static void test_DP_nuclear( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the sliding minimum of the DP Solvers on a function with a sliver
+
+/// the protected helpers of ThermalUnitDPSolverBase that the test calls
+struct DPBaseProbe : public ThermalUnitDPSolverBase {
+ using ThermalUnitDPSolverBase::PQFun;
+ using ThermalUnitDPSolverBase::Scratch;
+ using ThermalUnitDPSolverBase::eval;
+ using ThermalUnitDPSolverBase::sliding_min;
+ };
+
+// a piece of F narrower than the rounding of its minimiser, which the
+// shifts of the instants leave where two pieces meet, must not overlap the
+// flat part of the sliding minimum: the domination of the states walks the
+// pieces in order, and on overlapping ones it once removed the optimal
+// schedule of a nuclear unit (NuclearUnitExtDPSolver with intWCtg 2)
+
+static void test_DP_sliding_min_sliver( void )
+{
+ using PQFun = DPBaseProbe::PQFun;
+ // ( x - 1 )^2 with a sliver of 1e-13 right of its minimiser, and the same
+ // with the sliver on its left
+ const double w = 1e-13;
+ const std::vector< std::pair< std::string , PQFun > > cases = {
+  { "right" , { { 1 , -2 , 1 , 0 , 1 } , { 0 , 1e-3 , -1e-3 , 1 , 1 + w } ,
+                { 1 , -2 , 1 , 1 + w , 3 } } } ,
+  { "left" , { { 1 , -2 , 1 , -1 , 1 - w } , { 0 , -1e-3 , 1e-3 , 1 - w , 1 } ,
+               { 1 , -2 , 1 , 1 , 2 } } } };
+ for( const auto & [ side , F ] : cases ) {
+  DPBaseProbe::Scratch scr;
+  PQFun G;
+  DPBaseProbe::sliding_min( scr , F , 2 , 1.5 , -5 , 8 , G );
+  const auto what = "sliding minimum, sliver " + side + " of the minimiser";
+  bool ordered = ! G.empty();
+  for( std::size_t k = 0 ; k < G.size() ; ++k )
+   if( ( G[ k ].right < G[ k ].left ) ||
+       ( ( k > 0 ) && ( G[ k ].left < G[ k - 1 ].right ) ) )
+    ordered = false;
+  check( ordered , what + ": overlapping pieces" );
+  // min{ F( q ) : p - 2 <= q <= p + 1.5 }, on a grid of q with its ends
+  for( double p = -3 ; p <= 5 ; p += 0.25 ) {
+   const double ql = std::max( p - 2 , F.front().left );
+   const double qr = std::min( p + 1.5 , F.back().right );
+   double v = INF;
+   for( int k = 0 ; ( ql <= qr ) && ( k <= 4000 ) ; ++k )
+    v = std::min( v , DPBaseProbe::eval( F , ql + ( qr - ql ) * k / 4000 ) );
+   check( close( DPBaseProbe::eval( G , p ) , v , 1e-5 ) ,
+          what + ": wrong value at " + str( p ) );
+   }
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /*------------------- THE CHECK OF A SCHEDULE IN A Solution ----------------*/
 /*--------------------------------------------------------------------------*/
 /// a schedule against the fixed Variable of the unit, and a nuclear one
@@ -20440,6 +20492,7 @@ int main( int argc , char ** argv )
   test_DP_set_min_up_down();
   test_DP_clamped_min_up_down();
   test_DP_nuclear();
+  test_DP_sliding_min_sliver();
   test_sol_feasible();
   test_thermal_3bin_max_power();
   test_thermal_data_checks();
