@@ -186,6 +186,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when some of them are negative, so that it is lower and the bounding
   removes more states; the values are the same
 
+- the domination of `ThermalUnitExtDPSolver` does not compare two on-states
+  that reach an instant by the same move of window { 0 } (the stable move
+  of a nuclear unit whose output is constant between two modulations) out
+  of states that keep their domains and could be compared at the previous
+  instant without being trimmed there, which compare as those did; the
+  states kept are the same up to the rounding, with about a third fewer
+  pairs compared on the nuclear units of 672 and 2976 periods of the study
+  (`prune_states()` of `ThermalUnitDPSolverBase` takes the pairs to skip)
+
 - the search of `intBoundPrune` 2 of `ThermalUnitDPSolver` is the
   best-first search of `strAStarScheme` on the graph, whose expansion of an
   on node solves its economic dispatches with the budget of the search, in
