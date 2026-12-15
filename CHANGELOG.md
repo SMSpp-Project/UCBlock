@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the data (version 2026-12-15) hold in `1UC_Data/edf` the test `Block`s
+  of the nuclear unit of EDF, each unit alone as a `NuclearUnitBlock` whose
+  `LinearTerm` carries the price signal on which EDF gives its expected
+  output (`edf_<case>.nc4`, with `edf_mindown_p2.nc4` the unit of mindown on
+  the prices of mindown2); the files of 2026-12-02b are unchanged
+
 - `ThermalUnitExtDPSolver` (hence `NuclearUnitExtDPSolver`) has the int
   parameters `intWCtg` (the cost-to-go that bounds the states: 0 none, 1,
   the default, that of the relaxation with the ramps, 2 also the one per
