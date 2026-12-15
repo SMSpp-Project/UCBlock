@@ -207,6 +207,8 @@ void ThermalUnitDPSolverBase::compute_t_init( void )
 
 double ThermalUnitDPSolverBase::design_value( double v )
 {
+ f_raw_value = v;
+
  // the reactive power, separable from the schedule: the end of the box
  // that minimises the cost of each instant
  double Q_star = 0;
@@ -2678,40 +2680,13 @@ void ThermalUnitDPSolverBase::recover_schedule( std::vector< double > & p ,
   }
 
  // spinning reserve variables (if present): the optimal pr/sr provision
- // given the active power P[i]. The reserve band must be the SAME the DP
- // priced, or the recovered solution would disagree with the reported
- // optimal value: the residual-ramp band H = min( capacity band , ramp
- // room ). The capacity band uses the cap that matches the period's role in
- // its on-interval (bound_on at a start-up, bound_down[i+1] at a shut-down,
- // max_power at an interior / on-to-end period); at an interior transition
- // (both i-1 and i on) it is intersected with the ramp tent around the
- // scheduled move, exactly as the on->on transition (sliding_min_corr) does,
- // and at i == 0 with the unit on before the horizon with the ramp left
- // after the move from InitialPower. No ramp term at a start-up
- auto res_band = [ & ]( Index i ) -> double {
-  if( ! ( built && U[ i ] ) )
-   return( 0.0 );                                    // off: no reserve
-  const bool is_su = ( i == 0 ) ? ( init_up_down_time <= 0 )
-                                : ( ! U[ i - 1 ] );
-  double cap = is_su ? double( bound_on[ i ] )       // start-up
-                     : max_power[ i ];               // interior / on-to-end
-  if( ( i + 1 < time_horizon ) && ( ! U[ i + 1 ] ) &&
-      ( bound_down[ i + 1 ] < cap ) )
-   cap = bound_down[ i + 1 ];                        // shut-down (off at i+1),
-                                                     // also after a start-up
-  // capacity band
-  double H = std::min( P[ i ] - min_power[ i ] , cap - P[ i ] );
-  if( i ? bool( U[ i - 1 ] ) : ( init_up_down_time > 0 ) ) {
-   // interior transition, or the move from InitialPower at 0
-   const double d = P[ i ] - ( i ? P[ i - 1 ] : initial_power );
-   H = std::min( H , std::min( delta_ramp_up[ i ] - d ,
-                               delta_ramp_down[ i ] + d ) );
-   }
-  return( std::max( H , 0.0 ) );
-  };
-
- for( Index i = 0 ; i < time_horizon ; ++i )
-  reserve_alloc_band( i , p[ i ] , res_band( i ) , pr[ i ] , sr[ i ] );
+ // given the active power P[i], in the band the DP priced [see
+ // reserve_band()], or the recovered solution would disagree with the
+ // reported optimal value; none where the unit is off
+ for( Index i = 0 ; i < time_horizon ; ++i ) {
+  const double H = ( built && U[ i ] ) ? reserve_band( i , P , U ) : 0.0;
+  reserve_alloc_band( i , p[ i ] , H , pr[ i ] , sr[ i ] );
+  }
 
  // reactive power variables (AC instances): q[t] in [ Qmin(t) , Qmax(t) ] is
  // separable from the DP; under a dualizing Solver it carries the linear
@@ -2743,6 +2718,33 @@ void ThermalUnitDPSolverBase::recover_schedule( std::vector< double > & p ,
    }
 
  }  // end( ThermalUnitDPSolverBase::recover_schedule )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::reserve_band( Index i ,
+                                              const std::vector< double > & p ,
+                                              const std::vector< bool > & u )
+ const
+{
+ const bool is_su = ( i == 0 ) ? ( init_up_down_time <= 0 )
+                               : ( ! u[ i - 1 ] );
+ double cap = is_su ? double( bound_on[ i ] )       // start-up
+                    : max_power[ i ];               // interior / on-to-end
+ if( ( i + 1 < time_horizon ) && ( ! u[ i + 1 ] ) &&
+     ( bound_down[ i + 1 ] < cap ) )
+  cap = bound_down[ i + 1 ];                        // shut-down (off at i+1),
+                                                    // also after a start-up
+ // capacity band
+ double H = std::min( p[ i ] - min_power[ i ] , cap - p[ i ] );
+ if( i ? bool( u[ i - 1 ] ) : ( init_up_down_time > 0 ) ) {
+  // interior transition, or the move from InitialPower at 0
+  const double d = p[ i ] - ( i ? p[ i - 1 ] : initial_power );
+  H = std::min( H , std::min( delta_ramp_up[ i ] - d ,
+                              delta_ramp_down[ i ] + d ) );
+  }
+ return( std::max( H , 0.0 ) );
+
+ }  // end( ThermalUnitDPSolverBase::reserve_band )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2933,6 +2935,17 @@ void ThermalUnitDPSolverBase::process_modifications( void )
 {
  bool reload = false;
 
+ // the Modifications are processed by reading the new data in the Block,
+ // hence under its read lock, released however the method ends; the reload
+ // takes it again, which is allowed to the thread that has it
+ Block * lb = ( f_Block && ( ! f_Block->is_owned_by( f_id ) ) ) ? f_Block
+                                                               : nullptr;
+ if( lb && ( ! lb->read_lock() ) )
+  throw( std::runtime_error( classname() +
+                             "::process_modifications: unable to lock the "
+                             "Block." ) );
+ ReadUnlock unlock{ lb };
+
  // note: since processing the Modification is fast, we don't bother with
  // being nice to other processes and do it all with v_mod under lock
   // try to acquire lock, spin on failure
@@ -3001,12 +3014,12 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
 
     case( ThermalUnitBlockMod::eSetSUC ):
      startup_costs = b->get_start_up_cost();
-     invalidate( eStructure );
+     invalidate( eFixedCosts );
      return( false );
 
     case( ThermalUnitBlockMod::eSetSDC ):
      shutdown_costs = b->get_shut_down_cost();
-     invalidate( eStructure );
+     invalidate( eFixedCosts );
      return( false );
 
     case( ThermalUnitBlockMod::eSetLinT ):
@@ -3021,7 +3034,7 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
 
     case( ThermalUnitBlockMod::eSetConstT ):
      retrieve_term( const_term , b->get_const_term() );
-     invalidate( eStructure );
+     invalidate( eFixedCosts );
      return( false );
 
     case( ThermalUnitBlockMod::eSetPrSpResCost ):
@@ -3049,20 +3062,21 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
       retrieve_term( reactive_linear_term , b->get_reactive_linear_term() );
       fill_reactive_delta();
       }
-     invalidate( eStructure );
+     invalidate( eFixedCosts );
      return( false );
 
     case( ThermalUnitBlockMod::eSetInvCost ): {
      // the cost of the design (investment) variable has (possibly) changed,
      // e.g. because a dualizing Solver pushed a multiplier into its
-     // Objective coefficient. Refresh the copy from get_design_cost(); only
-     // invalidate the cached state when the value actually changed, since
-     // this is issued whenever the Objective is touched (the design index
-     // is always in range)
+     // Objective coefficient. Refresh the copy from get_design_cost(); it
+     // only enters the value of the schedule [see design_value()], which is
+     // done again only when the cost actually changed, since this is issued
+     // whenever the Objective is touched (the design index is always in
+     // range)
      auto nc = b->get_design_cost();
      if( nc != design_cost ) {
       design_cost = nc;
-      invalidate( eStructure );
+      invalidate( eDesign );
       }
      return( false );
      }

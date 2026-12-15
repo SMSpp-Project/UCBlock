@@ -356,6 +356,8 @@ class ThermalUnitDPSolverBase : public Solver
  /// what a Modification changes [see invalidate()]
  enum change_kind {
   eCosts ,      ///< the costs of the power at each instant
+  eFixedCosts , ///< the start-up, shut-down, constant and reactive costs
+  eDesign ,     ///< the cost of building the unit [see design_value()]
   eStructure ,  ///< anything else the DP is built on
   eHistory      ///< the initial state or the fixings
   };
@@ -372,7 +374,9 @@ class ThermalUnitDPSolverBase : public Solver
 
  /// what the DP has computed is invalid after a change of the kind \p what
  /** Called by guts_of_process_modifications() after it has read the new
-  * data: each DP drops the stages that depend on them. */
+  * data: each DP drops the stages that depend on them. With eDesign the
+  * schedule found stays optimal, and only its value changes, which is
+  * design_value() of f_raw_value. */
  virtual void invalidate( change_kind what ) = 0;
 
  /// process the queue of Modifications
@@ -521,6 +525,18 @@ class ThermalUnitDPSolverBase : public Solver
   * reserves in \p pr and \p sr and returns \f$ g_t( p , H ) \f$. */
  double reserve_alloc_band( Index t , double p , double H ,
                             double & pr , double & sr ) const;
+
+ /// the reserve band of the on instant \p i of the schedule \p p , \p u
+ /** The band \f$ H \f$ of (3) at the power \p p [ i ] of the schedule:
+  * the room of the power below the cap of the role of \p i in its on-run
+  * (\f$ P^{su}_i \f$ at a start-up, \f$ P^{sd}_{i+1} \f$ if it shuts down
+  * at \p i + 1, \f$ P^{mx}_i \f$ otherwise) and above \f$ P^{mn}_i \f$,
+  * narrowed by the ramps of the move from the power at \p i - 1, or from
+  * InitialPower at 0, if the unit is on there; it is the band the DP
+  * prices, hence that of the reserves of the schedule it recovers [see
+  * recover_schedule()], and it is never negative. */
+ double reserve_band( Index i , const std::vector< double > & p ,
+                      const std::vector< bool > & u ) const;
 
  /// the reserve term of an instant with no ramp coupling, as a PQFun
  /** Returns the convex piecewise linear function
@@ -1483,6 +1499,8 @@ class ThermalUnitDPSolverBase : public Solver
  // -- design (investment) --------------------------------------------- //
  bool   has_design{ false };  ///< true iff the unit has an investment cost
  double design_cost{ 0 };     ///< design variable objective coefficient
+ /// the value of the best schedule last given to design_value()
+ double f_raw_value{ TUEDPINF };
  bool   design_on{ false };   ///< the design decision computed by run_DP()
 
  // -- fixed Variable handling ----------------------------------------- //

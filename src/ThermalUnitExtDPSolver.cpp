@@ -148,8 +148,18 @@ void ThermalUnitExtDPSolver::load_parameters( void )
 
 void ThermalUnitExtDPSolver::invalidate( change_kind what )
 {
- // the DP is run again from scratch; the schedule of the previous run, for
- // its bounding, survives a change of the costs only [see run_DP()]
+ // the cost of building the unit only changes the value of the schedule,
+ // which is that of the unit built [see design_value()]
+ if( what == eDesign ) {
+  if( ( stage >= dp_OK ) && time_horizon ) {
+   f_best_cost = design_value( f_raw_value );
+   assert( f_solved == ( f_best_cost < TUEDPINF ) );
+   }
+  return;
+  }
+
+ // else the DP is run again from scratch; the schedule of the previous run,
+ // for its bounding, survives a change of the costs only [see run_DP()]
  stage = start;
  if( what == eHistory )
   f_prev_ok = false;
@@ -458,9 +468,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
  bool w_ready = false;
  // the schedule of the last run is still feasible if only the costs have
  // changed since [see guts_of_process_modifications()]: its cost at the
- // current costs, the reward of the reserves left out (it is not
- // positive), bounds the optimal value from above; a shut-down at 0 is
- // charged no less than 0, which only weakens the bound
+ // current costs, with the optimal reserves of the schedule at the current
+ // prices [see reserve_band()], bounds the optimal value from above; a
+ // shut-down at 0 is charged no less than 0, which only weakens the bound
  if( f_prev_ok && ( f_prev_U.size() == n ) ) {
   double v = 0;
   bool on = init_up_down_time > 0;
@@ -469,6 +479,11 @@ void ThermalUnitExtDPSolver::run_DP( void )
     const double p = f_prev_P[ t ];
     v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
          reactive_delta[ t ] + tag_cost( t , f_prev_move[ t ] );
+    if( f_rewarded ) {
+     double pr , sr;
+     v += reserve_alloc_band( t , p , reserve_band( t , f_prev_P , f_prev_U ) ,
+                              pr , sr );
+     }
     if( ( ! on ) && ( ! startup_costs.empty() ) )
      v += startup_costs[ t ];
     }

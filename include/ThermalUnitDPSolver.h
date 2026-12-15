@@ -675,6 +675,13 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// builds the graph
  void build_graph( void );
 
+ /// prices again the fixed part (cost1) of the arcs of the graph
+ /** After a change of the start-up, shut-down, constant or reactive costs
+  * only [see invalidate()], the graph is the same, and so are the arcs, but
+  * not their fixed costs; they are given the costs that build_graph() would
+  * give them. */
+ void price_arcs( void );
+
  /// computes the EDPs
  void compute_EDPs( void );
 
@@ -1322,6 +1329,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  Index f_E{ 1 };                   ///< off_labels() at build_graph()
  bool f_labelled{ false };         ///< has_labels() at build_graph()
  bool f_lazy{ false };             ///< whether the last path is lazy_path()
+ bool f_reprice{ false };          ///< the arcs need price_arcs()
  std::vector< node * > v_topo;     ///< the nodes in the topological order
 
  /// scratch of label_exits()

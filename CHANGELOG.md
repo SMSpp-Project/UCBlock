@@ -173,6 +173,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- after a change of the start-up, shut-down, constant or reactive costs
+  only, `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) prices the arcs
+  of its graph again instead of building it again; after a change of the
+  cost of the design `Variable` only, both DP solvers give the schedule
+  they have found its new value, instead of solving again. The values and
+  the schedules are the same
+
+- the upper bound that `ThermalUnitExtDPSolver` (hence
+  `NuclearUnitExtDPSolver`) takes from the schedule of its previous solve
+  comprises the optimal reserves of that schedule at the current prices,
+  when some of them are negative, so that it is lower and the bounding
+  removes more states; the values are the same
+
 - the search of `intBoundPrune` 2 of `ThermalUnitDPSolver` is the
   best-first search of `strAStarScheme` on the graph, whose expansion of an
   on node solves its economic dispatches with the budget of the search, in
@@ -435,6 +448,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dispatches of `NuclearUnitDPSolver` and the cost-to-go of
   `build_ramp_ctg()`, and the unit test has the case of a sliver on either
   side of the minimiser
+
+- the DP solvers of a `ThermalUnitBlock` read the data that the
+  `Modification`s change under the read lock of the `Block`
 
 - `NuclearUnitDPSolver` (and the `NuclearUnitExtDPSolver` that uses the
   same bound) no longer prunes the optimal schedule with `intBoundPrune` 1

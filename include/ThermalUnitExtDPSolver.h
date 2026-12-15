@@ -562,7 +562,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   * Once the Modification queue is drained, compute() only re-runs the
   * stages that have been invalidated (i.e., only those strictly after
   * the current stage value). Modifications that change input data reset
-  * stage to start, forcing a full re-execution. */
+  * stage to start, forcing a full re-execution, except those of the cost
+  * of building the unit, which only change f_best_cost [see invalidate()].
+  */
  enum stage_value {
   start = 0 ,     ///< nothing computed (or parameters have changed)
   loaded_OK = 1 , ///< parameters loaded from ThermalUnitBlock (reserved)
