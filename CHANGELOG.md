@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitDPSolver` gives, after the optimal schedule, a pool of at most
+  `intMaxSol` schedules by `new_var_solution()`: for each arc of the graph,
+  by increasing reduced cost (how much worse than the optimal schedule the
+  best one through the arc is, from a backward pass on the graph), the best
+  schedule through it if no schedule of the pool uses the arc already and
+  its value is within `dblAAccSol` and `dblRAccSol` of the optimal one; a
+  master problem built on the arcs, as the restricted DP formulation of
+  `ThermalUnitBlock`, thus gets the arcs of the eps-optimal schedules. The
+  pool is empty with `intBoundPrune` nonzero, with labels and with a design
+  decision, and `intMaxSol` 1, the default, keeps the Solver as it was
+
 - `ThermalUnitBlock` has the restricted DP formulation, the bit `DPRestr`
   (524288) of the formulation int on top of the DP formulation (3): it
   begins with the arcs of the path of the minimum commitment and

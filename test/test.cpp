@@ -840,6 +840,72 @@ static void test_DP_random_quadratic( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the pool of the eps-optimal schedules of ThermalUnitDPSolver: each is
+/// feasible, its value is that of the Objective, the values do not
+/// decrease from the optimal one, the commitments are all different, none
+/// is worse than the tolerance, and compute() goes back to the optimum
+
+static void test_DP_pool( void )
+{
+ for( int i = 0 ; i < 60 ; ++i ) {
+  auto d = random_TU( i % 2 );
+  auto tub = new_TU( d );
+  generate_all( tub );
+  const auto what = "pool " + std::to_string( i ) + " (" + describe( d ) +
+                    ")";
+  auto slv = Solver::new_Solver( "ThermalUnitDPSolver" );
+  tub->register_Solver( slv );
+  slv->set_par( Solver::intMaxSol , 40 );
+  auto obj = static_cast< FRealObjective * >( tub->get_objective() );
+  SimpleConfiguration< double > tol( 1e-7 );
+  for( const double eps : { INF , 0.0 } ) {
+   slv->set_par( Solver::dblAAccSol , eps );
+   if( slv->compute() != Solver::kOK ) {
+    check( brute_force( d , std::vector< int >( d.T , -1 ) ) == INF ,
+	   what + ": no schedule" );
+    break;
+    }
+   const double opt = slv->get_ub();
+   std::vector< std::vector< bool > > seen;
+   double last = opt;
+   int n = 0;
+   do {
+    slv->get_var_solution();
+    const double v = slv->get_var_value();
+    check( tub->is_feasible( true , & tol ) ,
+	   what + ": schedule " + std::to_string( n ) + " not feasible" );
+    obj->compute();
+    check( close( obj->value() , v ) ,
+	   what + ": schedule " + std::to_string( n ) + " valued " +
+	   str( obj->value() ) + " instead of " + str( v ) );
+    check( v >= last - 1e-6 , what + ": the values decrease" );
+    check( v <= opt + eps + 1e-6 , what + ": a schedule beyond the "
+	   "tolerance" );
+    check( close( slv->get_lb() , opt ) , what + ": the lb has moved" );
+    std::vector< bool > u( d.T );
+    for( Index t = 0 ; t < d.T ; ++t )
+     u[ t ] = tub->get_commitment( 0 )[ t ].get_value() > 0.5;
+    check( std::find( seen.begin() , seen.end() , u ) == seen.end() ,
+	   what + ": schedule " + std::to_string( n ) + " given twice" );
+    seen.push_back( u );
+    last = v;
+    ++n;
+    } while( slv->new_var_solution() );
+   check( n <= 40 , what + ": more than intMaxSol schedules" );
+   check( slv->compute() == Solver::kOK , what + ": compute() again" );
+   check( close( slv->get_var_value() , opt ) ,
+	  what + ": compute() does not go back to the optimum" );
+   slv->get_var_solution();
+   obj->compute();
+   check( close( obj->value() , opt ) ,
+	  what + ": the schedule after compute() is not the optimal one" );
+   }
+  tub->unregister_Solver( slv , true );
+  delete tub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the commitment fixed ON or OFF in some instants
 
 static void test_DP_fixed( void )
@@ -20699,6 +20765,7 @@ int main( int argc , char ** argv )
   test_DP_boundary();
   test_DP_random_linear();
   test_DP_random_quadratic();
+  test_DP_pool();
   test_DP_fixed();
   test_DP_design();
   test_DP_set_min_up_down();

@@ -50,6 +50,8 @@
 
 #include <memory>
 
+#include <tuple>
+
 #include "Solver.h"
 
 #include "ThermalUnitBlock.h"
@@ -524,8 +526,33 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  /// returns the value of the current solution, if any
  OFValue get_var_value( void ) override {
-  return( f_end.lab );
+  return( f_pool_sols > 1 ? f_pool_val : f_end.lab );
   }
+
+ /// moves to the next schedule of the pool of the eps-optimal ones
+ /** After compute(), the optimal schedule is the first of a pool of at most
+  * intMaxSol (default 1, i.e., no other) schedules. The others are found by
+  * a backward pass on the graph, which gives for each arc ( u , v ) its
+  * reduced cost \f$ \lambda_u + c_{uv} + \beta_v - z^* \f$, with
+  * \f$ \lambda \f$ the labels of the shortest path, \f$ \beta \f$ the
+  * least costs from a node to the destination and \f$ z^* \f$ the optimal
+  * value: the reduced cost is how much worse than the optimal schedule the
+  * best schedule through the arc is. Each call moves to the best schedule
+  * through the arc of least reduced cost that no schedule of the pool uses
+  * yet, as long as its value \f$ v \f$ satisfies
+  * \f$ v - z^* \leq \f$ dblAAccSol and \f$ v - z^* \leq \f$ dblRAccSol
+  * \f$ \cdot \max\{ |v| , |z^*| , 1 \} \f$ (both Inf by default), so that
+  * the pool holds the arcs of the eps-optimal schedules, which a master
+  * problem built on the arcs, as the restricted DP formulation of
+  * ThermalUnitBlock, may need besides the optimal one. The schedule is
+  * written by get_var_solution() and its value is given by get_var_value(),
+  * while get_lb() and get_ub() stay at the optimal value; the next compute()
+  * goes back to the optimal schedule. The pool needs the labels of every
+  * node, hence it is empty with intBoundPrune nonzero, for a unit whose
+  * states carry labels and for a unit with a design decision. The backward
+  * pass costs as much as the shortest path, i.e., \f$ O( T^2 ) \f$ arcs
+  * without any economic dispatch, and each schedule as its recovery. */
+ bool new_var_solution( void ) override;
 
 /*--------------------------------------------------------------------------*/
 
@@ -576,10 +603,15 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  using Solver::set_par;  // keep the other set_par() overloads visible
 
- /// honored parameters: intMaxThread (workers) and intParMinN (threshold)
+ /// honored parameters: intMaxThread (workers), intParMinN (threshold),
+ /// intBoundPrune and intMaxSol [see new_var_solution()]
  void set_par( idx_type par , int value ) override {
   if( par == intMaxThread ) {
    f_max_thread = value;
+   return;
+   }
+  if( par == intMaxSol ) {
+   f_max_sol = value;
    return;
    }
   if( par == intParMinN ) {
@@ -596,6 +628,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  [[nodiscard]] int get_int_par( idx_type par ) const override {
   if( par == intMaxThread )
    return( f_max_thread );
+  if( par == intMaxSol )
+   return( f_max_sol );
   if( par == intParMinN )
    return( f_par_min_n );
   if( par == intBoundPrune )
@@ -629,6 +663,27 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   if( idx == intBoundPrune )
    return( bname );
   return( idx == intParMinN ? name : Solver::int_par_idx2str( idx ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+
+ /// honored parameters: dblRAccSol and dblAAccSol [see new_var_solution()]
+ void set_par( idx_type par , double value ) override {
+  if( par == dblRAccSol )
+   f_racc_sol = value;
+  else
+   if( par == dblAAccSol )
+    f_aacc_sol = value;
+   else
+    Solver::set_par( par , value );
+  }
+
+ [[nodiscard]] double get_dbl_par( idx_type par ) const override {
+  if( par == dblRAccSol )
+   return( f_racc_sol );
+  if( par == dblAAccSol )
+   return( f_aacc_sol );
+  return( Solver::get_dbl_par( par ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -1323,6 +1378,29 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  bool f_labelled{ false };         ///< has_labels() at build_graph()
  bool f_lazy{ false };             ///< whether the last path is lazy_path()
  std::vector< node * > v_topo;     ///< the nodes in the topological order
+
+ // the pool of the eps-optimal schedules [see new_var_solution()]
+ int f_max_sol{ 1 };                ///< intMaxSol
+ double f_racc_sol{ Inf< double >() };  ///< dblRAccSol
+ double f_aacc_sol{ Inf< double >() };  ///< dblAAccSol
+ int f_pool_sols{ 1 };              ///< the schedules given since compute()
+ double f_pool_val{ 0 };            ///< the value of the current one
+ bool f_pool_built{ false };        ///< whether the arcs below are there
+ Index f_pool_next{ 0 };            ///< the next arc of v_pool_arcs
+ /// the arcs of reduced cost within the tolerances, by increasing reduced
+ /// cost: the reduced cost, the node of the arc and its index in v_arcs
+ std::vector< std::tuple< double , node * , Index > > v_pool_arcs;
+ std::vector< node * > v_pool_succ;  ///< successor on the least cost to d
+ std::vector< std::vector< char > > v_pool_used;  ///< arcs in the pool
+ /// the predecessors that the current schedule of the pool has changed,
+ /// with their values in the shortest path
+ std::vector< std::pair< node * , node * > > v_pool_pred;
+
+ /// builds v_pool_arcs, v_pool_succ and v_pool_used
+ void pool_build( void );
+
+ /// puts back the predecessors of the shortest path
+ void pool_restore( void );
 
  /// scratch of label_exits()
  std::vector< Index > f_exit , f_exit_beg , f_lcur , f_lnext;
