@@ -107,13 +107,15 @@ class NuclearRules
  static constexpr int TightRamp = 64;
 
  /// bit 7: the tight rows on the start Variable separated rather than
- /// written; with F2, F3a and F3b, the rows on the stability and on the
- /// longest modulation, as lazy constraints since they are needed to
+ /// written; with F2, F3a, F3b and F2A, the rows on the stability and on
+ /// the longest modulation, as lazy constraints since they are needed to
  /// describe the schedules
  static constexpr int TightCuts = 128;
 
- /// the mask of bits 8 - 10, the formulation of the rules
- static constexpr int FormMsk = 7 << 8;
+ /// the mask of the code of the formulation of the rules: bits 8 - 10
+ /// for the codes 0 - 7, and bit 19 for the codes 8 and 9 (bit 18 being
+ /// ThermalUnitBlock::TRes)
+ static constexpr int FormMsk = ( 7 << 8 ) | ( 1 << 19 );
 
  /// the default formulation of the rules ("F1", with the bits above "F1T")
  static constexpr int F1Form = 0;
@@ -138,6 +140,18 @@ class NuclearRules
 
  /// the flow on the label graph with the output discretized ("F7")
  static constexpr int F7Form = 7 << 8;
+
+ /// F2 with the flow on the automaton of the modulations with the
+ /// counters of the day ("F2A")
+ static constexpr int F2AForm = 1 << 19;
+
+ /// the formulation of the rules of Jenkins et al. ("JZ")
+ static constexpr int JZForm = ( 1 << 19 ) | ( 1 << 8 );
+
+ /// true if \p form is a flow on the label graph (F5, F6, F7)
+ static constexpr bool graph_form( int form ) {
+  return( ( form == F5Form ) || ( form == F6Form ) || ( form == F7Form ) );
+  }
 
  /// bit 11: the stability after a start-up by the rows of single
  /// instants also where the aggregated row would do (F2, F3a, F4)
@@ -170,6 +184,18 @@ class NuclearRules
  /// each instant and of the band of its output, in place of the rows that
  /// keep and move the band ("F3b", with F2 only)
  static constexpr int BandConfig = 131072;
+
+ /// bit 20: the coupled rows of the stability after a modulation, on the
+ /// commitment and the shut-downs (F0, F2, F3a, F2A)
+ static constexpr int CoupledStab = 1048576;
+
+ /// bit 21: the perspective cuts of the quadratic cost written on the
+ /// ranges of the output of the cases of the move (with PCuts)
+ static constexpr int CasePersp = 2097152;
+
+ /// bit 22: the starts and the ends of the modulations continuous, save
+ /// the ends at the horizon (F0, F2, F3a, F2A)
+ static constexpr int ContStartEnd = 4194304;
 
  /// the label that forbids a shut-down or a restart
  static constexpr Index NO_LABEL = Index( -1 );

@@ -419,22 +419,31 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   f_run_rules = sci->f_value & NuclearRules::RunRules;
   f_band_persp = sci->f_value & NuclearRules::BandPersp;
   f_band_config = sci->f_value & NuclearRules::BandConfig;
+  f_coupled_stab = sci->f_value & NuclearRules::CoupledStab;
+  f_case_persp = sci->f_value & NuclearRules::CasePersp;
+  f_cont_se = sci->f_value & NuclearRules::ContStartEnd;
   }
 
  // the bits of the tight rows only concern the default formulation of the
  // rules, the graph ones have no use for the two alternatives of the
  // compact ones
- const bool graph = f_rules_form >= NuclearRules::F5Form;
+ const bool graph = NuclearRules::graph_form( f_rules_form );
  const bool compact = ( f_rules_form != NuclearRules::F1Form ) && ( ! graph );
+ // F2A is F2 with a flow added, and so it is for the bits of F2
+ const bool f2 = ( f_rules_form == NuclearRules::F2Form ) ||
+                 ( f_rules_form == NuclearRules::F2AForm );
+ // the formulations with the starts, the ends and the turn-off row
+ const bool layer = f2 || ( f_rules_form == NuclearRules::F0Form ) ||
+                    ( f_rules_form == NuclearRules::F3aForm );
  if( f_rules_form != NuclearRules::F1Form )
   f_tight_rules = f_tight_ramp = f_tight_cuts = false;
  // TightCuts alone separates the window rows of F2 and F3a (F3b included)
- if( ( f_rules_form != NuclearRules::F2Form ) &&
-     ( f_rules_form != NuclearRules::F3aForm ) )
+ if( ( ! f2 ) && ( f_rules_form != NuclearRules::F3aForm ) )
   f_window_cuts = false;
  if( ! compact )
   f_stab_single = f_deep_f1 = f_reach = false;
- if( f_rules_form == NuclearRules::F0Form )
+ if( ( f_rules_form == NuclearRules::F0Form ) ||
+     ( f_rules_form == NuclearRules::JZForm ) )
   f_deep_f1 = true;
 
  // the bits on the runs of the network formulations of the thermal part,
@@ -455,8 +464,17 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
                                  "SUSD formulation of the thermal part" ) );
   if( f_band_persp && ( ! has_perspective_cuts() ) )
    throw( std::logic_error( fn + "BandPersp needs the Perspective Cuts" ) );
+  if( f_case_persp && ( ! has_perspective_cuts() ) )
+   throw( std::logic_error( fn + "CasePersp needs the Perspective Cuts" ) );
   if( f_band_config && ( f_rules_form != NuclearRules::F2Form ) )
    throw( std::logic_error( fn + "BandConfig needs F2" ) );
+  if( f_coupled_stab && ( ! layer ) )
+   throw( std::logic_error( fn + "CoupledStab needs F0, F2, F3a or F2A" ) );
+  // the starts and the ends are integer at the integer points by the
+  // turn-off row, which the lazy constraints only give to the integer ones
+  if( f_cont_se && ( ( ! layer ) || f_window_cuts ) )
+   throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
+                                 "and the rows of the stability written" ) );
   }
 
  // Modulation Variable- - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -2130,6 +2148,7 @@ bool NuclearUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
    && ColVariable::is_feasible( v_arc , tol )
    && ColVariable::is_feasible( v_arc_land , tol )
    && ColVariable::is_feasible( v_arc_dep , tol )
+   && ColVariable::is_feasible( v_ma_flow , tol )
    && ColVariable::is_feasible( v_cp_mod_up , tol )
    && ColVariable::is_feasible( v_cp_mod_dn , tol )
    && ColVariable::is_feasible( v_cp_start_up , tol )

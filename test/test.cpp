@@ -16828,7 +16828,9 @@ static void copy_schedule( NuclearUnitBlock * from , NuclearUnitBlock * to )
 /// says DP, SU, SD, SUSD or pt; RU the bit RunRules, RC RunReach, BP
 /// BandPersp, which writes nothing without the bands, and F3b is F2 with
 /// the bit BandConfig, which is F2 without the bands; WC the bit TightCuts,
-/// whose rows the :MILPSolver separates as lazy constraints); F7 is apart
+/// whose rows the :MILPSolver separates as lazy constraints; CS the bit
+/// CoupledStab, CB the bit ContStartEnd and CP the bit CasePersp; F2A and
+/// JZ the formulations of the bit 19); F7 is apart
 
 static const std::vector< std::pair< std::string , std::string > >
  NU_FORMS = { { "F1" , "TUBCfg-T.txt" } ,
@@ -16854,7 +16856,15 @@ static const std::vector< std::pair< std::string , std::string > >
               { "F2-DP-RC" , "NUBCfg-DP-F2-RC.txt" } ,
               { "F2-SUSD-RC" , "NUBCfg-SUSD-F2-RC.txt" } ,
               { "F1-pt-RC" , "NUBCfg-pt-RC.txt" } ,
-              { "F2-BP" , "NUBCfg-T-PC-F2-BP.txt" } };
+              { "F2-BP" , "NUBCfg-T-PC-F2-BP.txt" } ,
+              { "F2-CS" , "NUBCfg-T-F2-CS.txt" } ,
+              { "F2-CB" , "NUBCfg-T-F2-CB.txt" } ,
+              { "F2-CP" , "NUBCfg-T-PC-F2-CP.txt" } ,
+              { "F2A" , "NUBCfg-T-F2A.txt" } ,
+              { "JZ" , "NUBCfg-T-JZ.txt" } };
+
+/// true if the tests print their statistics (option --stats)
+static bool print_stats = false;
 
 /*--------------------------------------------------------------------------*/
 /// the value of NuclearUnitExtDPSolver: INF if infeasible, NaN if it
@@ -17201,10 +17211,11 @@ static void test_nuclear_forms_LP_chain( void )
                                       "F2-DP" , "F2-SU" , "F2-SUSD" ,
                                       "F2-DP-RU" , "F2-SU-RU" , "F2-SD-RU" ,
                                       "F2-SUSD-RU" , "F2-DP-RC" ,
-                                      "F2-SUSD-RC" };
+                                      "F2-SUSD-RC" , "F2-CS" , "F2-CB" ,
+                                      "F2A" , "JZ" , "F0" };
  // the cases compared, those in which F7 is built, and those in which a
  // relaxation is strictly tighter than the one it is compared with (printed
- // if NUMIP_STATS is set in the environment)
+ // with --stats)
  int compared = 0 , built7 = 0;
  std::map< std::string , int > strict;
  // the cases of Theorem F8 (no daily limit, tau^- + max{ B^v , 1 } >= B)
@@ -17216,6 +17227,9 @@ static void test_nuclear_forms_LP_chain( void )
  int f8_thm = 0 , f8_other = 0 , f8_below = 0 , fix_cases = 0 , fix_gap = 0;
  int gap_cases = 0;
  std::map< std::string , double > closed;
+ // the gap of the relaxation of each formulation from the optimum,
+ // relative to | optimum |, summed over the cases compared
+ std::map< std::string , double > rgap;
  for( int i = 0 ; i < 40 ; ++i ) {
   auto d = random_rules( 1000 + i , true );
   const auto what = "LP chain, random " + std::to_string( i ) + " (" +
@@ -17274,6 +17288,20 @@ static void test_nuclear_forms_LP_chain( void )
   le( "F2-SUSD-RU" , "F2-DP-RU" );
   le( "F2-DP" , "F2-DP-RC" );
   le( "F2-SUSD" , "F2-SUSD-RC" );
+  // the coupled rows of the stability and the automaton of the modulations
+  // tighten F2, the continuous starts and ends do not change it, and JZ is
+  // compared with F0 and F2 by counting only
+  le( "F2" , "F2-CS" );
+  le( "F2" , "F2A" );
+  eq( "F2-CB" , "F2" );
+  for( const std::string x : { "F0" , "F2" } ) {
+   if( lp[ "JZ" ] > lp[ x ] + tol )
+    ++strict[ "JZ > " + x ];
+   if( lp[ x ] > lp[ "JZ" ] + tol )
+    ++strict[ x + " > JZ" ];
+   }
+  for( const auto & f : forms )
+   rgap[ f ] += ( opt - lp[ f ] ) / std::max( 1.0 , std::abs( opt ) );
   // the label graph and the copies on the runs are not comparable in
   // general: the two directions are only counted
   if( lp[ "F6" ] > lp[ "F2-DP-RU" ] + tol )
@@ -17305,8 +17333,10 @@ static void test_nuclear_forms_LP_chain( void )
   // the share of the gap of F2 that the copies on the runs close
   if( opt - lp[ "F2" ] > tol ) {
    ++gap_cases;
-   for( const std::string x : { "DP-RU" , "SU-RU" , "SD-RU" , "SUSD-RU" } )
+   for( const std::string x : { "DP-RU" , "SU-RU" , "SD-RU" , "SUSD-RU" ,
+                                "CS" } )
     closed[ x ] += ( lp[ "F2-" + x ] - lp[ "F2" ] ) / ( opt - lp[ "F2" ] );
+   closed[ "A" ] += ( lp[ "F2A" ] - lp[ "F2" ] ) / ( opt - lp[ "F2" ] );
    }
 
   // Theorem F8: the relaxation of the copies on the runs of the DP
@@ -17361,7 +17391,7 @@ static void test_nuclear_forms_LP_chain( void )
   check( ( compared > 10 ) && ( built7 > 0 ) , "LP chain: only " +
          std::to_string( compared ) + " cases compared, F7 built in " +
          std::to_string( built7 ) );
- if( std::getenv( "NUMIP_STATS" ) ) {
+ if( print_stats ) {
   std::cout << "LP chain: " << compared << " cases, F7 built in " << built7
             << "; strictly tighter:";
   for( const auto & kv : strict )
@@ -17376,6 +17406,11 @@ static void test_nuclear_forms_LP_chain( void )
   for( const auto & kv : closed )
    std::cout << " " << kv.first << " " << ( gap_cases ? kv.second / gap_cases
                                                        : 0.0 );
+  std::cout << std::endl;
+  std::cout << "LP chain: mean gap from the optimum relative to |optimum|:";
+  for( const auto & kv : rgap )
+   std::cout << " " << kv.first << " " << ( compared ? kv.second / compared
+                                                     : 0.0 );
   std::cout << std::endl;
   }
  }
@@ -17445,9 +17480,82 @@ static void test_nuclear_band_persp( void )
   if( opt - v > tol )
    share.push_back( ( vb - v ) / ( opt - v ) );
   }
- if( std::getenv( "NUMIP_STATS" ) ) {
+ if( print_stats ) {
   std::sort( share.begin() , share.end() );
   std::cout << "band perspective: " << compared << " cases, tighter in "
+            << tighter << "; median share of the gap closed on the "
+            << share.size() << " with a gap "
+            << ( share.empty() ? 0.0 : share[ share.size() / 2 ] )
+            << std::endl;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The perspective cuts on the cases of the move (CasePersp): on random data
+ * with the deep decreases and a quadratic cost, the schedule of the dynamic
+ * program satisfies the rows of the T formulation with the Perspective Cuts,
+ * F2 and the cuts on the cases, and the continuous relaxation with them is
+ * at least as tight as the one without them and not above the optimum, both
+ * with the Perspective Cuts separated until none is violated [see
+ * LPRelaxBSCfg-cuts.txt]. */
+
+static void test_nuclear_case_persp( void )
+{
+ int compared = 0 , tighter = 0;
+ std::vector< double > share;   // the share of the gap closed, if any
+ for( int i = 0 ; i < 20 ; ++i ) {
+  auto d = random_rules( 3000 + i , true );
+  d.thr = rnd( 15 , 40 );
+  d.grad = rnd( std::max( int( d.mrd ) , 1 ) , int( d.rd ) + 2 );
+  d.dcost = rnd( 0 , 5 );
+  d.quad.assign( d.T , 0 );
+  for( Index t = 0 ; t < d.T ; ++t )
+   d.quad[ t ] = 0.01 * rnd( 2 , 20 );
+  const auto what = "case perspective, random " + std::to_string( i ) +
+                    " (" + describe( d ) + ")";
+  auto ref = new_rules_NU( d );
+  generate_from_file( ref , "TUBCfg-T.txt" );
+  const double opt = rules_DP_value( ref );
+  delete ref;
+  if( std::isnan( opt ) || ( opt == INF ) )
+   continue;
+
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , "NUBCfg-T-PC-F2-CP.txt" );
+  auto dp = Solver::new_Solver( "NuclearUnitExtDPSolver" );
+  nub->register_Solver( dp );
+  if( dp->compute() == Solver::kOK ) {
+   dp->get_var_solution();
+   SimpleConfiguration< double > tol( 1e-7 );
+   check( nub->is_feasible( true , & tol ) , what + ": the schedule of the "
+          "DP is not feasible, " + violated_row( nub , 1e-7 ) );
+   }
+  nub->unregister_Solver( dp , true );
+  const double vc = relaxation_value( nub , "LPRelaxBSCfg-cuts.txt" );
+  delete nub;
+
+  nub = new_rules_NU( d );
+  generate_from_file( nub , "NUBCfg-T-PC-F2.txt" );
+  const double v = relaxation_value( nub , "LPRelaxBSCfg-cuts.txt" );
+  delete nub;
+  if( std::isnan( v ) || std::isnan( vc ) )
+   return;  // no :MILPSolver of LPRelaxBSCfg.txt in the build
+
+  const double tol = 1e-6 * std::max( 1.0 , std::abs( opt ) );
+  ++compared;
+  check( v <= vc + tol , what + ": the relaxation with the cuts on the "
+         "cases (" + str( vc ) + ") is weaker than the one without (" +
+         str( v ) + ")" );
+  check( vc <= opt + tol , what + ": the relaxation with the cuts on the "
+         "cases (" + str( vc ) + ") is above the optimum " + str( opt ) );
+  if( vc > v + tol )
+   ++tighter;
+  if( opt - v > tol )
+   share.push_back( ( vc - v ) / ( opt - v ) );
+  }
+ if( print_stats ) {
+  std::sort( share.begin() , share.end() );
+  std::cout << "case perspective: " << compared << " cases, tighter in "
             << tighter << "; median share of the gap closed on the "
             << share.size() << " with a gap "
             << ( share.empty() ? 0.0 : share[ share.size() / 2 ] )
@@ -21347,6 +21455,35 @@ static void test_balance_in_father( void )
 
 int main( int argc , char ** argv )
 {
+ // --stats: the tests of the formulations of the nuclear unit print their
+ // statistics; --nuclear-forms: only those tests are run
+ bool only_forms = false;
+ for( int i = 1 ; i < argc ; ++i ) {
+  const std::string a = argv[ i ];
+  if( a == "--stats" )
+   print_stats = true;
+  if( a == "--nuclear-forms" )
+   only_forms = true;
+  }
+ if( only_forms ) {
+  try {
+   test_nuclear_forms_DP();
+   test_nuclear_forms_LP_chain();
+   test_nuclear_forms_local_hull();
+   test_nuclear_band_persp();
+   test_nuclear_case_persp();
+   test_nuclear_forms_setters();
+   }
+  catch( std::exception & e ) {
+   std::cout << "uncaught exception: " << e.what() << std::endl;
+   ++failures;
+   }
+  std::cout << ( failures ? std::to_string( failures ) +
+                            " case(s) FAILED" : "All tests passed!!" )
+            << std::endl;
+  return( failures ? 1 : 0 );
+  }
+
  // --power-limits: only the test of the power limits, with the options
  // that follow [see test_power_limits()]
  if( ( argc > 1 ) && ( std::string( argv[ 1 ] ) == "--power-limits" ) ) {
@@ -21549,6 +21686,7 @@ int main( int argc , char ** argv )
   test_nuclear_forms_LP_chain();
   test_nuclear_forms_local_hull();
   test_nuclear_band_persp();
+  test_nuclear_case_persp();
   test_nuclear_forms_setters();
   test_nuclear_DP_throw_releases_lock();
   test_nuclear_DP_initial_power_reload();

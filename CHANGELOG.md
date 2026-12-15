@@ -52,8 +52,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of F2 with the copies on the runs of the DP formulation being the minimum
   over all the commitments of that of F2 at a fixed commitment, measures the
   perspective cuts on the bands against the Perspective Cuts separated until
-  none is violated (`LPRelaxBSCfg-cuts.txt`), and with `NUMIP_STATS` prints
-  how often the relaxations differ and how much of the gap they close
+  none is violated (`LPRelaxBSCfg-cuts.txt`), and with the option `--stats`
+  prints how often the relaxations differ, how much of the gap they close
+  and the mean gap of each from the optimum; `--nuclear-forms` runs only
+  the tests of the formulations of the rules
+
+- `NuclearUnitBlock` has two more formulations of its operating rules,
+  selected by the bit 19 of the code of the formulation together with the
+  bits 8-10: F2A (524288), F2 with the flow on the automaton of the
+  modulations built on the labels of `NuclearRules`, whose counters of the
+  day make the sequences of the steps by direction the convex hull of
+  those with the daily limits at a fixed commitment, and JZ (524544), the
+  formulation of Jenkins et al. (Applied Energy 222, 2018) by big-M rows,
+  with the rules it does not express written by the rows of F0
+  (`NUBCfg-T-F2A.txt`, `NUBCfg-T-JZ.txt` in the unit test)
+
+- `NuclearUnitBlock` has three more bits of the formulation of its
+  operating rules: `CoupledStab` (1048576, with F0, F2, F3a and F2A), the
+  rows of the stability after a modulation coupled with the commitment of
+  the previous instant and the shut-downs, and, if the stability is not
+  longer than the minimum down time, with the start-ups; `CasePersp`
+  (2097152, with the Perspective Cuts), the perspective cuts of the
+  quadratic cost on the ranges of the output of the start-ups, of the deep
+  decreases and of the large decreases that are not deep; `ContStartEnd`
+  (4194304, with F0, F2, F3a and F2A), the starts and the ends of the
+  modulations continuous but at the horizon, since they are integer at
+  every point with the steps integer (`NUBCfg-T-F2-CS.txt`,
+  `NUBCfg-T-PC-F2-CP.txt`, `NUBCfg-T-F2-CB.txt` in the unit test)
 
 - `NuclearRules.h`: the codes of the formulations of the operating rules,
   their data, the labels of the states and the moves out of them, which

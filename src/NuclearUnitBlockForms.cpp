@@ -243,7 +243,9 @@ void NuclearUnitBlock::generate_form_variables( void )
 {
  const Index T = f_time_horizon;
  const int form = f_rules_form;
- const bool graph = form >= NuclearRules::F5Form;
+ const bool graph = NuclearRules::graph_form( form );
+ const bool lin = ( form == NuclearRules::F0Form ) ||
+                  ( form == NuclearRules::JZForm );
 
  auto make = [ & ]( std::vector< ColVariable > & v , Index n ,
                     ColVariable::var_type type , const char * name ) {
@@ -277,13 +279,33 @@ void NuclearUnitBlock::generate_form_variables( void )
   return;
   }
 
- // the compact formulations: the starts and the ends, by direction
+ // the compact formulations: the starts and the ends, by direction;
+ // with ContStartEnd all continuous but the ends at the horizon, since
+ // they are integer at every point with the steps integer
  if( form != NuclearRules::F4Form ) {
-  make( v_mod_start_up , T , ColVariable::kBinary , "m_start_up_nuclear" );
-  make( v_mod_start_dn , T , ColVariable::kBinary , "m_start_dn_nuclear" );
+  const auto ts = f_cont_se ? ColVariable::kPosUnitary
+                            : ColVariable::kBinary;
+  make( v_mod_start_up , T , ts , "m_start_up_nuclear" );
+  make( v_mod_start_dn , T , ts , "m_start_dn_nuclear" );
   const Index ne = ( form == NuclearRules::F3aForm ) ? 1 : T;
-  make( v_mod_end_up , ne , ColVariable::kBinary , "m_end_up_nuclear" );
-  make( v_mod_end_dn , ne , ColVariable::kBinary , "m_end_dn_nuclear" );
+  v_mod_end_up.resize( ne );
+  v_mod_end_dn.resize( ne );
+  for( Index h = 0 ; h < ne ; ++h ) {
+   const auto te = ( h + 1 < ne ) ? ts : ColVariable::kBinary;
+   v_mod_end_up[ h ].set_type( te );
+   v_mod_end_dn[ h ].set_type( te );
+   }
+  add_static_variable( v_mod_end_up , "m_end_up_nuclear" );
+  add_static_variable( v_mod_end_dn , "m_end_dn_nuclear" );
+
+  // the flow on the automaton of the modulations of F2A, which never
+  // changes [see automaton_rules()]
+  if( form == NuclearRules::F2AForm ) {
+   std::vector< std::vector< double > > Q;
+   build_label_graph( v_ma_nodes , v_ma_arcs , Q , true );
+   make( v_ma_flow , v_ma_arcs.size() , ColVariable::kNonNegative ,
+         "mod_automaton_nuclear" );
+   }
   }
  else {
   // the modulations of F4: a direction, a first step a (not before the
@@ -319,7 +341,7 @@ void NuclearUnitBlock::generate_form_variables( void )
         "band_shut_down_nuclear" );
   }
 
- if( form != NuclearRules::F0Form ) {
+ if( ! lin ) {
   // the exact move: the move of a stable instant, the last steps, the
   // output at a start-up and before a shut-down
   make( v_stable_move , T , ColVariable::kContinuous ,
@@ -363,7 +385,7 @@ void NuclearUnitBlock::generate_form_variables( void )
 void NuclearUnitBlock::build_form_rows( void )
 {
  f_form_group = 0;
- if( f_rules_form >= NuclearRules::F5Form )
+ if( NuclearRules::graph_form( f_rules_form ) )
   build_graph_rows();
  else
   build_compact_rows();
@@ -386,6 +408,7 @@ void NuclearUnitBlock::build_compact_rows( void )
  const bool f0 = ( form == NuclearRules::F0Form );
  const bool f3a = ( form == NuclearRules::F3aForm );
  const bool f4 = ( form == NuclearRules::F4Form );
+ const bool jz = ( form == NuclearRules::JZForm );
  const auto days = day_ranges();
 
  // the exact move needs the downward stable move not to be a deep decrease
@@ -550,14 +573,54 @@ void NuclearUnitBlock::build_compact_rows( void )
   add_form_rows( std::move( g ) , "ModulationStartEnd_Nuclear" );
 
   // the stability, a turn-off row on the ends of the last B instants
+  // (JZ: of the last one, which ties the ends to the steps)
   StagedRows gs;
   for( int t = 1 ; t < iT ; ++t ) {
    Ex e = m( t );
-   for( int h = std::max( 1 , t - B + 1 ) ; h <= t ; ++h )
+   for( int h = jz ? t : std::max( 1 , t - B + 1 ) ; h <= t ; ++h )
     e.add( f( 0 , h ) ).add( f( 1 , h ) );
    row( gs , std::move( e ) , -INF , 1 );
    }
   window( std::move( gs ) , "ModulationTurnOff_Nuclear" );
+
+  // the stability of JZ: no step in the B instants after the end of a
+  // modulation, read on the steps, m_{t+k} + m^d_t - m^d_{t+1} <= 1
+  if( jz ) {
+   StagedRows gj;
+   for( int d = 0 ; d < 2 ; ++d )
+    for( int t = 0 ; t + 1 < iT ; ++t )
+     for( int k = 1 ; ( k <= B ) && ( t + k < iT ) ; ++k )
+      row( gj , m( t + k ) + md( d , t ) - md( d , t + 1 ) , -INF , 1 );
+   add_form_rows( std::move( gj ) , "JZStability_Nuclear" );
+   }
+
+  // the coupled rows of the stability [see CoupledStab]: an end in the
+  // last B instants, or a step, needs the unit on at t - 1 unless it shut
+  // down in between, and, if B <= tau^-, excludes a start-up in the last
+  // min{ tau^v , tau^+ + tau^- } instants, which hold at most one
+  if( f_coupled_stab ) {
+   const int tm = int( std::max( f_MinDownTime , Index( 1 ) ) );
+   const int tp = int( std::max( f_MinUpTime , Index( 1 ) ) );
+   const int bw = std::min( std::max( Bv , 1 ) , tp + tm );
+   StagedRows gc;
+   for( int t = 1 ; t < iT ; ++t ) {
+    Ex e = m( t ) - u( t - 1 );
+    for( int h = std::max( 1 , t - B + 1 ) ; h <= t ; ++h )
+     e.add( f( 0 , h ) ).add( f( 1 , h ) );
+    for( int h = std::max( 0 , t - B + 1 ) ; h < t ; ++h )
+     e.add( w( h ) , -1 );
+    row( gc , std::move( e ) , -INF , 0 );
+    if( B <= tm ) {
+     Ex e2 = m( t );
+     for( int h = std::max( 1 , t - B + 1 ) ; h <= t ; ++h )
+      e2.add( f( 0 , h ) ).add( f( 1 , h ) );
+     for( int h = std::max( it0 , t - bw + 1 ) ; h <= t ; ++h )
+      e2.add( v( h ) );
+     row( gc , std::move( e2 ) , -INF , 1 );
+     }
+    }
+   add_form_rows( std::move( gc ) , "ModulationCoupled_Nuclear" );
+   }
 
   // the longest modulation: each step belongs to a modulation started in
   // the last L^M instants, and one that the horizon cuts has L^M - 1 steps
@@ -575,6 +638,59 @@ void NuclearUnitBlock::build_compact_rows( void )
    row( gl , std::move( e ) , -INF , 0 );
    }
   window( std::move( gl ) , "ModulationLength_Nuclear" );
+
+  // the flow on the automaton of the modulations (F2A): one unit out of
+  // the source, conserved at every node but those of the last instant, and
+  // the steps, the starts and the ends as the flows on its arcs
+  if( form == NuclearRules::F2AForm ) {
+   const auto & nodes = v_ma_nodes;
+   const auto & arcs = v_ma_arcs;
+   std::vector< std::vector< Index > > in( nodes.size() ) ,
+                                       out( nodes.size() );
+   for( Index k = 0 ; k < arcs.size() ; ++k ) {
+    out[ arcs[ k ].from ].push_back( k );
+    in[ arcs[ k ].to ].push_back( k );
+    }
+   StagedRows ga;
+   Ex e0;
+   for( auto k : out[ 0 ] )
+    e0.add( & v_ma_flow[ k ] );
+   row( ga , std::move( e0 ) , 1 , 1 );
+   for( Index n = 1 ; n < nodes.size() ; ++n ) {
+    if( nodes[ n ].t + 1 >= iT )
+     continue;
+    Ex c;
+    for( auto k : in[ n ] )
+     c.add( & v_ma_flow[ k ] );
+    for( auto k : out[ n ] )
+     c.add( & v_ma_flow[ k ] , -1 );
+    row( ga , std::move( c ) , 0 , 0 );
+    }
+   add_form_rows( std::move( ga ) , "AutomatonFlow_Nuclear" );
+
+   // by direction d: the steps, the starts and the ends f^d_{t+1}
+   std::vector< std::array< Ex , 6 > > el( T );
+   for( Index k = 0 ; k < arcs.size() ; ++k ) {
+    const auto & a = arcs[ k ];
+    if( ! ( a.tag & 1 ) )
+     continue;
+    const int d = ( a.tag & 2 ) ? 1 : 0;
+    ColVariable * y = & v_ma_flow[ k ];
+    el[ a.t ][ d ].add( y );
+    if( a.start )
+     el[ a.t ][ 2 + d ].add( y );
+    if( a.ends )
+     el[ a.t ][ 4 + d ].add( y );
+    }
+   StagedRows gk;
+   for( int t = 0 ; t < iT ; ++t )
+    for( int d = 0 ; d < 2 ; ++d ) {
+     row( gk , md( d , t ) - el[ t ][ d ] , 0 , 0 );
+     row( gk , s( d , t ) - el[ t ][ 2 + d ] , 0 , 0 );
+     row( gk , f( d , t + 1 ) - el[ t ][ 4 + d ] , 0 , 0 );
+     }
+   add_form_rows( std::move( gk ) , "AutomatonLink_Nuclear" );
+   }
   if( f_window_cuts && generating_rows() ) {
    v_window_done.assign( v_window_rows.size() , 0 );
    add_dynamic_constraint( Nuclear_cuts , "Nuclear_cuts" );
@@ -659,6 +775,34 @@ void NuclearUnitBlock::build_compact_rows( void )
             v_modulation_ramp_up[ t ] * st - Pv * v( t ) , -INF , 0 );
    }
   add_form_rows( std::move( g ) , "ModulationMoveSource_Nuclear" );
+  }
+ else
+ if( jz ) {
+  // the move of JZ: the window of each state by the indicators, and the
+  // direction and the full ramp of the steps that do not end their
+  // modulation by big-M rows
+  StagedRows g;
+  for( int t = 0 ; t < iT ; ++t ) {
+   const double Du = v_DeltaRampUp[ t ] , Dd = v_DeltaRampDown[ t ];
+   const double Pv = get_operational_max_power( t );
+   const double Pw = t ? get_operational_max_power( t - 1 )
+                       : power_before();
+   const Ex dp = p( t ) - p( t - 1 );
+   const Ex st = ut( t ) - m( t );
+   row( g , dp - Du * md( 0 , t ) - v_modulation_ramp_up[ t ] * st -
+            Pv * v( t ) , -INF , 0 );
+   row( g , dp + Dd * md( 1 , t ) + v_modulation_ramp_down[ t ] * st +
+            Pw * w( t ) , 0 , INF );
+   row( g , dp + Pw * ( Ex().cst( 1 ) - md( 0 , t ) ) , 0 , INF );
+   row( g , dp - Pv * ( Ex().cst( 1 ) - md( 1 , t ) ) , -INF , 0 );
+   row( g , dp - Du * ( md( 0 , t ) - f( 0 , t + 1 ) ) +
+            ( Du + Pw ) * ( Ex().cst( 1 ) - md( 0 , t ) + f( 0 , t + 1 ) ) ,
+        0 , INF );
+   row( g , dp + Dd * ( md( 1 , t ) - f( 1 , t + 1 ) ) -
+            ( Dd + Pv ) * ( Ex().cst( 1 ) - md( 1 , t ) + f( 1 , t + 1 ) ) ,
+        -INF , 0 );
+   }
+  add_form_rows( std::move( g ) , "JZMove_Nuclear" );
   }
  else {
   StagedRows ge;
@@ -901,17 +1045,38 @@ void NuclearUnitBlock::build_compact_rows( void )
 /*--------------------------- THE LABEL GRAPH ------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+NuclearRules NuclearUnitBlock::automaton_rules( void ) const
+{
+ auto R = rules_of( true );
+ R.starts_per_day = R.deep_per_day = -1;
+ R.deep_thr.clear();
+ R.deep_grad.clear();
+ R.deep_cost.clear();
+ R.down_cost.clear();
+ R.bands.clear();
+ R.direction = true;
+ R.stab_start = 0;
+ R.len_binds = true;
+ R.max_mod_length = std::min( R.mod_length , f_time_horizon + 1 );
+ R.set_sizes();
+ return( R );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void NuclearUnitBlock::build_label_graph( std::vector< LGNode > & nodes ,
                                           std::vector< LGArc > & arcs ,
                                           std::vector< std::vector< double > >
-                                                                    & Q ) const
+                                                                       & Q ,
+                                          bool automaton ) const
 {
  static const std::string fn = "NuclearUnitBlock::build_label_graph";
 
  const Index T = f_time_horizon;
  const int form = f_rules_form;
- const bool f7 = ( form == NuclearRules::F7Form );
- const auto R = rules_of( form != NuclearRules::F5Form );
+ const bool f7 = ( ! automaton ) && ( form == NuclearRules::F7Form );
+ const auto R = automaton ? automaton_rules()
+                          : rules_of( form != NuclearRules::F5Form );
  const Index tp = std::max( f_MinUpTime , Index( 1 ) );
  const Index tm = std::max( f_MinDownTime , Index( 1 ) );
  const double INF = Inf< double >();
@@ -1011,6 +1176,9 @@ void NuclearUnitBlock::build_label_graph( std::vector< LGNode > & nodes ,
  // the source: the state before the horizon
  const double p_1 = power_before();
  const Index l0 = R.init_label( p_1 );
+ if( automaton )   // the modulations alone, whatever the commitment
+  nodes.push_back( { -1 , true , 0 , l0 , -1 } );
+ else
  if( f_InitUpDownTime > 0 )
   nodes.push_back( { -1 , true ,
                      std::min( Index( f_InitUpDownTime ) , tp ) , l0 , -1 } );
@@ -1059,7 +1227,7 @@ void NuclearUnitBlock::build_label_graph( std::vector< LGNode > & nodes ,
      const auto to = R.on_label( m.lab );
      const bool start = ( m.tag & 1 ) && ( from.mode == 0 );
      const bool ends = ( m.tag & 1 ) && ( to.mode == 0 );
-     const Index tau = std::min( x.tau + 1 , tp );
+     const Index tau = automaton ? 0 : std::min( x.tau + 1 , tp );
      if( ! f7 ) {
       add_arc( n , node( int( t ) , true , tau , m.lab , -1 ) , 0 , t ,
                m.tag , start , ends , to.b , m.wup , m.wdn , m.lo , m.hi );
@@ -1074,7 +1242,7 @@ void NuclearUnitBlock::build_label_graph( std::vector< LGNode > & nodes ,
                m.tag , start , ends , to.b , m.wup , m.wdn , m.lo , m.hi );
      }
     // the shut-down, past the minimum up time and not during a modulation
-    if( x.tau >= tp ) {
+    if( ( ! automaton ) && ( x.tau >= tp ) ) {
      const Index e = R.shut_label( t ? t - 1 : 0 , x.lab );
      if( ( e != NuclearRules::NO_LABEL ) &&
          ( ( ! f7 ) || ( qval( n ) <= v_ShutDownLimit[ t ] +
@@ -1486,7 +1654,7 @@ void NuclearUnitBlock::set_form_solution( void )
  const int iT = int( T );
  const int it0 = int( init_t );
 
- if( form >= NuclearRules::F5Form ) {
+ if( NuclearRules::graph_form( form ) ) {
   // the path of the schedule, with its output on the arcs
   for( auto & x : v_arc )
    x.set_value( 0 );
@@ -1630,7 +1798,46 @@ void NuclearUnitBlock::set_form_solution( void )
    }
   }
 
- if( form == NuclearRules::F0Form )
+ // the path of the steps on the automaton of the modulations of F2A: at
+ // each instant the arc that takes, or not, the step of the schedule in its
+ // direction, and starts or ends its modulation as the schedule does (all
+ // the flows are 0 if the steps are not a path of it)
+ if( form == NuclearRules::F2AForm ) {
+  for( auto & x : v_ma_flow )
+   x.set_value( 0 );
+  std::vector< std::vector< Index > > out( v_ma_nodes.size() );
+  for( Index k = 0 ; k < v_ma_arcs.size() ; ++k )
+   out[ v_ma_arcs[ k ].from ].push_back( k );
+  std::vector< Index > path;
+  Index n = 0;
+  for( int t = 0 ; t < iT ; ++t ) {
+   const int d = mx( 1 , t ) ? 1 : 0;
+   const bool step = mx( d , t );
+   const bool start = step && ( ! mx( d , t - 1 ) );
+   const bool ends = step && fe[ t ][ d ];
+   Index next = Index( -1 );
+   for( auto k : out[ n ] ) {
+    const auto & a = v_ma_arcs[ k ];
+    if( ( ( a.tag & 1 ) != 0 ) != step )
+     continue;
+    if( step && ( ( ( ( a.tag & 2 ) != 0 ) != ( d == 1 ) ) ||
+                  ( a.start != start ) || ( a.ends != ends ) ) )
+     continue;
+    next = k;
+    break;
+    }
+   if( next == Index( -1 ) ) {
+    path.clear();
+    break;
+    }
+   path.push_back( next );
+   n = v_ma_arcs[ next ].to;
+   }
+  for( auto k : path )
+   v_ma_flow[ k ].set_value( 1 );
+  }
+
+ if( ( form == NuclearRules::F0Form ) || ( form == NuclearRules::JZForm ) )
   return;
 
  // the case of each instant gives the value of its own variable of the move
@@ -1842,7 +2049,7 @@ void NuclearUnitBlock::generate_copy_variables( void )
 
 void NuclearUnitBlock::build_run_rows( void )
 {
- if( ! ( f_run_reach || f_run_rules || f_band_persp ) )
+ if( ! ( f_run_reach || f_run_rules || f_band_persp || f_case_persp ) )
   return;
 
  const Index T = f_time_horizon;
@@ -2215,6 +2422,54 @@ void NuclearUnitBlock::build_run_rows( void )
     }
    }
   add_form_rows( std::move( g ) , "BandPerspective_Nuclear" );
+  }
+
+ // the perspective cuts on the cases of the move [see CasePersp] - - - - -
+ // the start-up has the output in [ P^mn_t , P^su_t ], the deep decrease
+ // D_t in [ P^mn_t , p~_t ], the large decrease H_t that is not deep in
+ // [ p~_t , P^mx_t ], the rest in [ P^mn_t , P^mx_t ]; for P in their
+ // endpoints, z_t >= 2 P p_t - sum_I c_I( P ) x_I with c_I( P ) = 2 P x - x^2
+ // and x the point of I nearest to P, the indicators summing to u_t
+ if( f_case_persp ) {
+  const int it0 = int( init_t );
+  std::vector< int > split( T , -1 );
+  for( Index k = 0 ; k < v_split_t.size() ; ++k )
+   split[ v_split_t[ k ] ] = int( k );
+  auto c = [ & ]( double P , double lo , double hi ) {
+   const double x = std::clamp( P , lo , std::max( lo , hi ) );
+   return( 2 * P * x - x * x );
+   };
+  StagedRows g;
+  for( int t = 0 ; t < iT ; ++t ) {
+   const double lp = get_operational_min_power( t );
+   const double up = get_operational_max_power( t );
+   const double su = std::min( up , v_StartUpLimit[ t ] );
+   const int k = split[ t ];
+   const double pd = ( k >= 0 ) ? v_deep_threshold[ t ] : lp;
+   // as many rows at every instant whatever the data, so that a change of
+   // them rewrites the same rows
+   std::vector< double > Ps = { lp , up };
+   if( t >= it0 )
+    Ps.push_back( su );
+   if( k >= 0 )
+    Ps.push_back( pd );
+   for( double P : Ps ) {
+    const double cr = c( P , lp , up );
+    Ex e( & v_cut[ t ] );
+    e.add( & v_active_power[ t ] , - 2 * P );
+    e.add( & v_commitment[ t ] , cr );
+    if( t >= it0 )
+     e.add( & v_start_up[ t - it0 ] , c( P , lp , su ) - cr );
+    if( k >= 0 ) {
+     const double cd = c( P , lp , pd ) - cr;
+     const double ch = c( P , pd , up ) - cr;
+     e.add( & v_full_deep[ k ] , cd ).add( & v_last_deep[ k ] , cd );
+     e.add( & v_full_nodeep[ k ] , ch ).add( & v_last_high[ k ] , ch );
+     }
+    row( g , std::move( e ) , 0 , INF );
+    }
+   }
+  add_form_rows( std::move( g ) , "CasePerspective_Nuclear" );
   }
 
  }  // end( NuclearUnitBlock::build_run_rows )

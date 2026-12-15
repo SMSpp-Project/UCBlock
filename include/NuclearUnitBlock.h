@@ -153,23 +153,26 @@ namespace SMSpp_di_unipi_it
  * that is not nuclear (e.g., with DayLength = 0, a limit on the start-ups
  * over the whole horizon), which is then a NuclearUnitBlock as well.
  *
- * The operating rules have several formulations, which the bits 8-10 of the
- * int Configuration that selects the formulation of ThermalUnitBlock select
- * [see generate_abstract_variables()]: the default one (F1, which the bits
- * TightRules, TightRamp and TightCuts strengthen into F1T), the one by the
- * indicators of the states of the modulations (F0), the
- * modulation-commitment one (F2) and its variant with the ends of the
- * modulations projected out (F3a), the one by the runs of the modulations
- * (F4), and the flows on the label graph of the dynamic program without
- * (F5) and with (F6) the counters of the day, and with the output restricted
- * to a finite set (F7). Each of them is written on top of any formulation of
- * ThermalUnitBlock, of which it only uses \f$ p^{ac}_t \f$, \f$ u_t \f$,
- * \f$ v_t \f$ and \f$ w_t \f$, and all of them describe the same schedules
- * (F7 with a cost that is linear in the output, see there), so that
- * the dynamic programming Solvers, which share with F5-F7 the labels and the
- * moves of NuclearRules [see NuclearRules.h], are indifferent to the
- * choice; they differ in the strength of their continuous relaxation and
- * in their size [see generate_abstract_constraints()]. The modulation-commitment
+ * The operating rules have several formulations, which the bits 8-10 and
+ * 19 of the int Configuration that selects the formulation of
+ * ThermalUnitBlock select [see generate_abstract_variables()]: the default
+ * one (F1, which the bits TightRules, TightRamp and TightCuts strengthen
+ * into F1T), the one by the indicators of the states of the modulations
+ * (F0), the modulation-commitment one (F2), its variant with the ends of
+ * the modulations projected out (F3a) and the one with the flow on the
+ * automaton of the modulations with the counters of the day (F2A), the one
+ * by the runs of the modulations (F4), the flows on the label graph of the
+ * dynamic program without (F5) and with (F6) the counters of the day, and
+ * with the output restricted to a finite set (F7), and the one of Jenkins et
+ * al. (JZ), the published formulation of the same rules by big-M rows.
+ * Each of them is written on top of any formulation of ThermalUnitBlock, of
+ * which it only uses \f$ p^{ac}_t \f$, \f$ u_t \f$, \f$ v_t \f$ and \f$
+ * w_t \f$, and all of them describe the same schedules (F7 with a cost that
+ * is linear in the output, see there), so that the dynamic programming
+ * Solvers, which share with F2A and F5-F7 the labels and the moves of
+ * NuclearRules [see NuclearRules.h], are indifferent to the choice; they
+ * differ in the strength of their continuous relaxation and in their size
+ * [see generate_abstract_constraints()]. The modulation-commitment
  * formulation describes the steps as the status of a second unit, nested
  * inside the instants in which the real one stays on, whose minimum down
  * time is the stability and whose maximum up time is \f$ L^M \f$; hence its
@@ -357,7 +360,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * three families written on the starts, (16), (17) and (19) of
   * generate_abstract_constraints(), are separated instead of being written;
   * the rows of the deep decreases, which are \f$ O( n ) \f$, stay where
-  * they are. With F2, F3a and F3b the bit alone separates the rows of the
+  * they are. With F2, F3a, F3b and F2A the bit alone separates the rows of the
   * stability ("ModulationTurnOff_Nuclear") and of the longest modulation
   * ("ModulationLength_Nuclear"), which are \f$ O( n B ) \f$ and \f$ O( n
   * L^M ) \f$; these are needed to describe the schedules, hence the
@@ -604,34 +607,45 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * others that of the operating rules [see NuclearRules and
  * generate_abstract_constraints()]: the bits TightRules (32), TightRamp
  * (64) and TightCuts (128) the tight rows of the default formulation
- * (TightCuts alone, with F2, F3a and F3b, the rows of the stability and of
- * the longest modulation separated rather than written), the bits 8-10
- * (\f$ 256 k \f$) the formulation, \f$ k = 0 \f$ the default one F1, 1
- * F0, 2 F2, 3 F3a, 4 F4, 5 F5, 6 F6 and 7 F7, and, for F0, F2, F3a and F4,
- * the bits StartUpStabSingle (2048), DeepByF1Rows (4096) and
- * ReachRows (8192); with every formulation of the rules, the bit RunReach
- * (16384) on the pt, DP, SU, SD and SUSD formulations of the thermal part,
- * the bit RunRules (32768) with F2 on the DP, SU, SD and SUSD ones, the bit
- * BandPersp (65536) with the Perspective Cuts and the bit BandConfig
- * (131072, "F3b") with F2, each of which throws std::logic_error on any
- * other formulation (BandPersp and BandConfig write nothing if the output
+ * (TightCuts alone, with F2, F3a, F3b and F2A, the rows of the stability
+ * and of the longest modulation separated rather than written), the bits
+ * 8-10 (\f$ 256 k \f$) the formulation, \f$ k = 0 \f$ the default one
+ * F1, 1 F0, 2 F2, 3 F3a, 4 F4, 5 F5, 6 F6 and 7 F7, and with the bit 19
+ * (524288) \f$ k = 0 \f$ F2A and 1 JZ, and, for F0, F2, F3a, F4 and F2A,
+ * the bits StartUpStabSingle (2048), DeepByF1Rows (4096) and ReachRows (8192);
+ * with every formulation of the rules, the bit RunReach (16384) on the pt, DP,
+ * SU, SD and SUSD formulations of the thermal part, the bit RunRules (32768)
+ * with F2 on the DP, SU, SD and SUSD ones, the bits BandPersp (65536) and
+ * CasePersp (2097152) with the Perspective Cuts, the bit BandConfig (131072,
+ * "F3b") with F2, the bit CoupledStab (1048576) with F0, F2, F3a and F2A and
+ * the bit ContStartEnd (4194304) with the same ones and the rows of the
+ * stability written (not TightCuts), each of which throws std::logic_error on
+ * any other formulation (BandPersp and BandConfig write nothing if the output
  * is not banded) [see generate_abstract_constraints()]. In the
  * formulations other than the default one the variables \f$ d_t \f$ exist
- * also when the direction does not matter in
- * F0, F2, F3a and F4, whose rows are written by direction (\f$ m^+_t = m_t
+ * also when the direction does not matter in F0, F2, F3a, F4, F2A and
+ * JZ, whose rows are written by direction (\f$ m^+_t = m_t
  * - d_t \f$ and \f$ m^-_t = d_t \f$ being the upward and downward steps),
  * the variables \f$ s^M_t \f$, \f$ \delta'_t \f$ and \f$ \delta''_t \f$
  * do not exist (save the last two in F0 and with DeepByF1Rows, which write
  * the deep decreases by (29)-(31)), and the following ones are added:
  *
- * - in F0, F2 and F3a, the binary starts \f$ s^+_t \f$, \f$ s^-_t \f$
- *   ("m_start_up_nuclear", "m_start_dn_nuclear") and ends \f$ f^+_{t+1}
- *   \f$, \f$ f^-_{t+1} \f$ ("m_end_up_nuclear", "m_end_dn_nuclear") of the
- *   upward and downward modulations, \f$ f^\pm_{t+1} \f$ being 1 if the
- *   last step of a modulation is at \f$ t \f$ (in F3a only \f$ f^\pm_T
- *   \f$, the others being projected out);
+ * - in F0, F2, F3a, F2A and JZ, the binary starts \f$ s^+_t \f$, \f$
+ *   s^-_t \f$ ("m_start_up_nuclear", "m_start_dn_nuclear") and ends \f$
+ *   f^+_{t+1} \f$, \f$ f^-_{t+1} \f$ ("m_end_up_nuclear",
+ *   "m_end_dn_nuclear") of the upward and downward modulations, \f$
+ *   f^\pm_{t+1} \f$ being 1 if the last step of a modulation is at \f$ t
+ *   \f$ (in F3a only \f$ f^\pm_T \f$, the others being projected out);
+ *   with the bit ContStartEnd all of them but \f$ f^\pm_T \f$ are in \f$
+ *   [ 0 , 1 ] \f$, since (34)-(36) make them integer at every point with
+ *   the steps integer, which does not change the optimum but may change
+ *   the behavior of a Solver;
  *
- * - in F2, F3a and F4, the move \f$ \sigma_t \f$ of a stable instant
+ * - in F2A, the flow \f$ y_a \geq 0 \f$ on each arc \f$ a \f$ of the
+ *   automaton of the modulations ("mod_automaton_nuclear") [see
+ *   generate_abstract_constraints()];
+ *
+ * - in F2, F3a, F4 and F2A, the move \f$ \sigma_t \f$ of a stable instant
  *   ("stable_move_nuclear"), the last upward and downward steps \f$
  *   \xi^\pm_t \geq 0 \f$ ("last_step_up_nuclear", "last_step_dn_nuclear")
  *   and, for \f$ t \geq t_0 \f$, the output at a start-up \f$ \pi^{su}_t
@@ -984,7 +998,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *
  * The rows above are the default formulation F1 of the operating rules,
  * F1T with the bits TightRules, TightRamp and TightCuts, which concern it
- * only, save TightCuts with F2, F3a and F3b [see TightCuts]. The other
+ * only, save TightCuts with F2, F3a, F3b and F2A [see TightCuts]. The other
  * formulations replace all of them but the rows (20), (21), (23)-(26) of
  * the bands and, in F0 and with the bit DeepByF1Rows, the rows (29)-(31)
  * of the deep decreases and their daily limit; the variables are
@@ -1320,6 +1334,123 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * and at a shut-down, and the last step moves it by one band in the
  * direction of the modulation; also the continuous variables are then
  * integer.
+ *
+ * With the bit CoupledStab (F0, F2, F3a, F2A) the stability is also
+ * written, for \f$ t \geq 1 \f$, as ("ModulationCoupled_Nuclear")
+ * \f{align*}{
+ *   & \sum_{ h = \max\{ 1 , t - B + 1 \} }^{ t } ( f^+_h + f^-_h ) + m_t
+ *     \leq u_{t-1} + \sum_{ h = \max\{ 0 , t - B + 1 \} }^{ t - 1 } w_h ,
+ *     \tag{61} \\
+ *   & \sum_{ h = \max\{ 1 , t - B + 1 \} }^{ t } ( f^+_h + f^-_h ) + m_t
+ *     + \sum_{ h = \max\{ t_0 , t - \beta + 1 \} }^{ t } v_h \leq 1 ,
+ *     \tag{62}
+ * \f}
+ * the second only if \f$ B \leq \max\{ \tau^- , 1 \} \f$, with \f$ \beta =
+ * \min\{ \max\{ \tau^v , 1 \} , \tau^+ + \tau^- \} \f$ (the minimum times
+ * taken at least 1), a window that holds at most one start-up. At an
+ * integer point at most one term of the left-hand side of (61) is 1 by
+ * (36); an end \f$ f^\pm_h = 1 \f$ has the unit on at \f$ h - 1 \geq t
+ * - B \f$, hence on at \f$ t - 1 \f$ unless it shut down in between, and
+ * \f$ m_t = 1 \f$ has it on at \f$ t - 1 \f$. In (62) a start-up at
+ * \f$ h' \geq t - \beta + 1 \f$ before the end \f$ f^\pm_h \f$ would need a
+ * step at \f$ h - 1 \geq h' + \max\{ \tau^v , 1 \} \f$, i.e., \f$ h > t
+ * \f$ (also if the unit shut down in between), and one
+ * after it a shut-down at \f$ k \geq h \f$ and \f$ h' \geq k + \tau^-
+ * \geq t - B + 1 + \tau^- > t \f$; without \f$ B \leq \tau^- \f$ the
+ * row is not valid. Neither row is implied by F2, and (61) cuts the
+ * fractional point with \f$ u = ( 1/2 , 1/2 , 1 ) \f$ and \f$ f_2 = m_2
+ * = 1/2 \f$ on three instants; at a fixed integer commitment (61) is
+ * implied by F2.
+ *
+ * F2A is F2 with the flow on the automaton of the modulations, the label
+ * graph [see build_label_graph()] of the rules of automaton_rules(): its
+ * nodes are \f$ ( t , \ell ) \f$, \f$ \ell \f$ the label of
+ * NuclearRules after \f$ t \f$ with the mode (stable, upward or downward
+ * modulation), the lockout or the steps, and the counter of the
+ * modulations of the day, whatever the commitment, and its arcs the moves
+ * of NuclearRules::on_moves() between them. With \f$ y_a \geq 0 \f$ the
+ * flow on the arc \f$ a \f$ ("mod_automaton_nuclear"), one unit leaves
+ * the source and is conserved at every node not at \f$ T - 1 \f$
+ * ("AutomatonFlow_Nuclear"), and ("AutomatonLink_Nuclear")
+ * \f[
+ *   m^\pm_t = \sum_{ a \in S^\pm_t } y_a , \quad
+ *   s^\pm_t = \sum_{ a \in S^\pm_t : a \text{ starts} } y_a , \quad
+ *   f^\pm_{t+1} = \sum_{ a \in S^\pm_t : a \text{ ends} } y_a , \tag{63}
+ * \f]
+ * \f$ S^\pm_t \f$ being the arcs of the steps at \f$ t \f$ in the
+ * direction. At a fixed integer commitment (38) and (39) only delete arcs,
+ * hence the projection of the flow on \f$ ( m^\pm , s^\pm , f^\pm ) \f$
+ * is the convex hull of the sequences of steps by direction with the
+ * daily limits (a network matrix); it has no run length of the unit and
+ * no output, hence it is much smaller than F6.
+ *
+ * JZ is the formulation of
+ *
+ *  J.D. Jenkins, Z. Zhou, R. Ponciroli, R.B. Vilim, F. Ganda, F. de
+ *  Sisternes, A. Botterud "The Benefits of Nuclear Flexibility in Power
+ *  System Operations with Renewable Energy" Applied Energy 222, 872 - 884,
+ *  2018, doi:10.1016/j.apenergy.2018.03.002
+ *
+ * (as transcribed in S. Choudhury, M.R. Davidson, G.R. Tynan
+ * "Physics-Informed Unit Commitment Framework for Nuclear Reactors" IEEE
+ * Access 14, 33744 - 33755, 2026, doi:10.1109/ACCESS.2026.3669505), whose
+ * binaries of the ramp up, the ramp down and the stable state, summing to
+ * the commitment, are here \f$ m^+_t \f$, \f$ m^-_t \f$ and \f$ \tilde
+ * u_t - m_t \f$, with the threshold of a ramp \f$ \delta = 0 \f$ (a step
+ * may move the output by any amount in its window). Its rows are the move
+ * by big-M ("JZMove_Nuclear")
+ * \f{align*}{
+ *   & p^{ac}_t - p^{ac}_{t-1} \leq \Delta^+_t m^+_t + \Delta^{M+}_t (
+ *     \tilde u_t - m_t ) + P^{mx}_t v_t , \quad
+ *     p^{ac}_{t-1} - p^{ac}_t \leq \Delta^-_t m^-_t + \Delta^{M-}_t (
+ *     \tilde u_t - m_t ) + P^{mx}_{t-1} w_t , \\
+ *   & p^{ac}_t - p^{ac}_{t-1} \geq - P^{mx}_{t-1} ( 1 - m^+_t ) , \quad
+ *     p^{ac}_{t-1} - p^{ac}_t \geq - P^{mx}_t ( 1 - m^-_t ) , \tag{64}
+ * \f}
+ * and the stable period after a ramp, \f$ st_{t+k} \geq rd_t - rd_{t+1}
+ * \f$ there, which forces the unit on, written as the stability of the
+ * rules ("JZStability_Nuclear")
+ * \f[
+ *   m_{t+k} + m^\pm_t - m^\pm_{t+1} \leq 1 , \qquad k = 1 , \ldots ,
+ *   B , \; t + k \leq T - 1 , \tag{65}
+ * \f]
+ * for both directions. The rules that it does not express are written by
+ * the closest rows: the full ramp of the steps that do not end their
+ * modulation by big-M rows in the same style (in "JZMove_Nuclear"),
+ * \f{align*}{
+ *   p^{ac}_t - p^{ac}_{t-1} & \geq \Delta^+_t - ( \Delta^+_t +
+ *     P^{mx}_{t-1} ) ( 1 - m^+_t + f^+_{t+1} ) , \\
+ *   p^{ac}_{t-1} - p^{ac}_t & \geq \Delta^-_t - ( \Delta^-_t + P^{mx}_t )
+ *     ( 1 - m^-_t + f^-_{t+1} ) , \tag{66}
+ * \f}
+ * and, as in F0, the starts and the ends (34), (35), (37), the turn-off
+ * row (36) for \f$ B = 1 \f$ only (which ties the ends to the steps), the
+ * steps within the instants in which the unit stays on (38), the stability
+ * after a start-up (39), the daily limits, the deep decreases by
+ * (29)-(31) and the bands; hence JZ describes the same schedules as the
+ * other formulations.
+ *
+ * With the bit CasePersp and the Perspective Cuts, for \f$ t \in
+ * \mathcal{T} \f$ and \f$ P \f$ in the endpoints \f$ P^{mn}_t \f$, \f$
+ * P^{mx}_t \f$, \f$ P^{su}_t \f$ (\f$ t \geq t_0 \f$) and \f$ \tilde
+ * p_t \f$ (\f$ t \in \mathcal{S} \f$) of the ranges of the output of
+ * the cases ("CasePerspective_Nuclear"),
+ * \f[
+ *   z_t \geq 2 P p^{ac}_t - g_{[ P^{mn}_t , P^{su}_t ]}( P ) v_t -
+ *   g_{[ P^{mn}_t , \tilde p_t ]}( P ) D_t - g_{[ \tilde p_t , P^{mx}_t
+ *   ]}( P ) H_t - g_{[ P^{mn}_t , P^{mx}_t ]}( P ) ( u_t - v_t - D_t - H_t
+ *   ) , \tag{67}
+ * \f]
+ * where \f$ g_I( P ) = 2 P x - x^2 \f$, \f$ x \f$ the point of \f$ I
+ * \f$ nearest to \f$ P \f$, \f$ D_t = \phi^d_t + g^d_t \f$ and \f$ H_t =
+ * \phi^n_t + g^h_t \f$ the deep decreases and the large decreases that
+ * are not deep of the split of the downward cases (0 where there is no
+ * split, e.g., in F1, F0, JZ and the flows). As for (55), since \f$ p^2
+ * \geq 2 P p - g_I( P ) \f$ for \f$ p \in I \f$ and the indicators sum
+ * to \f$ u_t \f$, the rows are valid, they imply the cut (33) of
+ * ThermalUnitBlock at the same \f$ P \f$, and for every \f$ P \f$ they
+ * describe the convex hull of the disjunction of the epigraphs of the
+ * square over the ranges of the cases.
  *
  * The rows are written by build_rows(), after those of ThermalUnitBlock,
  * and the Configuration parameter is that of
@@ -1967,7 +2098,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// the rows of the formulations of the rules but the default one
  void build_form_rows( void );
 
- /// the rows of F0, F2, F3a and F4
+ /// the rows of F0, F2, F3a, F4, F2A and JZ
  void build_compact_rows( void );
 
  /// the rows of F5, F6 and F7
@@ -1977,7 +2108,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// and their Variable
  void generate_copy_variables( void );
 
- /// the rows of the bits RunReach, RunRules and BandPersp
+ /// the rows of the bits RunReach, RunRules, BandPersp and CasePersp
  void build_run_rows( void );
 
  /// the Variable of the copies of the rules from a schedule [see
@@ -2056,10 +2187,23 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /** Fills \p nodes and \p arcs with the graph of the formulation of the
   * rules, pruned of the nodes that reach no node at the last instant, and,
   * for F7, \p Q with the outputs \f$ Q_t \f$; throws std::logic_error if
-  * the graph is larger than the limit of the formulation. */
+  * the graph is larger than the limit of the formulation. With \p
+  * automaton, the graph is instead the automaton of the modulations of
+  * F2A [see automaton_rules()]: its nodes are the on-nodes of the labels
+  * only, with no run length, and its arcs the moves, whatever the
+  * commitment. */
  void build_label_graph( std::vector< LGNode > & nodes ,
                          std::vector< LGArc > & arcs ,
-                         std::vector< std::vector< double > > & Q ) const;
+                         std::vector< std::vector< double > > & Q ,
+                         bool automaton = false ) const;
+
+ /// the rules of the automaton of the modulations of F2A
+ /** Those of rules_of() with only the counter of the modulations of the
+  * day, by direction, without the deep decreases, the bands and the
+  * stability after a start-up, and with the steps always counted up to
+  * \f$ \min\{ L^M , T + 1 \} \f$: they only depend on the data that
+  * cannot change once the unit is loaded, hence so does the automaton. */
+ NuclearRules automaton_rules( void ) const;
 
  /// the values of the auxiliary Variable of the formulation of the rules
  /** Called by set_solution(): from the active power, the commitment, the
@@ -2078,11 +2222,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * written on the start Variable are separated, each row at most once, and
   * only if the bits TightRules and TightCuts are both on; with TightCuts off
   * they are written by generate_operating_rules() and this method has
-  * nothing of its own to do. With F2, F3a and F3b and the bit TightCuts it
-  * separates instead the rows of the stability and of the longest
-  * modulation that the current values violate, each at most once; since
-  * these rows describe the schedules, the :MILPSolver has to call it also
-  * at its integer solutions. */
+  * nothing of its own to do. With F2, F3a, F3b and F2A and the bit
+  * TightCuts it separates instead the rows of the stability and of the
+  * longest modulation that the current values violate, each at most once;
+  * since these rows describe the schedules, the :MILPSolver has to call it
+  * also at its integer solutions. */
 
  void generate_dynamic_constraints( Configuration * dycc = nullptr ) override;
 
@@ -2260,6 +2404,18 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// NuclearRules::BandConfig]
  bool f_band_config = false;
 
+ /// true if the coupled rows of the stability are written [see
+ /// NuclearRules::CoupledStab]
+ bool f_coupled_stab = false;
+
+ /// true if the perspective cuts are written on the cases of the move [see
+ /// NuclearRules::CasePersp]
+ bool f_case_persp = false;
+
+ /// true if the starts and the ends are continuous [see
+ /// NuclearRules::ContStartEnd]
+ bool f_cont_se = false;
+
  /// a copy of the rules [see NuclearRules::RunRules]: the positions in
  /// v_Y_plus of its runs, its first and last instant \p a and \p b (the
  /// first instant on and the last instant on of its runs), its family
@@ -2301,6 +2457,12 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  /// the outputs \f$ Q_t \f$ of F7
  std::vector< std::vector< double > > v_lg_q;
+
+ /// the nodes of the automaton of the modulations of F2A
+ std::vector< LGNode > v_ma_nodes;
+
+ /// the arcs of the automaton of the modulations of F2A
+ std::vector< LGArc > v_ma_arcs;
 
  /// the position of the next group of rows in v_form_rows while the rows
  /// are compared [see form_group()]
@@ -2402,6 +2564,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
  std::vector< ColVariable > v_arc;
  std::vector< ColVariable > v_arc_land;
  std::vector< ColVariable > v_arc_dep;
+
+ /// the flows on the arcs of the automaton of the modulations (F2A)
+ std::vector< ColVariable > v_ma_flow;
 
 //---------------------------- Constraint -----------------------------------
 
