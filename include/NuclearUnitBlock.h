@@ -166,10 +166,10 @@ namespace SMSpp_di_unipi_it
  * ThermalUnitBlock, of which it only uses \f$ p^{ac}_t \f$, \f$ u_t \f$,
  * \f$ v_t \f$ and \f$ w_t \f$, and all of them describe the same schedules
  * (F7 with a cost that is linear in the output, see there), so that
- * NuclearUnitExtDPSolver, which shares with F5-F7 the labels and the moves of
- * NuclearRules [see NuclearRules.h], is indifferent to the choice; they
- * differ in the strength of their continuous relaxation and in their size
- * [see generate_abstract_constraints()]. The modulation-commitment
+ * the dynamic programming Solvers, which share with F5-F7 the labels and the
+ * moves of NuclearRules [see NuclearRules.h], are indifferent to the
+ * choice; they differ in the strength of their continuous relaxation and
+ * in their size [see generate_abstract_constraints()]. The modulation-commitment
  * formulation describes the steps as the status of a second unit, nested
  * inside the instants in which the real one stays on, whose minimum down
  * time is the stability and whose maximum up time is \f$ L^M \f$; hence its
@@ -1434,6 +1434,17 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /** @name Reading the data of the NuclearUnitBlock
  * @{ */
 
+ /// the operating rules of the unit, as NuclearRules [see there]
+ /** Returns the data of the operating rules, with the counters of the day
+  * only if \p counters, the sizes of the labels being set on the
+  * operational bounds of the output and on the ramps of the unit [see
+  * NuclearRules::set_len_binds()]. It is the one source of the rules for
+  * the formulations on the label graph and for the dynamic programming
+  * Solvers of the unit [see NuclearUnitRules], which set the sizes again
+  * on their own bounds and ramps. */
+
+ NuclearRules rules_of( bool counters = true ) const;
+
  /// returns the initial modulation value
  double get_initial_modulation( void ) const {
   return( f_initial_modulation );
@@ -1984,10 +1995,6 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// entry \p j is the one to \p s0 + \p j , j = 0 , ... , T - 1 - \p s0
  std::vector< double > rules_reach_all( int s0 , int lk0 , bool upw ) const;
 
- /// the operating rules of the unit, as NuclearRules [see there], with the
- /// counters of the day only if \p counters
- NuclearRules rules_of( bool counters ) const;
-
  /// the next group of rows of the formulations of the rules but the default
  /// one: a new one while the rows are generated, the same one again while
  /// they are compared [see ThermalUnitBlock::update_rows()]
@@ -2534,11 +2541,8 @@ private:
   // ThermalUnitBlock::static_initialization()], under a name of its own,
   // since a consumer looks the name up by the exact class of the Block
 
-  // the braces stop g++ from deducing the types of the arguments from a
-  // member with one signature, which it fails to do [see register_method()]
-
   register_method< NuclearUnitBlock , double >(
-   "NuclearUnitBlock::replicate" , { & NuclearUnitBlock::replicate } );
+   "NuclearUnitBlock::replicate" , & NuclearUnitBlock::replicate );
  }
 
 /*--------------------------------------------------------------------------*/

@@ -57,7 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `NuclearRules.h`: the codes of the formulations of the operating rules,
   their data, the labels of the states and the moves out of them, which
-  `NuclearUnitExtDPSolver` and the flows on the label graph share
+  the dynamic programs of `NuclearUnitRules` and the flows on the label
+  graph share, filled by `NuclearUnitBlock::rules_of()`
 
 - the unit test checks every formulation of the operating rules against
   `NuclearUnitExtDPSolver` (the edge cases of the rules and random data),
@@ -67,6 +68,168 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BandPersp` on the network formulations of the thermal part
   (`NUBCfg-<base>-F2*.txt`, `NUBCfg-pt-RC.txt`, `NUBCfg-T-PC-F2*.txt`)
 
+- the data (version 2026-12-15) hold in `1UC_Data/edf` the test `Block`s
+  of the nuclear unit of EDF, each unit alone as a `NuclearUnitBlock` whose
+  `LinearTerm` carries the price signal on which EDF gives its expected
+  output (`edf_<case>.nc4`, with `edf_mindown_p2.nc4` the unit of mindown on
+  the prices of mindown2); the files of 2026-12-02b are unchanged
+
+- `ThermalUnitExtDPSolver` (hence `NuclearUnitExtDPSolver`) has the int
+  parameters `intWCtg` (the cost-to-go that bounds the states: 0 none, 1,
+  the default, that of the relaxation with the ramps, 2 also the one per
+  label of a unit whose states carry labels, which a nuclear unit used
+  before and which costs it more than it saves), `intWCtgMinStates` (the
+  on-states of an instant above which that cost-to-go is built, default
+  4), `intCBMinStates` (those above which the bound of the completion is
+  used, default 0) and `intTrimDomination` (1: the domination also trims
+  the domains of the states of a thermal unit, as it does for a nuclear
+  one; default 0), which change the work of a solve but not its value (up
+  to the rounding, with `intTrimDomination`), the schedule being possibly
+  another one of the same value; with a log, a solve writes the counters
+  of its states on it; and `intBoundPrune` (0: no bound, the states being
+  removed by the domination only; 1, the default, the bounds as they are)
+  and `intDomination` (0: a state is dominated only by one past the minimum
+  up time, as in Wuijts et al. (2021); 1, the default, also by one of an
+  older run that has not reached it yet), which together give the
+  run-length algorithm as it was published; the `TUDPBSCfg.txt` of the
+  unit test has it as a 9th Solver, `TUEDPCfg-vanilla.txt`
+
+- `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) has the string
+  parameter `strAStarScheme`, the best-first search of `intBoundPrune` 2:
+  `astar` (A*), `batch` (the default, the batch A*, which expands 8 nodes
+  at a time on the pool of threads of the Solver, with the same nodes and
+  result whatever the threads), `hda` (the hash distributed A*), `farm`
+  and `kbfs` (a master that hands the nodes to the other threads, the
+  second by synchronous rounds); the threads are those of `intMaxThread`,
+  and with one thread, or a time horizon below `intParMinN`, the search is
+  A*; any other name makes `set_par()` throw `std::invalid_argument`
+
+- `ThermalUnitDPSolverBase::build_ramp_ctg()` computes, for a unit whose
+  states carry labels, the cost-to-go of its relaxation per instant and
+  label, which keeps the moves, the windows, the ranges, the costs, the
+  shut-downs, the idle instants and the restarts of the labels and drops
+  only the minimum up and down times and the fixings; the bounds of
+  `intBoundPrune` of `NuclearUnitDPSolver` and the bounding of the states of
+  `NuclearUnitExtDPSolver` use it on top of the one without labels, and the
+  thermal units are unchanged. On the 250 units of `nuclear/48` and
+  `nuclear/96` the on nodes that `NuclearUnitDPSolver` expands with
+  `intBoundPrune` 2 go from 72 to 41 and from 196 to 83 in the family e7,
+  and the states that `NuclearUnitExtDPSolver` keeps drop by 7% to 60%,
+  the values unchanged
+
+- `NuclearUnitDPSolver`, the Solver of a `NuclearUnitBlock` by the dynamic
+  programme of `ThermalUnitDPSolver` over the on-intervals, whose states
+  carry the labels of the operating rules: the graph has one off node per
+  instant and off label and one on node per instant, label and range of the
+  start-up power that a start-up reaches, and the runs from an on node are
+  priced by the labelled economic dispatch, which carries the on-states of
+  the run with their labels and value functions; the economic dispatches
+  of an on node are solved when the shortest path reaches it, those of the
+  on nodes of an instant by the workers at once if there are more than
+  one, with the same path as one worker. An on node
+  is not expanded when another one of the same instant has a label at
+  least as good, a range of the start-up power that contains its own and a
+  label of the shortest path not larger, and the bounds of `intBoundPrune`
+  hold under the rules, the arcs having the fixed costs and the least costs
+  of the moves in their bound. Its value is that of `NuclearUnitExtDPSolver`;
+  on the 200 units of `nuclear/48` the dominated nodes halve the on nodes
+  expanded in the families with daily limits and bands, and the bounds
+  leave 25 to 263 of them out of 769 to 5485
+
+- `NuclearUnitRules< Algo >`, the rules of a `NuclearUnitBlock` as the
+  labels, the moves and the fixings of the states of a dynamic programme of
+  a thermal unit `Algo`, instantiated for `ThermalUnitDPSolver`
+  (`NuclearUnitDPSolver`) and for `ThermalUnitExtDPSolver`
+  (`NuclearUnitExtDPSolver`), and `ThermalUnitDPSolverBase::has_labels()`,
+  which says whether the states of a unit carry labels
+
+- the data (version 2026-12-02b) hold also the cases of Man0euVRE as
+  `SDDPBlock`s of pypsa2smspp at the capacities of their two-stage optimum,
+  with one stage and with 12 (`man0euvre_<case>_sddp1` and
+  `man0euvre_<case>_sddp12`, each a directory with the `UCBlock`s of its
+  stages), d12_s21 in `pypsa-data/man0euvre` and d12_s52 and d12_s105 in
+  the archive `man0euvre`, and three scenarios of d12 as `UCBlock`s with
+  the expansion in their units and lines (`man0euvre_d12_<scenario>_uc.nc`);
+  the files of 2026-12-02 are unchanged
+
+- the data (version 2026-12-02) hold the PyPSA-Eur network of the
+  stochastic batteries of tests as scenario trees (`pypsa-data/mssb`), as
+  `SDDPBlock`s of 1 and 4 stages at the capacities of its two-stage optimum
+  (`pypsa-data/sddp`), and the case d12_s21 of Man0euVRE as a tree of 3
+  outer realizations, with and without the `InvestmentBlock` outside it
+  (`pypsa-data/man0euvre`); the archive `man0euvre` holds d12_s52 and
+  d12_s105 as trees of 21 outer realizations, in the same two forms
+
+- `ThermalUnitDPSolver` has the parameter `intBoundPrune` (default 0, the
+  whole graph as before): with 1 the graph is searched in topological order
+  as in a branch-and-bound, a node is not expanded, i.e., its economic
+  dispatch is not solved, when its label plus the shortest distance to the
+  destination with the economic dispatches replaced by the sums of the least
+  per-instant costs exceeds the best schedule found so far, and the economic
+  dispatch of an expanded node is stopped at the first instant after which
+  no run can be useful; with 2 the nodes are expanded in the order of the
+  same bound, i.e., A*. The optimal value and the schedule are those of 0.
+  On the Lagrangian dual of the 24-hour UC instances of T-Ramp and HT-Ramp
+  the instants that the economic dispatches go through are 4.2 (1) and 4.6
+  (2) times fewer
+
+- `ThermalUnitDPSolver` writes in its log, if it has one, the nodes that
+  each solve expands and does not expand and the instants of its economic
+  dispatches
+
+- the balance rows of the networks in `UCBlock`: with the bit 0 of a
+  `SimpleConfiguration< int >` as the static variables Configuration of
+  `UCBlock`, each `NetworkBlock` is asked by
+  `NetworkBlock::set_balance_in_father()` to leave to `UCBlock` the rows in
+  which its node injections enter, and one whose formulation allows it
+  (`DCNetworkBlock` in the KIRCHHOFF formulation, `OTSNetworkBlock`,
+  `ACNetworkBlock`, for the active and the reactive power, `ECNetworkBlock`,
+  and `DesignNetworkBlock` through its sub-networks) generates neither the
+  node injections nor their bounds nor those rows; the rows (1) and (1') of
+  `UCBlock` have, in place of the node injection, what
+  `NetworkBlock::get_balance_constraint_coefficients()` says it stands for,
+  the network calls `UCBlock` back when a demand changes, and
+  `NetworkBlockSolution` reads the node injections from the other Variable;
+  `NetworkBlockSolution::get_node_injection()` gives them; the unit test
+  compares the value, the duals of the rows (1) and the node injections of
+  a `UCBlock` with those of the full model, and checks the interface on an
+  `ACNetworkBlock` and on an `ECNetworkBlock`
+
+- `get_R3_Block( nullptr )` of `UCBlock`, of every `UnitBlock` and of every
+  `NetworkBlock` gives the copy, the physical representation as it is now,
+  through the netCDF group that `serialize()` writes in a file in memory
+  (`UnitBlock::copy_R3_Block()`), in a new `Block` or in a `base` of the same
+  class, and `map_back_solution()` and `map_forward_solution()` move the
+  `Solution` between the two; any other `r3bc` is that of `Block`
+
+- the type of each energy carrier c > 0 as the string "CarrierType" in its
+  group "Carrier_c", which must agree with "CarrierName" if both are there,
+  the names of the constants of `UnitBlock` ("kHeat", ...) standing for their
+  values; "CarrierName" is optional, the carrier 0 being the electricity
+  without it, and `serialize()` writes "CarrierType" in each group and
+  "CarrierName" only for another name of the carrier 0
+
+- the unit test checks that the nodes with no line of nonzero susceptance
+  have no voltage angle, by the size of the group `voltage_angle` and of
+  the reference angles
+
+- the unit test checks that the cost of a line whose flow can be negative
+  cannot become zero or nonzero once the variables of a `DCNetworkBlock` are
+  generated, by both `set_network_cost()`, and that the auxiliary variable
+  is that of the priced lines only
+
+- the instances of the EDF case Man0euVRE in `data/nc4/pypsa-data/man0euvre`
+  (data 2026-11-16), as the workflow of SPSUnipi/RESILIENT-instances hands
+  them to SMS++: 16 regions, 2 days and 3 scenarios, written for the Benders
+  decomposition of the TwoStageStochasticBlock and with the InvestmentBlock
+  outside it
+
+- the cases d12_s21, d12_s52 and d12_s105 of Man0euVRE (16 regions, 12 days
+  of 24 hours, 21, 52 and 105 scenarios) as the same workflow writes them,
+  d12_s21 among the others (data 2026-11-17) and the two largest ones in the
+  archive `man0euvre` (`data/man0euvre`), which has a version of its own
+  [`DATA_VERSION_<fmt>`] and is downloaded only by the tests that read it
+
 ### Changed
 
 - the caps of the runs of `NuclearUnitBlock` (bit RunReach) carry every
@@ -75,11 +238,443 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   largest decrease towards the instant, as the caps (27) of
   `ThermalUnitBlock` do with the full ramps
 
-- `NuclearUnitExtDPSolver` takes the labels of its states and the moves out
-  of them from `NuclearRules` (the same values and schedules as before); the
+- `NuclearUnitRules` takes the labels of the states and the moves out of
+  them from `NuclearRules`, filled by `NuclearUnitBlock::rules_of()` (the
+  same values and schedules as before); the
   bands and the deep decreases of `NuclearUnitBlock` are written by
   `build_band_rows()` and `build_deep_rows_f1()`, which the formulations of
   the rules share
+
+- the search of `intBoundPrune` 2 of `ThermalUnitDPSolver` is the
+  best-first search of `strAStarScheme` on the graph, whose expansion of an
+  on node solves its economic dispatches with the budget of the search, in
+  place of the A* of the Solver; the expansions of the parallel searches
+  run on the pool of threads of the Solver, `intBoundPrune` 1 is
+  unchanged. The costs are compared exactly and a tie goes to the node
+  that comes first in the topological order, so that the values and the
+  schedules are those of `intBoundPrune` 0 for every search and every
+  `intMaxThread` (on 800 solves of 600 dumps of thermal units and on 300
+  nuclear units, to the last bit), and A* expands the nodes that the A* of
+  the Solver expanded
+
+- the economic dispatches that `ThermalUnitDPSolver` (hence
+  `NuclearUnitDPSolver`) solves in parallel in `compute_EDPs()` and in the
+  wavefront of `lazy_path()` run on a pool of threads, an executor that the
+  Solver makes at its first parallel solve and keeps for all the others,
+  made again only when `intMaxThread` changes, which counts its threads
+  with the caller (1 serial, k > 1 the caller and k - 1 threads more, 0 one
+  per core); `intParMinN` is unchanged, and so are the values and the
+  schedules for every `intMaxThread`; the headers of the executor are
+  fetched at configuration time [see the README], and FastFlow is no
+  longer used
+
+- `ThermalUnitDPSolver` solves the economic dispatches of its on nodes by a
+  single solver whose buffers are those of the longest run, one per worker
+  when they run in parallel, and solves again those of the on-runs of the
+  optimal path to recover their dispatch, instead of keeping one solver per
+  instant: the peak memory of a unit of 2976 instants goes from 2.56 GB to
+  0.23 GB, with the value and the schedule unchanged to the last bit
+
+- the domination of the on-states of `ThermalUnitExtDPSolver`, with the
+  trimming of the domains, is `ThermalUnitDPSolverBase::prune_states()`,
+  with `ThermalUnitDPSolverBase::not_larger()`, which the labelled economic
+  dispatch of `ThermalUnitDPSolver` uses too; the states, the values and the
+  schedules of `ThermalUnitExtDPSolver` are unchanged
+
+- the `ParallelFor` of `ThermalUnitDPSolver` has the workers that
+  `intMaxThread` asks for, instead of one per core, and it is made again if
+  more are asked later
+
+- `NuclearUnitExtDPSolver` is `NuclearUnitRules< ThermalUnitExtDPSolver >`
+  with its bound of the completion, the rules being in `NuclearUnitRules`;
+  its results are unchanged
+
+- `ThermalUnitExtDPSolver` keeps fewer states, with the same optimal value
+  and schedule: an on-state is also dominated by one with a longer run that
+  has not yet reached the minimum up time, the run-length only gating the
+  shut-down, as `NuclearUnitExtDPSolver` already did; and the bounding of
+  the states adds to the minimum of a state the cost-to-go of the
+  commitment with the minimum up and down times, the start-up and shut-down
+  costs and the fixings, each instant on at its least cost and no ramps,
+  computed backwards in O(T), in place of the sum of the least per-instant
+  costs; `completion_bound()` takes the run-length of the state, and
+  `completion_bound_after()` says from how many states at an instant the
+  bound is prepared (0, from the first instant; 256 for
+  `NuclearUnitExtDPSolver`, whose bound is unchanged)
+
+- the bounds of `ThermalUnitDPSolver` (with `intBoundPrune`) and of
+  `ThermalUnitExtDPSolver` see the ramps, with the same optimal value and
+  schedule: `ThermalUnitDPSolverBase::build_ramp_ctg()` computes backwards,
+  one sliding minimum per instant, the convex cost-to-go of the power of a
+  unit on, and that of a unit off, of a relaxation that keeps the ramps,
+  the start-up and shut-down costs and the fixings and drops the minimum up
+  and down times, the reward of the reserves on a band capped by the half
+  sum of the ramps or, with intervals of the power, by their tent.
+  `ThermalUnitDPSolver` takes the maximum of its heuristic and of this
+  bound, and stops the economic dispatch of a node also when the minimum of
+  the value function plus the bound exceeds the budget, with `T / 8`
+  intervals (none below 16): on the units of the Lagrangian of a UC with
+  rewarded reserves the economic dispatches go through 85% fewer instants
+  over a week and 82% fewer over a month.
+  `ThermalUnitExtDPSolver`, from the first instant with more than 4
+  on-states to bound, removes the states whose minimum plus the bound
+  exceeds the best schedule seen so far and cuts the domain of the others
+  to the interval where it does not, which keeps 18% fewer states over a
+  week and 14% fewer over a month
+
+- `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` do not compute again
+  the transition into the last instant k of a run with the cap of the
+  shut-down on the reserve band when the minimum of the interior transition
+  over [P^mn_k , min( P^sd_k+1 , ( P^mn_k + P^sd_k+1 ) / 2 )] is before the
+  right end, the two transitions coinciding there and the one with the cap
+  being convex; `ThermalUnitDPSolver` does not compute it again either when
+  no reserve is rewarded at k, as `ThermalUnitExtDPSolver` already did
+
+- the closed-form transition of `ThermalUnitDPSolverBase` with rewarded
+  reserves emits fewer pieces, the same function: the reward of a cell is
+  the sum over the reserves of the affine form of the band, or of the tent
+  of the ramps, that is active there, rather than the sum of terms that
+  cancel, whose rounding made two copies of a piece; the consecutive cells
+  with the same piece of the value function, the same line of the
+  minimiser and the same reward are one piece; and `add_quadratic()` merges
+  two consecutive pieces that the sum makes the same quadratic
+
+- the transition into an on instant at which a reserve is rewarded,
+  `ThermalUnitDPSolverBase::sliding_min_corr()`, which `ThermalUnitDPSolver`,
+  `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver` share, is computed
+  in closed form, exactly: the minimiser over the power at t-1 is the
+  projection of the minimiser of the value function on nested intervals
+  given by the ramps and by the fractions of the reserves, which is affine
+  in the power at t between the crossings of O(1) lines, and the pieces of
+  the value function at t follow from it; it replaces the sweep that
+  identified the pieces by finite differences and covered the parts where
+  it failed by linear interpolation, the value functions are no longer
+  approximated there, and `reserve_corr_argmin()` returns the same
+  minimiser. A piece whose chord is within the rounding error of its
+  evaluation is replaced by the chord, which keeps the curvatures that the
+  repeated compressions by the loci of slope 2 would give within what a
+  quadratic can represent
+
+- the DP formulation of `ThermalUnitBlock` writes its rows run by run
+  (`dp_min_power_rows()`, `dp_max_power_rows()`, `dp_ramp_rows()`,
+  `dp_init_pc_rows()`), each run finding its powers in `v_P_h_k` from the
+  position of its first instant (`v_arc_pstart`) instead of searching them,
+  and reaches its Variable through `dp_y()`, `dp_ym()`, `dp_p()` and
+  `dp_z()`; the formulation is the same, row by row and term by term
+
+- the default of `intMaxThread` of `ThermalUnitDPSolver` is 1, as for every
+  Solver, i.e., the economic dispatches stay on the calling thread, where
+  it was 0, i.e., all the cores, and hence with the defaults the horizons of
+  at least `intParMinN` (768) periods were solved on all of them; 0 still
+  asks all the cores, and k > 1 runs them on k FastFlow workers, at most
+  the number of cores
+
+- `ThermalUnitBlock::set_path_solution()` tells whether an arc is in the
+  path of the schedule from its ends in O(1), rather than searching the list
+  of the runs: Theta(T^3) instead of Theta(T^3 R) with R runs
+
+- `NuclearUnitExtDPSolver` keeps fewer states, with the same optimal value:
+  a stable label free to start a modulation dominates the labels in the
+  middle of one, the counter of the modulations and the lockout are reset
+  when they can no longer bind in the day, and the steps of a modulation are
+  not counted when the longest modulation cannot bind; `ThermalUnitExtDPSolver`
+  computes once the minimum shared by the moves with the same window, and
+  bounds the states from the start of a run by the schedule of the previous
+  run when only the costs have changed (`tag_cost()`)
+
+- `DCNetworkBlock` generates the voltage angle of the Kirchhoff formulation
+  only for the nodes that are an end of a line with nonzero susceptance, and
+  the reference angle only for the components with an angle: the others were
+  columns fixed at 0 in no row; `OTSNetworkBlock` takes the angle of a node
+  from the protected `get_voltage_angle()`, and `DCNetworkBlock` has a data
+  member more
+
+- `BatteryUnitBlock` with a battery design, a converter with no design and
+  no `ConverterMaxPower` (a converter of the power of each module) and no
+  `ConverterKappa` does not generate the rows of the C-rates
+  (`IntakeOuttake_Design_Battery`) and the bounds of the power
+  (`ActivePower_Design_Battery`, with no reserve) that the rows of the
+  converter imply at every instant; `get_implied_design_rows()` says which,
+  `get_converter_design_row()` where the rows of the converter start in
+  `get_intake_outtake_design_rows()`, and `set_converter_kappa()` throws
+  `std::logic_error` if any row is missing, since a kappa of the converter
+  of its own may no longer imply it; `set_kappa()`, which resizes battery
+  and converter together, keeps them implied
+
+- `DCNetworkBlock` generates the auxiliary variable `V_l >= | F_l |` of the
+  network cost, and its two rows `power_flow_relax_abs`, only for the lines
+  whose flow can be negative and that have a nonzero `NetworkCost`, as the
+  others have no term to put it in. `has_auxiliary_variable()` says which
+  lines have one, and `set_network_cost()` throws `std::logic_error` if the
+  cost of such a line would become zero or nonzero once the variables are
+  generated
+
+- `BatteryUnitBlock` writes no rows `ActivePower_Battery` (the active power
+  bounds (1) and (2)) for a unit whose power has no finite bound at any
+  instant, as the Store of PyPSA: they would be free rows, which a Solver
+  keeps with a slack of its own. `get_min_power_constraints()` and
+  `get_max_power_constraints()` then give `nullptr`, as with a design
+  variable, and `get_kappa_linearization()` takes no term from the
+  multipliers of the rows that are not there; the optimal value and the
+  derivatives are those of before
+
+- the makefiles give the shared library of the module by default, a DLL on
+  Windows, as CMake does, and its objects with `SMSppSTATIC` [see
+  `lib/makefile-shared` of SMS++]
+
+- `ThermalUnitBlock`, `ThermalUnitDPSolver`, `ThermalUnitExtDPSolver`,
+  `NuclearUnitExtDPSolver`, `UCBlock`, `UnitBlock` and `OTSNetworkBlock`
+  find the type of a `Modification` by `memo_cast()` [see `SMSTypedefs.h`
+  of SMS++]
+
+- the library is kept in whoever links it by a source that calls its
+  `SMSpp_force_load_` function, the tests and the tools take the static
+  libraries whole by the `WHOLE_ARCHIVE` feature of CMake and copy the DLLs
+  next to them only where there are any, and the installed run-time path is
+  the one of `smspp_install_rpath()`, with no test on the system or on the
+  compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
+
+- the sweep of `test_power_limits()` runs every case in the process of the
+  test, with its exceptions reported as an `ERROR` outcome, on every
+  system, instead of in a child process made by `fork()` where there is
+  one; a crash of a case stops the test, which ctest reports
+
+- the scratch of the operations on the value functions of the dynamic
+  programming Solvers of `UCBlock` (the pool of spare `PQFun`, the buffers
+  of `sliding_min()`, `sliding_min_corr()` and `move_steps()`) is a
+  `ThermalUnitDPSolverBase::Scratch` that the Solver owns for the work it
+  does itself, and each economic dispatch solver of `ThermalUnitDPSolver`
+  for the worker that runs it, in place of static `thread_local` storage
+  shared by all the Solvers of a thread and kept by it; `sliding_min()`
+  translates the minimum of a one-sided window in place instead of in a
+  new `PQFun`, sorts its pieces only if they are not already in order, and
+  `sliding_min_corr()` computes the crossings of the lines of its mesh
+  that do not depend on the value function once for all the states of an
+  instant that take the same move; the values and the schedules are the
+  same
+
+- the reactive power and the design decision that close a solve of
+  `ThermalUnitDPSolver` and of `ThermalUnitExtDPSolver`, the least cost of
+  being on at an instant and the first free instant `t_init` are each
+  computed by one method of `ThermalUnitDPSolverBase` (`design_value()`,
+  `least_on_cost()`, `compute_t_init()`) in place of a copy in each place
+  that needs them
+
+- `ThermalUnitDPSolverBase::prune_states()`, the domination of the
+  on-states of an instant of `ThermalUnitExtDPSolver` (hence
+  `NuclearUnitExtDPSolver`) and of the labelled economic dispatch, finds
+  the states whose domain meets that of a state by two binary searches in
+  each label group, kept sorted by the left end of the domains with the
+  running maximum of the right ends, in place of a scan of all the states
+  of the group; the candidates and their order are the same
+
+- `ThermalUnitDPSolverBase::build_ramp_ctg()` takes the first instant
+  `t0` of the cost-to-go to compute (0 by default), and stops its backward
+  recursion there; `ThermalUnitExtDPSolver` builds it from the instant at
+  which it is first needed, the only ones it reads, with the same values
+
+### Removed
+
+- the bound of the completion of `NuclearUnitExtDPSolver` on a grid of the
+  output (a relaxation of the rules computed backwards from the instant
+  with more than 256 states), whose work the cost-to-go per label already
+  does: the unit takes the bound of the completion of
+  `ThermalUnitExtDPSolver`, which depends on the run-length, and the states
+  built change by -10 of 15.2 million on the 50 units of `nuclear/672` and
+  by +9 of 112.4 million on the 50 of `nuclear/2976`, with the same values
+  and schedules
+
+- the profiling instrumentation of `ThermalUnitDPSolver` and
+  `ThermalUnitExtDPSolver` (the macros `TUDPS_PROFILE` and
+  `TUEDPS_PROFILE`, the environment switches and the counters they read,
+  the copy of the stages of `ThermalUnitDPSolver::compute()` they timed),
+  the macro `TUDPS_PARALLEL`, which was always 1, and the diagnostic
+  methods `eval_allon_cost()`, `ff_at_traj()` and `dump_states_at()` of
+  `ThermalUnitExtDPSolver`, which wrote on `std::cerr`
+
+### Fixed
+
+- `NuclearUnitDPSolver` (and the `NuclearUnitExtDPSolver` that uses the
+  same bound) no longer prunes the optimal schedule with `intBoundPrune` 1
+  or 2 when a start-up is capped at the minimum power, or an instant has
+  equal minimum and maximum power: the cost-to-go with the labels kept
+  such a single point as an empty domain, and hence was not a lower bound;
+  the unit test has the unit where it showed as the case "nuclear, bounds"
+
+- `ThermalUnitBlock::set_solution()` leaves as they are the start-up and
+  shut-down variables that the initial state fixes, instead of writing on
+  them the value derived from the commitments, which a point that is not
+  feasible, e.g., the one that `Block::is_sol_feasible()` writes back, can
+  make different from the fixed one, so that `ColVariable::set_value()`
+  threw
+
+- a fixed Variable that the dynamic programming Solvers of `UCBlock` do not
+  support is refused with the name of the class of the Solver in the
+  message (`NuclearUnitExtDPSolver::load_fixings: ...`), in place of
+  `ThermalUnitDPSolver: ...` whatever the Solver, and the read lock of the
+  Block taken by `ThermalUnitDPSolverBase::load_common_parameters()`,
+  `ThermalUnitDPSolverBase::load_fixings()` and
+  `NuclearUnitRules::load_parameters()` is released by a guard however
+  they end, as `NuclearUnitRules::load_fixings()` did
+
+- the allowances for the rounding of the cost-to-go of
+  `ThermalUnitDPSolverBase::build_ramp_ctg()` (with and without the labels)
+  and of the completion bound of `ThermalUnitExtDPSolver` take the terms
+  of the functions that the recursion combines from their coefficients at
+  the ends of their domains [see `coef_mag()`], in place of the absolute
+  values of their minima, which may be much smaller than the terms whose
+  rounding they carry; the bounds are lowered by a bound on their rounding
+
+- `ThermalUnitDPSolverBase::is_dominated_by()` takes the minimum of the
+  difference of two pieces at its vertex whenever its quadratic
+  coefficient is positive, in place of above `1e-12` (below it the
+  endpoints alone were checked), so that no tolerance on the curvature
+  enters the domination of the states
+
+- `ThermalUnitBlock` takes the default of `ShutDownLimit[ t ]`, which caps
+  the power at `t - 1`, from the operational minimum power at `t - 1` (at
+  `0` for `t = 0`, where it caps `InitialPower`), and checks a given one
+  against the operational bounds of `t - 1`, in `deserialize()`,
+  `set_availability()` and `set_maximum_power()`, in place of those of `t`:
+  a unit unavailable from `t` on could not shut down at `t`, and had to be
+  off already at `t - 1`; the formulations and the dynamic programming
+  Solvers read the same limit
+
+- `NuclearUnitBlock::set_solution()` and `NuclearUnitExtDPSolver` give the
+  indicators of a deep decrease (`deep_low`, `deep_drop`) values that
+  satisfy the rows DeepLow, DeepDrop and DeepLink: where the unit is on and
+  the power is both under the threshold and dropping by more than the
+  gradient, but not both by more than the tolerance, only the indicator
+  whose condition holds by more (relative to the threshold or to the
+  gradient) is 1, while before both were and DeepLink was violated
+
+- `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver`: the pointwise
+  trimming of a state keeps the parts of its domain where it is better by
+  any amount, the test taking the minimum of the difference over each
+  segment instead of its value at the midpoint (which removed a state better
+  by far at the ends of a segment where the other was nearly tangent from
+  above), with a tolerance of 1e-12 instead of 1e-9 relative to the
+  cumulative cost; and it keeps a sliver of the domain where the dominating
+  state is not defined down to 1e-12 instead of 1e-9
+
+- `NuclearUnitExtDPSolver` judges whether the maximum length of a modulation
+  binds on a unit without bands from the highest maximum power and the
+  lowest minimum power of the horizon, instead of from the widest range of
+  a single instant, which with time-varying bounds let a modulation take
+  more full-ramp steps than the rule allows
+
+- `ThermalUnitDPSolver`: a unit on before the horizon whose ramp from
+  `InitialPower` leaves no output within its bounds at 0, or a start-up
+  limit below the minimum power, makes the runs that start there
+  infeasible, instead of the inverted domain being clamped and the sweep
+  going on (data that the formulations refuse, but that a dynamic programme
+  alone was given)
+
+- `ThermalUnitExtDPSolver` and `NuclearUnitExtDPSolver`: the value of the
+  shut-down at an instant is read before the domination of the states of
+  that instant, since the shut-down limit caps the reserve band of each
+  state by a different amount, and a run of one period dominated by a
+  longer run with a wider band could be the cheapest to shut down
+
+- the covering subdivision of the residual-ramp transition of the dynamic
+  programmes halves an interval with an end that no move reaches, instead
+  of dropping it with its reachable part
+
+- the dynamic programmes cap the start-up limit at the operational maximum
+  power, as the rows do, and do not take the cost of a spinning reserve
+  that the unit does not have from a Modification, which made every on
+  node go through the slower residual-ramp transition
+
+- the T formulation states in int the condition of its Bound 5 on the
+  minimum up time, which was computed in unsigned and wrapped around for a
+  minimum up time of 1 (the row was and is not generated then)
+
+- the balance rows of the networks asked by bit 0 of the
+  `SimpleConfiguration< int >` of the static `Variable`s are in `UCBlock`
+  whatever the order of the `Solver`s: `UCBlock::set_BlockConfig()` asks
+  the `NetworkBlock`s already, since one whose `Variable`s were generated
+  before being asked (by the inner `Solver` of a `LagrangianDualSolver`
+  attached first) kept its node injections and its own balance rows
+
+- `UCBlock::static_initialization()` registers the methods only at its first
+  call, as `Block::static_initialization()` recommends, the method being
+  called again for each derived class that does not redefine it
+
+- `ACNetworkBlock::generate_dynamic_constraints()` does not add again a
+  McCormick cut that is already among the dynamic ones, which it did when
+  the Solver imposed it up to a tolerance looser than that of the
+  separation; the tester separates twice at the same point
+- the unit Blocks register `replicate()` and `resize()` with the pointer to
+  the member, with no braces around it, and `ThermalUnitDPSolver` and
+  `ThermalUnitExtDPSolver` give their status with no conditional between two
+  enumerations
+
+- the unit test of the round trip of a unit or a network through an image
+  compares the image of the copy with that of the `Block` by their content,
+  as the other round trips do, rather than byte by byte, which failed now and
+  then with the netCDF-C and HDF5 of MSYS2, whose images of the same content
+  may differ in the bytes that the libraries leave unwritten
+
+## [0.12.0] - 2026-11-16
+
+### Added
+
+- the unit test checks the Solution of a `DCNetworkBlock` with a priced
+  network and a line whose flow cannot be negative, also through netCDF,
+  and the pricing of a network whose abstract representation was generated
+  with no priced line
+
+### Changed
+
+- `DCNetworkBlock` generates the auxiliary variable `V_l >= | F_l |` of the
+  network cost, and its two rows `power_flow_relax_abs`, only for the
+  lines whose flow can be negative (`MinPowerFlow` < 0): on the other lines
+  `| F_l | = F_l`, and the cost goes on the flow. On a sector-coupled
+  network with 348 lines, 43 of which can have a negative flow,
+  those rows were about 40% of the rows. `get_auxiliary_variable()` has
+  one element for each such line, in the order of the lines, and
+  `set_auxiliary_variable()` takes as many; the netCDF format of
+  `DCNetworkBlockSolution` does not change, `AuxiliaryValue` keeping one
+  entry for each line, the flow for a line with no auxiliary variable
+- with the reserves in the rows of the T formulation (`TRes`),
+  `ThermalUnitBlock` no longer writes the rows `Reserve_Const_Thermal`,
+  which those rows imply; for this, in the ramp-down row at 0 of the
+  T formulation of a unit on before the horizon the shut-down limit is
+  capped by `InitialPower`, the output before a shut-down at 0. The
+  optimal value and the continuous relaxation are those of before
+
+### Fixed
+
+- `nc4generator` uses `smspp_terminate()` of the core, with which it aborts
+  with a message when `std::terminate()` is called with no exception, e.g.,
+  by the destructor of a `std::thread` that can still be joined, where
+  rethrowing the null exception crashed
+
+- the installed module `smspp.ucblock` could not be imported, since its
+  package gave the interface of the module the target of the library by its
+  name in the build tree, which an installed package does not have
+
+- an infinite bound, as that of a storage with no power limit, gives no
+  term in the derivatives with respect to the size of a unit or of a line,
+  whatever the dual of its row: `BatteryUnitBlock::get_kappa_linearization()`,
+  on the bounds of the active power, also with a C-rate 0, and of the
+  storage level, `IntermittentUnitBlock::get_kappa_linearization()`,
+  `DCNetworkBlock::get_resize_linearization()` and
+  `UCBlock::get_resize_unit_linearization()`, on the bounds of the node
+  injections, gave `inf` or `nan` with the duals of the order of 1e-16
+  that a Solver leaves on rows that bound nothing, and all but the first
+  also with a zero dual
+- an infinite bound stays infinite at kappa 0, as it does in the rows of
+  `BatteryUnitBlock`, rather than being `nan` (0 times infinity): the power
+  bounds of an `IntermittentUnitBlock` with no design, the flow limits of a
+  `DCNetworkBlock` line with no design, and the bounds of the active and
+  reactive node injections that `UCBlock` writes for a unit with an
+  infinite power or reactive power
+- an `IntermittentUnitBlock` with a design (`InvestmentCost` != 0) refuses
+  an infinite `MaxPower` or `MinPower`, when it is read and in
+  `set_maximum_power()`, and a `DCNetworkBlock` line with a design variable
+  an infinite flow limit, when the rows are generated: the design multiplies
+  them in its rows, where they were infinite coefficients
 
 ## [0.11.0] - 2026-11-03
 
@@ -2242,7 +2837,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - First test release.
 
-[Unreleased]: https://gitlab.com/smspp/ucblock/-/compare/0.11.0...develop
+[Unreleased]: https://gitlab.com/smspp/ucblock/-/compare/0.12.0...develop
+[0.12.0]: https://gitlab.com/smspp/ucblock/-/compare/0.11.0...0.12.0
 [0.11.0]: https://gitlab.com/smspp/ucblock/-/compare/0.10.0...0.11.0
 [0.10.0]: https://gitlab.com/smspp/ucblock/-/compare/0.9.0...0.10.0
 [0.9.0]: https://gitlab.com/smspp/ucblock/-/compare/0.8.0...0.9.0

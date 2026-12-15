@@ -7,6 +7,14 @@
  * of a Unit Commitment Problem. A ThermalUnitBlock corresponds to a single
  * electrical generator.
  *
+ * \author Tiziano Bacci \n
+ *         Istituto di Analisi di Sistemi e Informatica "Antonio Ruberti" \n
+ *         Consiglio Nazionale delle Ricerche \n
+ *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -15,20 +23,12 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Rafael Durbano Lobato \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
  * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Tiziano Bacci \n
- *         Istituto di Analisi di Sistemi e Informatica "Antonio Ruberti" \n
- *         Consiglio Nazionale delle Ricerche \n
- *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu,
- *                      Rafael Durbano Lobato, Donato Meoli, Tiziano Bacci
+ * \copyright &copy; by Tiziano Bacci, Rafael Durbano Lobato,
+ *                      Antonio Frangioni, Ali Ghezelsoflu, Donato Meoli
  */
 /*--------------------------------------------------------------------------*/
 /*----------------------------- DEFINITIONS --------------------------------*/
@@ -93,8 +93,7 @@ namespace SMSpp_di_unipi_it
  * ThermalUnitDPSolver and ThermalUnitExtDPSolver solve exactly, with the
  * exceptions listed in ThermalUnitDPSolverBase.h (a ReferenceSchedule and
  * the fixings of Variable other than the commitment and the design, which
- * they refuse, and the parts of their recursion that they compute by
- * interpolation). How the unit is composed with the other
+ * they refuse). How the unit is composed with the other
  * Blocks of a UCBlock (balance of the injections, reserve, inertia and
  * pollutant requirements, copies and design of the unit) is described in
  * \ref ucblock_model.
@@ -372,11 +371,15 @@ class ThermalUnitBlock : public UnitBlock
   *   starts up at \f$ t \f$, and the variable "ShutDownLimit", the
   *   shut-down limit \f$ P^{sd}_t \f$, i.e., the largest active power at
   *   the instant \f$ t - 1 \f$ when the unit shuts down at \f$ t \f$ (is on
-  *   at \f$ t - 1 \f$ and off at \f$ t \f$). Both are optional with default
-  *   \f$ P^{mn}_t \f$ (the unit starts up and shuts down at its
+  *   at \f$ t - 1 \f$ and off at \f$ t \f$). Both are optional, with
+  *   default the minimum power of the instant they cap (\f$ P^{mn}_t \f$
+  *   and \f$ P^{mn}_{t - 1} \f$, \f$ P^{mn}_0 \f$ for \f$ P^{sd}_0 \f$,
+  *   which caps InitialPower: the unit starts up and shuts down at its
   *   minimum power), which follows the availability when it changes [see
-  *   set_availability()], and both must lie in
-  *   \f$ [ P^{mn}_t , P^{mx}_t ] \f$.
+  *   set_availability()], and each must lie between the bounds of the same
+  *   instant: \f$ P^{su}_t \in [ P^{mn}_t , P^{mx}_t ] \f$ and
+  *   \f$ P^{sd}_t \in [ P^{mn}_{t - 1} , P^{mx}_{t - 1} ] \f$
+  *   (\f$ [ P^{mn}_0 , P^{mx}_0 ] \f$ at \f$ t = 0 \f$).
   *
   * - The variables "PrimaryRho" and "SecondaryRho", the largest fractions
   *   \f$ \rho^{pr}_t \f$ and \f$ \rho^{sc}_t \f$ of the active power that
@@ -842,7 +845,10 @@ class ThermalUnitBlock : public UnitBlock
   *   row do not depend on the data. For binary
   *   commitments (12) is \f$ p^{ac}_t - p^{ac}_{t-1} \leq \Delta^+_t \f$ on
   *   at \f$ t - 1 \f$ and \f$ t \f$, \f$ p^{ac}_t \leq P^{su}_t \f$ at a
-  *   start-up, and the same holds for (13).
+  *   start-up, and the same holds for (13). At \f$ t = 0 \f$, for a unit
+  *   on before the horizon, \f$ P^{sd}_0 \f$ is replaced in (13) by
+  *   \f$ \min\{ P^{sd}_0 , p_{-1} \} \f$, which is valid since the output
+  *   before a shut-down at 0 is \f$ p_{-1} \f$.
   *
   * - pt formulation, for \f$ t \geq 1 \f$:
   *   \f{align*}{
@@ -1128,9 +1134,10 @@ class ThermalUnitBlock : public UnitBlock
   *   1 } \psi^{hk}_t y^{hk}_+ \f$ for every end \f$ k \geq t + 1 \f$. If
   *   \f$ \psi^{hk}_t < P^{mn}_t \f$ the run cannot be on at \f$ t \f$, and
   *   the rows (27) and (19) together exclude it; this happens, e.g., when
-  *   the shut-down limit \f$ P^{sd}_k \f$, which deserialize() checks
-  *   against the bounds of \f$ k \f$, is below \f$ P^{mn}_{k-1} \f$, as at
-  *   an instant \f$ k \f$ at which the unit is unavailable. Also,
+  *   the minimum power rises after the start-up instant \f$ h \f$ faster
+  *   than the ramp-up allows (the limits themselves cannot cause it, since
+  *   deserialize() checks \f$ P^{su}_h \f$ against the bounds of \f$ h
+  *   \f$ and \f$ P^{sd}_k \f$ against those of \f$ k - 1 \f$). Also,
   *   \f$ \psi^{hk}_t \f$ is at most \f$ P^{su}_t \f$ at the first instant of
   *   a run, at most \f$ \bar{P}^{sd}_t \f$ at its last one, and at most
   *   \f$ \min\{ P^{su}_t , \bar{P}^{sd}_t \} \f$ for a run of one instant
@@ -1179,7 +1186,8 @@ class ThermalUnitBlock : public UnitBlock
   *   \tag{28}
   * \f]
   * and, with \f$ r_t = p^{pr}_t + p^{sc}_t \f$ (the reserve that has no
-  * variable being 0), for every formulation ("Reserve_Const_Thermal")
+  * variable being 0), for every formulation but T with TRes (see below)
+  * ("Reserve_Const_Thermal")
   * \f{align*}{
   *   & P^{mn}_t u_t \leq p^{ac}_t - r_t
   *     && t \in \mathcal{T} \; , \tag{29} \\
@@ -1247,7 +1255,12 @@ class ThermalUnitBlock : public UnitBlock
   * \f$ p^{ac}_t + r_t \f$. The rows (26) are not changed: their terms in
   * \f$ w_{t+1+s} \f$, \f$ s \geq 1 \f$, bound the output at \f$ t \f$
   * by a shut-down that comes later, and nothing bounds \f$ r_t \f$ by the
-  * output after \f$ t \f$. The rows (28)-(32) are still written.
+  * output after \f$ t \f$. The rows (28) are still written, while (29)-(32)
+  * are not, since the rows above imply them: (29) is (19), (30) is implied
+  * by (22)-(25), and, as \f$ v_t \leq 1 - u_{t-1} \f$ and \f$ w_t \leq 1 -
+  * u_t \f$, (12) and (13) have right-hand sides not larger than those of
+  * (31) and (32) (at \f$ t = 0 \f$ thanks to the cap \f$ \min\{ P^{sd}_0 ,
+  * p_{-1} \} \f$ of (13)).
   *
   * <b>Perspective reformulation</b> ("Init_PC_Const_Thermal",
   * "Max_SUSD_PC_Const_Thermal", "Eq_PC_Const_Thermal"), with PCuts. For
@@ -2357,11 +2370,13 @@ class ThermalUnitBlock : public UnitBlock
   * The new values are checked before anything changes, as deserialize()
   * checks the data [see check_power_limits()]: each has to be between 0
   * and 1, the operational bounds it gives have to satisfy \f$ P^{mn}_t
-  * \leq P^{mx}_t \f$, and a StartUpLimit or ShutDownLimit given in the
-  * data has to lie between them; std::logic_error is thrown otherwise. A
-  * StartUpLimit or ShutDownLimit not given in the data is the operational
-  * minimum power, which it follows [see set_default_limits()], so that an
-  * unavailable unit has 0 for both and cannot produce; the numbers of ramp
+  * \leq P^{mx}_t \f$, and a StartUpLimit[ t ] or ShutDownLimit[ t + 1 ]
+  * (also ShutDownLimit[ 0 ] at t = 0) given in the data has to lie between
+  * them; std::logic_error is thrown otherwise. A StartUpLimit or
+  * ShutDownLimit not given in the data is the operational minimum power of
+  * the instant it caps, which it follows [see set_default_limits()], so
+  * that a unit unavailable at t cannot start up at t, while it can still
+  * shut down at t from the minimum power of t - 1; the numbers of ramp
   * steps of the SUSD formulation are computed again [see
   * compute_ramp_steps()].
   *
@@ -2407,8 +2422,9 @@ class ThermalUnitBlock : public UnitBlock
   * values, in the order of \p subset also if it is not ordered (\p ordered
   * being false). The new values are checked before anything changes [see
   * check_power_limits()]: each has to be at least MinPower[ t ], and a
-  * StartUpLimit or ShutDownLimit given in the data has to lie between the
-  * operational bounds it gives; std::logic_error is thrown otherwise. The
+  * StartUpLimit[ t ] or ShutDownLimit[ t + 1 ] given in the data has to lie
+  * between the operational bounds it gives; std::logic_error is thrown
+  * otherwise. The
   * numbers of ramp steps of the SUSD formulation are computed again [see
   * compute_ramp_steps()], and once the Constraint are generated the abstract
   * representation of every formulation follows, as for the availability [see
@@ -2742,17 +2758,21 @@ class ThermalUnitBlock : public UnitBlock
   * availability \p availability is not between 0 and 1, if the maximum
   * power \p max_power is below MinPower[ \p t ], if the operational
   * minimum power that they give is above the operational maximum one, or
-  * if a StartUpLimit or ShutDownLimit given in the data is not between the
-  * two (a default one follows them, see set_default_limits()). */
+  * if StartUpLimit[ \p t ] or ShutDownLimit[ \p t + 1 ] (also
+  * ShutDownLimit[ 0 ] if \p t is 0), i.e., the limits that cap the power
+  * at \p t, given in the data are not between the two (a default one
+  * follows them, see set_default_limits()). */
 
  void check_power_limits( const std::string & who , Index t ,
                           double max_power , double availability ) const;
 
 /*--------------------------------------------------------------------------*/
  /// the default StartUpLimit and ShutDownLimit
- /** Sets StartUpLimit[ t ] (ShutDownLimit[ t ]) to the operational minimum
-  * power at t, at every instant, if it is not given in the data; called by
-  * deserialize() and whenever the availability changes. */
+ /** Sets StartUpLimit[ t ] to the operational minimum power at t and
+  * ShutDownLimit[ t ], which caps the power at t - 1, to the operational
+  * minimum power at t - 1 (at 0 for t = 0, where it caps InitialPower), at
+  * every instant, if it is not given in the data; called by deserialize()
+  * and whenever the availability changes. */
 
  void set_default_limits( void );
 
@@ -2878,6 +2898,83 @@ class ThermalUnitBlock : public UnitBlock
  /// start-up and shut-down limits and its ramps [see build_rows()]
 
  bool run_feasible( Index h , Index k ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the cap on the last power \f$ p_t \f$ of a run that shuts down at
+ /// \f$ t + 1 \f$
+ /** The ShutDownLimit of the shut-down instant \f$ t + 1 \f$, none (the
+  * operational maximum power) if \f$ t \f$ is the last instant, as in the
+  * 3bin and T formulations and in the DP solvers. */
+
+ double sd_cap( Index t ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the arc variable \f$ y_+^{hk} \f$ of the \p i-th run of v_Y_plus
+
+ ColVariable * dp_y( Index i ) { return( & v_commitment_plus[ i ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the arc variable \f$ y_-^{hk} \f$ of the \p i-th off-run of v_Y_minus
+
+ ColVariable * dp_ym( Index i ) { return( & v_commitment_minus[ i ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the power variable \f$ p_t^{hk} \f$ of the \p j-th entry of v_P_h_k
+
+ ColVariable * dp_p( Index j ) { return( & v_active_power_h_k[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the variable \f$ z_t^{hk} \f$ of the \p j-th entry of v_Z_h_k
+
+ ColVariable * dp_z( Index j ) { return( & v_cut_h_k[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the position in v_P_h_k of the instant \p t of the \p i-th run of
+ /// v_Y_plus, Inf< Index >() if the run is not on at \p t
+
+ Index dp_pos( Index i , Index t ) const {
+  const Index h = v_Y_plus[ i ].first;
+  const Index t0 = h > 0 ? h - 1 : 0;
+  if( t < t0 )
+   return( Inf< Index >() );
+  const Index j = v_arc_pstart[ i ] + ( t - t0 );
+  return( j < v_arc_pstart[ i + 1 ] ? j : Inf< Index >() );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// whether the \p j-th entry of v_P_h_k has a ramp row in the DP
+ /// formulation: an instant of its run after the first one, or the
+ /// instant 0 if the unit is on before the horizon
+
+ bool dp_has_ramp_row( Index j ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the rows of the minimum power of the \p i-th run of v_Y_plus in the
+ /// DP formulation, those of the positions of its instants in v_P_h_k
+
+ void dp_min_power_rows( Index i );
+
+/*--------------------------------------------------------------------------*/
+ /// the rows of the maximum power of the \p i-th run of v_Y_plus in the
+ /// DP formulation, those of the positions of its instants in v_P_h_k
+
+ void dp_max_power_rows( Index i );
+
+/*--------------------------------------------------------------------------*/
+ /// the ramp-up (\p up) or ramp-down rows of the \p i-th run of v_Y_plus
+ /// in the DP formulation, from the row \p r on, which is advanced
+ /** One row for each instant with dp_has_ramp_row(), in increasing order of
+  * the instant. */
+
+ void dp_ramp_rows( Index i , bool up , Index & r );
+
+/*--------------------------------------------------------------------------*/
+ /// the two initial perspective cuts, at the minimum and at the maximum
+ /// power, of each instant of the \p i-th run of v_Y_plus in the DP
+ /// formulation, the rows 2 j and 2 j + 1 of the position j of the instant
+ /// in v_P_h_k
+
+ void dp_init_pc_rows( Index i );
 
 /*--------------------------------------------------------------------------*/
  /// the box \p lhs <= \p var <= \p rhs
@@ -3092,8 +3189,9 @@ class ThermalUnitBlock : public UnitBlock
   * - If the unit is on before the horizon, InitialPower is not below
   *   MinPower[ 0 ].
   *
-  * - StartUpLimit and ShutDownLimit lie between the operational minimum and
-  *   maximum power at each instant.
+  * - StartUpLimit[ t ] lies between the operational minimum and maximum
+  *   power at t, ShutDownLimit[ t ] between those at t - 1 (at 0 for
+  *   t = 0), the instant whose power it caps.
   *
   * If any of the above conditions is not met, std::logic_error is
   * thrown. */
@@ -3251,7 +3349,8 @@ class ThermalUnitBlock : public UnitBlock
  bool f_default_start_up_limit = false;
 
  /// true if ShutDownLimit is not in the data, and then it is the
- /// operational minimum power [see set_default_limits()]
+ /// operational minimum power of the instant before [see
+ /// set_default_limits()]
  bool f_default_shut_down_limit = false;
 
  struct RowCmp;
@@ -3330,6 +3429,17 @@ class ThermalUnitBlock : public UnitBlock
  /// SD and SUSD formulations. In particular, v_Y_minus.first = h,
  /// v_Y_minus.second = k
  std::vector< std::pair< Index , Index > > v_Y_minus;
+
+ /// the position in v_P_h_k of the first instant of each run of v_Y_plus
+ /** The entries of the run ( h , k ), i.e., its instants max( h - 1 , 0 ) ,
+  * ... , min( k , T ) - 1, are v_arc_pstart[ i ] , ... ,
+  * v_arc_pstart[ i + 1 ] - 1, in increasing order of the instant; those of
+  * v_Z_h_k, when there are, are the same. The last entry is
+  * v_P_h_k.size(). */
+ std::vector< Index > v_arc_pstart;
+
+ /// the position in v_Y_plus of the run of each entry of v_P_h_k
+ std::vector< Index > v_P_arc;
 
 
  /// the investment cost
@@ -3678,11 +3788,8 @@ class ThermalUnitBlock : public UnitBlock
   // k identical copies of this unit, the k given as the one scalar a unit
   // has. There is no "resize": this class has no kappa
 
-  // the braces stop g++ from deducing the types of the arguments from a
-  // member with one signature, which it fails to do [see register_method()]
-
   register_method< ThermalUnitBlock , double >(
-   "ThermalUnitBlock::replicate" , { & ThermalUnitBlock::replicate } );
+   "ThermalUnitBlock::replicate" , & ThermalUnitBlock::replicate );
  }
 
 /*--------------------------------------------------------------------------*/

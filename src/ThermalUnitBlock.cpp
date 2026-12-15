@@ -4,6 +4,14 @@
 /** @file
  * Implementation of the ThermalUnitBlock class.
  *
+ * \author Tiziano Bacci \n
+ *         Istituto di Analisi di Sistemi e Informatica "Antonio Ruberti" \n
+ *         Consiglio Nazionale delle Ricerche \n
+ *
+ * \author Rafael Durbano Lobato \n
+ *         Dipartimento di Informatica \n
+ *         Universita' di Pisa \n
+ *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
@@ -12,20 +20,12 @@
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Rafael Durbano Lobato \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
  * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \author Tiziano Bacci \n
- *         Istituto di Analisi di Sistemi e Informatica "Antonio Ruberti" \n
- *         Consiglio Nazionale delle Ricerche \n
- *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu,
- *                      Rafael Durbano Lobato, Donato Meoli, Tiziano Bacci
+ * \copyright &copy; by Tiziano Bacci, Rafael Durbano Lobato,
+ *                      Antonio Frangioni, Ali Ghezelsoflu, Donato Meoli
  */
 /*--------------------------------------------------------------------------*/
 /*---------------------------- IMPLEMENTATION ------------------------------*/
@@ -265,7 +265,8 @@ void ThermalUnitBlock::deserialize( const netCDF::NcGroup & group )
  // onto the unit, the counterpart of LinearTerm); optional -- left empty when
  // absent, i.e. when the unit prices no reserve
  ::deserialize( group , "PrimarySpinningReserveCost" , f_time_horizon ,
-                v_PrimarySpinningReserveCost , true , true , v_change_intervals );
+                v_PrimarySpinningReserveCost , true , true ,
+                v_change_intervals );
  ::deserialize( group , "SecondarySpinningReserveCost" , f_time_horizon ,
                 v_SecondarySpinningReserveCost , true , true ,
                 v_change_intervals );
@@ -366,7 +367,8 @@ void ThermalUnitBlock::deserialize( const netCDF::NcGroup & group )
  if( f_InitUpDownTime > 0 ) {
   if( f_InitialPower < v_MinPower.front() ) {
    std::cerr << "ThermalUnitBlock::deserialize: warning: initially-on unit "
-                "(InitUpDownTime = " << f_InitUpDownTime << ") has InitialPower "
+                "(InitUpDownTime = " << f_InitUpDownTime
+             << ") has InitialPower "
              << f_InitialPower << " < MinPower[ 0 ] = " << v_MinPower.front()
              << "; InitialPower is raised to MinPower[ 0 ]" << std::endl;
    f_InitialPower = v_MinPower.front();
@@ -380,8 +382,8 @@ void ThermalUnitBlock::deserialize( const netCDF::NcGroup & group )
   }
 
  // start-up, shut-down limits: when not given, the operational minimum
- // power, which they follow when the availability changes [see
- // set_default_limits()]
+ // power of the instant they cap, which they follow when the availability
+ // changes [see set_default_limits()]
  f_default_start_up_limit = ! ::deserialize( group , "StartUpLimit" ,
                                              f_time_horizon , v_StartUpLimit ,
                                              true , true ,
@@ -486,10 +488,11 @@ void ThermalUnitBlock::check_data_consistency( void ) const
                             "is " + std::to_string( v_MaxPower[ t ] ) ) );
 
   if( v_MinPower[ t ] < 0 )
-   throw( std::logic_error( "ThermalUnitBlock::check_data_consistency: "
-                            "minimum power at time " + std::to_string( t ) +
-			                         " is " + std::to_string( v_MinPower[ t ] ) +
-                            ", but it must be nonnegative" ) );
+   throw( std::logic_error(
+     "ThermalUnitBlock::check_data_consistency: "
+     "minimum power at time " + std::to_string( t ) +
+     " is " + std::to_string( v_MinPower[ t ] ) +
+     ", but it must be nonnegative" ) );
   }
 
  // Availability- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -497,10 +500,11 @@ void ThermalUnitBlock::check_data_consistency( void ) const
   assert( v_Availability.size() == f_time_horizon );
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    if( ( v_Availability[ t ] < 0 ) || ( v_Availability[ t ] > 1 ) )
-    throw( std::logic_error( "ThermalUnitBlock::check_data_consistency: "
-                             "availability at time " + std::to_string( t ) +
-			                          " is " + std::to_string( v_Availability[ t ] ) +
-                             ", but it must be between 0 and 1" ) );
+    throw( std::logic_error(
+      "ThermalUnitBlock::check_data_consistency: "
+      "availability at time " + std::to_string( t ) +
+      " is " + std::to_string( v_Availability[ t ] ) +
+      ", but it must be between 0 and 1" ) );
   }
 
  // Delta ramp-up - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -572,28 +576,33 @@ void ThermalUnitBlock::check_data_consistency( void ) const
  for( Index t = 0 ; t < f_time_horizon ; ++t )
   if( ( v_StartUpLimit[ t ] < get_operational_min_power( t ) ) ||
       ( v_StartUpLimit[ t ] > get_operational_max_power( t ) ) )
-   throw( std::logic_error( "ThermalUnitBlock::check_data_consistency: "
-                            "start-up limit at time " +
-                            std::to_string( t ) + " is " +
-                            std::to_string( v_StartUpLimit[ t ] ) +
-                            ", but it must be between " +
-                            std::to_string( get_operational_min_power( t ) )
-                            + " and " +
-                            std::to_string( get_operational_max_power( t ) ) ) );
+   throw( std::logic_error(
+     "ThermalUnitBlock::check_data_consistency: "
+     "start-up limit at time " +
+     std::to_string( t ) + " is " +
+     std::to_string( v_StartUpLimit[ t ] ) +
+     ", but it must be between " +
+     std::to_string( get_operational_min_power( t ) )
+     + " and " +
+     std::to_string( get_operational_max_power( t ) ) ) );
 
  // ShutDownLimit - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
- for( Index t = 0 ; t < f_time_horizon ; ++t )
-  if( ( v_ShutDownLimit[ t ] < get_operational_min_power( t ) ) ||
-      ( v_ShutDownLimit[ t ] > get_operational_max_power( t ) ) )
+ // ShutDownLimit[ t ] caps the power at t - 1, hence the operational bounds
+ // of t - 1 (of 0 at t == 0, where it caps InitialPower)
+ for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+  const Index s = t > 0 ? t - 1 : 0;
+  if( ( v_ShutDownLimit[ t ] < get_operational_min_power( s ) ) ||
+      ( v_ShutDownLimit[ t ] > get_operational_max_power( s ) ) )
    throw( std::logic_error( "ThermalUnitBlock::check_data_consistency: "
                             "shut-down limit at time " +
                             std::to_string( t ) + " is " +
                             std::to_string( v_ShutDownLimit[ t ] ) +
                             ", but it must be between " +
-                            std::to_string( get_operational_min_power( t ) )
+                            std::to_string( get_operational_min_power( s ) )
                             + " and " +
-                            std::to_string( get_operational_max_power( t ) )
+                            std::to_string( get_operational_max_power( s ) )
                             ) );
+  }
 
  }  // end( ThermalUnitBlock::check_data_consistency )
 
@@ -851,13 +860,20 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
     var.set_type( ColVariable::kBinary );
    add_static_variable( v_commitment_minus , "y_minus_thermal" );
 
-   for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+   v_arc_pstart.clear();
+   v_P_arc.clear();
+   for( Index i = 0 ; i < v_Y_plus.size() ; ++i ) {
+    v_arc_pstart.push_back( v_P_h_k.size() );
     for( Index t = 0 ; t < f_time_horizon ; ++t )
      if( ( v_Y_plus[ i ].first <= t + 1 ) &&
-	 ( t + 1 <= v_Y_plus[ i ].second ) )
+	 ( t + 1 <= v_Y_plus[ i ].second ) ) {
       v_P_h_k.push_back(
 	      std::make_pair( t , std::make_pair( v_Y_plus[ i ].first ,
 						  v_Y_plus[ i ].second ) ) );
+      v_P_arc.push_back( i );
+      }
+    }
+   v_arc_pstart.push_back( v_P_h_k.size() );
 
    if( ( wf & FormMsk ) == ptForm )  // pt formulation- - - - - - - - - - - -
     AR |= ptForm;
@@ -1058,16 +1074,6 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
                          "CommitmentDesign_Const_Thermal" );
   }
 
- // the cap on the last on-power p_t of an on-interval that closes at t: the
- // ShutDownLimit of the shut-down instant t + 1, none (the operational
- // maximum power) if t is the last period, as in the 3bin and T formulations
- // and in the DP solvers
- auto sd_cap = [ this ]( Index t ) -> double {
-  const double pmax = get_operational_max_power( t );
-  return( t + 1 < f_time_horizon ?
-          std::min( double( v_ShutDownLimit[ t + 1 ] ) , pmax ) : pmax );
-  };
-
  // compute the \psi constants for DP-related formulations- - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -1132,12 +1138,12 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
    }
   }
 
- // the positions in v_P_h_k (hence in v_psi, if there is one) of the instant
- // t of each run ( h , k ), in increasing order, so that the rows below find
- // them without a scan of v_P_h_k
+ // the positions in v_psi of the instant t of each run ( h , k ), in
+ // increasing order, so that the rows below find them without a scan of
+ // v_P_h_k
  std::map< std::tuple< Index , Index , Index > , std::vector< Index > >
   psi_pos;
- for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
+ for( Index j = 0 ; j < v_psi.size() ; ++j )
   psi_pos[ std::make_tuple( v_P_h_k[ j ].first ,
                             v_P_h_k[ j ].second.first ,
                             v_P_h_k[ j ].second.second ) ].push_back( j );
@@ -1145,26 +1151,6 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
  auto psi_index = [ & ]( Index t , Index i ) -> const std::vector< Index > & {
   const auto it = psi_pos.find( std::make_tuple( t , v_Y_plus[ i ].first ,
                                                  v_Y_plus[ i ].second ) );
-  return( it == psi_pos.end() ? no_pos : it->second );
-  };
-
- // for the DP formulation, the positions in v_Y_plus of each run ( h , k ),
- // in increasing order, and the positions in v_P_h_k of the instant t - 1
- // of the run of v_P_h_k[ j ], so that its rows (minimum and maximum
- // power, ramps, initial perspective cuts) find them without a scan of
- // v_Y_plus and of v_P_h_k
- std::map< std::pair< Index , Index > , std::vector< Index > > arc_pos;
- if( ( AR & FormMsk ) == DPForm )
-  for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
-   arc_pos[ v_Y_plus[ i ] ].push_back( i );
- auto arc_index = [ & ]( Index j ) -> const std::vector< Index > & {
-  const auto it = arc_pos.find( v_P_h_k[ j ].second );
-  return( it == arc_pos.end() ? no_pos : it->second );
-  };
- auto prev_index = [ & ]( Index j ) -> const std::vector< Index > & {
-  const auto & hk = v_P_h_k[ j ].second;
-  const auto it = psi_pos.find( std::make_tuple( v_P_h_k[ j ].first - 1 ,
-                                                 hk.first , hk.second ) );
   return( it == psi_pos.end() ? no_pos : it->second );
   };
 
@@ -1313,9 +1299,9 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
       vars.push_back( std::make_pair( &v_active_power[ t ] , 1.0 ) );
 
-      for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
-       if( v_P_h_k[ j ].first == t )
-        vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , -1.0 ) );
+      for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+       if( const Index j = dp_pos( i , t ) ; j < v_P_h_k.size() )
+        vars.push_back( std::make_pair( dp_p( j ) , -1.0 ) );
 
       put_row( Eq_ActivePower_Const , t , std::move( vars ) , 0.0 , 0.0 );
      }
@@ -1371,8 +1357,9 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     vars.push_back( std::make_pair( &v_commitment[ t ] , 1.0 ) );
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
-     if( ( v_Y_plus[ i ].first <= t + 1 ) && ( t + 1 <= v_Y_plus[ i ].second ) )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+     if( ( v_Y_plus[ i ].first <= t + 1 ) &&
+	 ( t + 1 <= v_Y_plus[ i ].second ) )
+      vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     put_row( Eq_Commitment_Const , t , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1392,8 +1379,9 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     vars.push_back( std::make_pair( &v_start_up[ t - init_t ] , 1.0 ) );
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
-     if( ( v_Y_plus[ i ].first == t + 1 ) && ( t + 1 <= v_Y_plus[ i ].second ) )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+     if( ( v_Y_plus[ i ].first == t + 1 ) &&
+	 ( t + 1 <= v_Y_plus[ i ].second ) )
+      vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     put_row( Eq_StartUp_Const , cnstr_idx , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1413,7 +1401,7 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( ( v_Y_plus[ i ].first <= t ) && ( t == v_Y_plus[ i ].second ) )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     put_row( Eq_ShutDown_Const , cnstr_idx , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1433,12 +1421,12 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     if( f_InitUpDownTime > 0 )
      for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
       if( v_Y_plus[ i ].first == t )
-       vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+       vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     if( f_InitUpDownTime <= 0 )
      for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
       if( v_Y_minus[ i ].first == t )
-       vars.push_back( std::make_pair( &v_commitment_minus[ i ] , -1.0 ) );
+       vars.push_back( std::make_pair( dp_ym( i ) , -1.0 ) );
 
     put_row( Network_Const , cnstr_idx , std::move( vars ) , -1.0 , -1.0 );
    }
@@ -1447,11 +1435,11 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( v_Y_plus[ i ].first == v_nodes_plus[ t ] )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , -1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , -1.0 ) );
 
     for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
      if( v_Y_minus[ i ].second == v_nodes_plus[ t ] )
-      vars.push_back( std::make_pair( &v_commitment_minus[ i ] , 1.0 ) );
+      vars.push_back( std::make_pair( dp_ym( i ) , 1.0 ) );
 
     put_row( Network_Const , cnstr_idx , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1460,11 +1448,11 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( v_Y_plus[ i ].second == v_nodes_minus[ t ] )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , 1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , 1.0 ) );
 
     for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
      if( v_Y_minus[ i ].first == v_nodes_minus[ t ] )
-      vars.push_back( std::make_pair( &v_commitment_minus[ i ] , -1.0 ) );
+      vars.push_back( std::make_pair( dp_ym( i ) , -1.0 ) );
 
     put_row( Network_Const , cnstr_idx , std::move( vars ) , 0.0 , 0.0 );
    }
@@ -1474,11 +1462,11 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
      if( v_Y_plus[ i ].second == t )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] , 1.0 ) );
+      vars.push_back( std::make_pair( dp_y( i ) , 1.0 ) );
 
     for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
      if( v_Y_minus[ i ].second == t )
-      vars.push_back( std::make_pair( &v_commitment_minus[ i ] , 1.0 ) );
+      vars.push_back( std::make_pair( dp_ym( i ) , 1.0 ) );
 
     put_row( Network_Const , cnstr_idx , std::move( vars ) , 1.0 , 1.0 );
    }
@@ -1513,7 +1501,7 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
   else
    for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
     if( ( v_Y_plus[ i ].first == 0 ) && ( v_Y_plus[ i ].second == 0 ) )
-     w0 = & v_commitment_plus[ i ];
+     w0 = dp_y( i );
 
   if( w0 ) {
    size_rows( ShutDownZero_Const , 1 );
@@ -1645,7 +1633,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
       for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
        if( ( v_Y_plus[ i ].first == 0 ) && ( t + 1 <= v_Y_plus[ i ].second ) )
         vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        -f_InitialPower - v_DeltaRampUp[ t ] ) );
+                                        -f_InitialPower -
+                                        v_DeltaRampUp[ t ] ) );
 
      put_row( RampUp_Const , cnstr_idx , std::move( vars ) ,
               -Inf< double >() , 0.0 );
@@ -1656,50 +1645,16 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
   }
   if( ( AR & FormMsk ) == DPForm ) {  // DP formulation - - - - - - - - - - -
 
-   auto ramp_up_cnstrs_size = 0;
+   Index ramp_cnstrs_size = 0;
+   for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
+    if( dp_has_ramp_row( j ) )
+     ++ramp_cnstrs_size;
 
-   for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-    auto t = v_P_h_k[ j ].first;
-    if( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
-        ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
-          ( v_P_h_k[ j ].second.second >= t + 1 ) ) )
-     ramp_up_cnstrs_size++;
-   }
-
-   if( ramp_up_cnstrs_size > 0 ) {
-
-    size_rows( RampUp_Const , ramp_up_cnstrs_size );
-
-    auto cnstr_idx = 0;
-
-    for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-
-     auto t = v_P_h_k[ j ].first;
-     if( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
-         ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
-           ( v_P_h_k[ j ].second.second >= t + 1 ) ) ) {
-
-      vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , 1.0 ) );
-
-      if( t > 0 )
-       for( Index s : prev_index( j ) )
-        vars.push_back( std::make_pair( &v_active_power_h_k[ s ] , -1.0 ) );
-
-      for( Index i : arc_index( j ) )
-       if( t == 0 )
-        vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        - v_DeltaRampUp[ t ]
-                                        - f_InitialPower ) );
-       else
-        vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        -v_DeltaRampUp[ t ] ) );
-
-      put_row( RampUp_Const , cnstr_idx , std::move( vars ) ,
-               -Inf< double >() , 0.0 );
-
-      cnstr_idx++;
-     }
-    }
+   if( ramp_cnstrs_size > 0 ) {
+    size_rows( RampUp_Const , ramp_cnstrs_size );
+    Index cnstr_idx = 0;
+    for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+     dp_ramp_rows( i , true , cnstr_idx );
    }
 
   }
@@ -1731,7 +1686,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
         if( v_P_h[ j ].second == v_Y_plus[ i ].first )
          if( t + 1 <= v_Y_plus[ i ].second )
           vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                          -v_DeltaRampUp[ t ] - f_InitialPower ) );
+                                          -v_DeltaRampUp[ t ] -
+                                          f_InitialPower ) );
 
        put_row( RampUp_Const , cnstr_idx , std::move( vars ) ,
                 -Inf< double >() , 0.0 );
@@ -1752,8 +1708,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
           vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
                                           -v_DeltaRampUp[ t ] ) );
          if( t == v_Y_plus[ i ].second )
-          vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                          get_operational_min_power( t - 1 ) ) );
+          vars.push_back( std::make_pair(
+            &v_commitment_plus[ i ] , get_operational_min_power( t - 1 ) ) );
         }
 
        put_row( RampUp_Const , cnstr_idx , std::move( vars ) ,
@@ -1782,7 +1738,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
         if( v_P_h[ j ].second == v_Y_plus[ i ].first )
          if( k + 1 <= v_Y_plus[ i ].second )
           vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                          -ramp_up_sum( 0 , k ) - f_InitialPower ) );
+                                          -ramp_up_sum( 0 , k ) -
+                                          f_InitialPower ) );
 
        put_dyn_row( RampUpSUSD_Const , { 0 , int( k ) , int( j ) } ,
                     std::move( vars ) , -Inf< double >() , 0.0 );
@@ -1807,7 +1764,7 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
             if( ( t + 1 <= v_Y_plus[ i ].second ) &&
                 ( t + k + 1 > v_Y_plus[ i ].second ) )
              vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                             get_operational_min_power( t ) ) );
+                                            get_operational_min_power( t ) ) );
            }
 
           put_dyn_row( RampUpSUSD_Const ,
@@ -1846,7 +1803,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
         if( v_P_k[ j ].second == v_Y_plus[ i ].second )
          if( v_Y_plus[ i ].first <= t )
           vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                          -v_DeltaRampUp[ t ] - f_InitialPower ) );
+                                          -v_DeltaRampUp[ t ] -
+                                          f_InitialPower ) );
 
        put_row( RampUp_Const , cnstr_idx , std::move( vars ) ,
                 -Inf< double >() , 0.0 );
@@ -1927,9 +1885,16 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
                                         get_operational_min_power( t ) ) ) );
     }
 
+    // at 0, for a unit on before the horizon, the output before the
+    // shut-down is InitialPower, hence the cap is the smaller of the two;
+    // this makes the row imply the ramp-down row of the reserves at 0
     if( t >= init_t )
      vars.push_back( std::make_pair( &v_shut_down[ t - init_t ] ,
-                                     -( v_ShutDownLimit[ t ] -
+                                     -( ( ( t == 0 ) &&
+                                          ( f_InitUpDownTime > 0 ) ?
+                                          std::min( v_ShutDownLimit[ 0 ] ,
+                                                    f_InitialPower ) :
+                                          v_ShutDownLimit[ t ] ) -
                                         get_operational_min_power( t ) -
                                         v_DeltaRampDown[ t ] ) ) );
 
@@ -1978,7 +1943,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
       for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
        if( ( v_Y_plus[ i ].first == 0 ) && ( t + 1 <= v_Y_plus[ i ].second ) )
         vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        f_InitialPower - v_DeltaRampDown[ t ] ) );
+                                        f_InitialPower -
+                                        v_DeltaRampDown[ t ] ) );
 
      put_row( RampDown_Const , cnstr_idx , std::move( vars ) ,
               -Inf< double >() , 0.0 );
@@ -1989,50 +1955,16 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
   }
   if( ( AR & FormMsk ) == DPForm ) {  // DP formulation - - - - - - - - - - -
 
-   auto ramp_up_cnstrs_size = 0;
+   Index ramp_cnstrs_size = 0;
+   for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
+    if( dp_has_ramp_row( j ) )
+     ++ramp_cnstrs_size;
 
-   for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-    auto t = v_P_h_k[ j ].first;
-    if( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
-        ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
-          ( v_P_h_k[ j ].second.second >= t + 1 ) ) )
-     ramp_up_cnstrs_size++;
-   }
-
-   if( ramp_up_cnstrs_size > 0 ) {
-
-    size_rows( RampDown_Const , ramp_up_cnstrs_size );
-
-    auto cnstr_idx = 0;
-
-    for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-
-     auto t = v_P_h_k[ j ].first;
-     if( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
-         ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
-           ( v_P_h_k[ j ].second.second >= t + 1 ) ) ) {
-
-      vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , -1.0 ) );
-
-      if( t > 0 )
-       for( Index s : prev_index( j ) )
-        vars.push_back( std::make_pair( &v_active_power_h_k[ s ] , 1.0 ) );
-
-      for( Index i : arc_index( j ) )
-       if( t == 0 )
-        vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        - v_DeltaRampDown[ t ]
-                                        + f_InitialPower ) );
-       else
-        vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                        -v_DeltaRampDown[ t ] ) );
-
-      put_row( RampDown_Const , cnstr_idx , std::move( vars ) ,
-               -Inf< double >() , 0.0 );
-
-      cnstr_idx++;
-     }
-    }
+   if( ramp_cnstrs_size > 0 ) {
+    size_rows( RampDown_Const , ramp_cnstrs_size );
+    Index cnstr_idx = 0;
+    for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+     dp_ramp_rows( i , false , cnstr_idx );
    }
 
   }
@@ -2065,7 +1997,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
         if( v_P_h[ j ].second == v_Y_plus[ i ].first )
          if( t + 1 <= v_Y_plus[ i ].second )
           vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                          -v_DeltaRampDown[ t ] + f_InitialPower ) );
+                                          -v_DeltaRampDown[ t ] +
+                                          f_InitialPower ) );
 
        put_row( RampDown_Const , cnstr_idx , std::move( vars ) ,
                 -Inf< double >() , 0.0 );
@@ -2114,7 +2047,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
    if( v_P_k[ j ].second == v_Y_plus[ i ].second )
          if( 0 == v_Y_plus[ i ].first )
           vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                          -ramp_down_sum( 0 , k ) + f_InitialPower ) );
+                                          -ramp_down_sum( 0 , k ) +
+                                          f_InitialPower ) );
 
        put_dyn_row( RampDownSUSD_Const , { 0 , int( k ) , int( j ) } ,
                     std::move( vars ) , -Inf< double >() , 0.0 );
@@ -2134,8 +2068,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
           for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
            if( v_P_k[ j ].second == v_Y_plus[ i ].second ) {
             if( t + 1 >= v_Y_plus[ i ].first )
-             vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                             -ramp_down_sum( t + 1 , t + k ) ) );
+             vars.push_back( std::make_pair(
+               &v_commitment_plus[ i ] , -ramp_down_sum( t + 1 , t + k ) ) );
             if( ( t + 1 < v_Y_plus[ i ].first ) &&
                 ( t + k + 1 >= v_Y_plus[ i ].first ) )
              vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
@@ -2175,7 +2109,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
         if( v_P_k[ j ].second == v_Y_plus[ i ].second )
          if( v_Y_plus[ i ].first <= t )
           vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                          -v_DeltaRampDown[ t ] + f_InitialPower ) );
+                                          -v_DeltaRampDown[ t ] +
+                                          f_InitialPower ) );
 
        put_row( RampDown_Const , cnstr_idx , std::move( vars ) ,
                 -Inf< double >() , 0.0 );
@@ -2256,17 +2191,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
   size_rows( MinPower_Const , v_P_h_k.size() );
 
-  for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-
-   auto t = v_P_h_k[ j ].first;
-   for( auto i : arc_index( j ) )
-    vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                    -get_operational_min_power( t ) ) );
-
-   vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , 1.0 ) );
-
-   put_row( MinPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
-  }
+  for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+   dp_min_power_rows( i );
  }
 
  if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SUSDForm )
@@ -2435,8 +2361,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
                              v_ShutDownLimit[ t ] , v_DeltaRampDown[ t ] );
      // the window of shut-down / start-up trajectory steps that can jointly
      // constrain a period is bounded by the minimum up time (the shortest an
-     // on-interval can be), not by the initial up/down time -- the strengthening
-     // must not depend on the unit's state before the horizon.
+     // on-interval can be), not by the initial up/down time -- the
+     // strengthening must not depend on the unit's state before the horizon.
      v_K_SD[ t ] = std::min( static_cast< int >( f_MinUpTime ) - 1 ,
                              v_T_RD[ t ] );
      v_K_SD[ t ] = std::min( static_cast< int >( f_time_horizon - t ) - 2 ,
@@ -2623,7 +2549,11 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
    // Bound constraints 5 (dynamic) - - - - - - - - - - - - - - - - - - - - -
  if( ( ! v_DeltaRampUp.empty() ) )
    for( Index t = init_t ; t < f_time_horizon ; ++t )
-    if( ( f_MinUpTime - 2 ) < v_T_RU[ t ] ) {
+    // the row needs a minimum up time of at least 2 [see the T formulation
+    // in the class comment]; the comparison is made in int, since
+    // f_MinUpTime - 2 is unsigned and wraps around for a minimum up time of 1
+    if( ( int( f_MinUpTime ) >= 2 ) &&
+        ( int( f_MinUpTime ) - 2 < v_T_RU[ t ] ) ) {
 
      vars.push_back( std::make_pair( &v_commitment[ t ] ,
                                      get_operational_max_power( t ) ) );
@@ -2631,7 +2561,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
 
 
-     int min_RU = std::min( static_cast< int >( f_MinUpTime ) - 1 , v_T_RU[ t ] );
+     int min_RU = std::min( static_cast< int >( f_MinUpTime ) - 1 ,
+			    v_T_RU[ t ] );
 
      if( t >= init_t ) {
       for( int s = 0 ; s <= min_RU ; ++s )
@@ -2695,30 +2626,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
   size_rows( MaxPower_Const , v_P_h_k.size() );
 
-  for( Index j = 0 ; j < v_P_h_k.size() ; ++j ) {
-
-   auto t = v_P_h_k[ j ].first;
-   for( auto i : arc_index( j ) ) {
-    // the first instant of the run is capped by the start-up limit, the
-    // last by the shut-down one, a run of one instant by both
-    if( v_Y_plus[ i ].first == t + 1 )
-     vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                     v_Y_plus[ i ].second == t + 1 ?
-                                     std::min( double( v_StartUpLimit[ t ] ) ,
-                                               sd_cap( t ) ) :
-                                     double( v_StartUpLimit[ t ] ) ) );
-    else if( v_Y_plus[ i ].second == t + 1 )
-     vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                     sd_cap( t ) ) );
-    else
-     vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                     get_operational_max_power( t ) ) );
-    }
-
-   vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , -1.0 ) );
-
-   put_row( MaxPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
-  }
+  for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+   dp_max_power_rows( i );
 
  } else {  // pt, SU or SD formulations - - - - - - - - - - - - - - - - - - -
 
@@ -2859,7 +2768,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
  {
   const bool has_pr = ( reserve_vars & 1u ) && ( ! v_PrimaryRho.empty() );
   const bool has_sr = ( reserve_vars & 2u ) && ( ! v_SecondaryRho.empty() );
-  if( has_pr || has_sr ) {
+  // with TRes the rows of the T formulation on p_t + r_t imply these
+  if( ( has_pr || has_sr ) && ( ! f_res_in_T ) ) {
    const bool has_ru = ! v_DeltaRampUp.empty();
    const bool has_rd = ! v_DeltaRampDown.empty();
    // the transitions t - 1 -> t, including -1 -> 0 if the unit is on before
@@ -2885,7 +2795,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
    // append the reserve variable(s) with unit coefficient to the current row
    auto add_res = [ & ]( Index t ) {
     if( has_pr )
-     vars.push_back( std::make_pair( &v_primary_spinning_reserve[ t ] , 1.0 ) );
+     vars.push_back( std::make_pair( &v_primary_spinning_reserve[ t ] ,
+				     1.0 ) );
     if( has_sr )
      vars.push_back( std::make_pair( &v_secondary_spinning_reserve[ t ] ,
                                      1.0 ) );
@@ -2922,7 +2833,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
     vars.push_back( std::make_pair( &v_active_power[ t ] , 1.0 ) );
     vars.push_back( std::make_pair( &v_commitment[ t ] , -pmax ) );
     if( auto * w = v_sd( t + 1 ) )
-     vars.push_back( std::make_pair( w , -( v_ShutDownLimit[ t + 1 ] - pmax ) ) );
+     vars.push_back( std::make_pair( w ,
+				     -( v_ShutDownLimit[ t + 1 ] - pmax ) ) );
     add_res( t );
     put_row( Reserve_Const , ci++ , std::move( vars ) ,
              -Inf< double >() , 0.0 );
@@ -3083,42 +2995,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
    size_rows( Init_PC_Const , 2 * v_P_h_k.size() );
 
-   // the positions in v_Z_h_k (hence in v_cut_h_k) of the instant t of
-   // each run ( h , k ), in increasing order, so that the rows find them
-   // without a scan of v_Z_h_k
-   std::map< std::tuple< Index , Index , Index > , std::vector< Index > >
-    cut_pos;
-   for( Index s = 0 ; s < std::min( v_P_h_k.size() , v_Z_h_k.size() ) ;
-        ++s )
-    cut_pos[ std::make_tuple( v_Z_h_k[ s ].first ,
-                              v_Z_h_k[ s ].second.first ,
-                              v_Z_h_k[ s ].second.second ) ].push_back( s );
-
-   for( Index j = 0 ; j < v_P_h_k.size() ; ++j )
-    for( Index k = 0 ; k <= 1 ; ++k ) {
-
-     auto t = v_P_h_k[ j ].first;
-     auto value = ( k == 0 ? get_operational_min_power( t )
-                           : get_operational_max_power( t ) );
-
-     vars.push_back( std::make_pair( &v_active_power_h_k[ j ] , 2 * value ) );
-
-     if( const auto it = cut_pos.find( std::make_tuple( t ,
-                                            v_P_h_k[ j ].second.first ,
-                                            v_P_h_k[ j ].second.second ) ) ;
-         it != cut_pos.end() )
-      for( auto s : it->second )
-       vars.push_back( std::make_pair( &v_cut_h_k[ s ] , -1.0 ) );
-
-     for( auto i : arc_index( j ) )
-      vars.push_back( std::make_pair( &v_commitment_plus[ i ] ,
-                                      -std::pow( value , 2 ) ) );
-
-     put_row( Init_PC_Const , cnstr_idx , std::move( vars ) ,
-              -Inf< double >() , 0.0 );
-
-     cnstr_idx++;
-    }
+   for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+    dp_init_pc_rows( i );
   }
 
   if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SUSDForm )
@@ -3247,9 +3125,9 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
 
      vars.push_back( std::make_pair( &v_cut[ t ] , 1.0 ) );
 
-     for( Index j = 0 ; j < v_Z_h_k.size() ; ++j )
-      if( v_Z_h_k[ j ].first == t )
-       vars.push_back( std::make_pair( &v_cut_h_k[ j ] , -1.0 ) );
+     for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+      if( const Index j = dp_pos( i , t ) ; j < v_Z_h_k.size() )
+       vars.push_back( std::make_pair( dp_z( j ) , -1.0 ) );
 
      put_row( Eq_PC_Const , t , std::move( vars ) , 0.0 , 0.0 );
     }
@@ -3579,6 +3457,109 @@ void ThermalUnitBlock::put_box( BoxConstraint & box , ColVariable * var ,
 
 /*--------------------------------------------------------------------------*/
 
+double ThermalUnitBlock::sd_cap( Index t ) const
+{
+ const double pmax = get_operational_max_power( t );
+ return( t + 1 < f_time_horizon ?
+         std::min( double( v_ShutDownLimit[ t + 1 ] ) , pmax ) : pmax );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitBlock::dp_has_ramp_row( Index j ) const
+{
+ const Index t = v_P_h_k[ j ].first;
+ return( ( ( t == 0 ) && ( f_InitUpDownTime > 0 ) ) ||
+         ( ( t > 0 ) && ( v_P_h_k[ j ].second.first + 1 <= t + 1 ) &&
+           ( v_P_h_k[ j ].second.second >= t + 1 ) ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_min_power_rows( Index i )
+{
+ for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
+  const Index t = v_P_h_k[ j ].first;
+  LinearFunction::v_coeff_pair vars;
+  vars.push_back( std::make_pair( dp_y( i ) ,
+                                  -get_operational_min_power( t ) ) );
+  vars.push_back( std::make_pair( dp_p( j ) , 1.0 ) );
+  put_row( MinPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_max_power_rows( Index i )
+{
+ const Index h = v_Y_plus[ i ].first;
+ const Index k = v_Y_plus[ i ].second;
+ for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
+  const Index t = v_P_h_k[ j ].first;
+  LinearFunction::v_coeff_pair vars;
+  // the first instant of the run is capped by the start-up limit, the last
+  // by the shut-down one, a run of one instant by both
+  if( h == t + 1 )
+   vars.push_back( std::make_pair( dp_y( i ) , k == t + 1 ?
+                                   std::min( double( v_StartUpLimit[ t ] ) ,
+                                             sd_cap( t ) ) :
+                                   double( v_StartUpLimit[ t ] ) ) );
+  else if( k == t + 1 )
+   vars.push_back( std::make_pair( dp_y( i ) , sd_cap( t ) ) );
+  else
+   vars.push_back( std::make_pair( dp_y( i ) ,
+                                   get_operational_max_power( t ) ) );
+  vars.push_back( std::make_pair( dp_p( j ) , -1.0 ) );
+  put_row( MaxPower_Const , j , std::move( vars ) , 0.0 , Inf< double >() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_ramp_rows( Index i , bool up , Index & r )
+{
+ for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j ) {
+  if( ! dp_has_ramp_row( j ) )
+   continue;
+  const Index t = v_P_h_k[ j ].first;
+  LinearFunction::v_coeff_pair vars;
+  vars.push_back( std::make_pair( dp_p( j ) , up ? 1.0 : -1.0 ) );
+  if( ( t > 0 ) && ( j > v_arc_pstart[ i ] ) )  // the power at t - 1
+   vars.push_back( std::make_pair( dp_p( j - 1 ) , up ? -1.0 : 1.0 ) );
+  if( up )
+   vars.push_back( std::make_pair( dp_y( i ) , t == 0 ?
+                                   - v_DeltaRampUp[ t ] - f_InitialPower :
+                                   -v_DeltaRampUp[ t ] ) );
+  else
+   vars.push_back( std::make_pair( dp_y( i ) , t == 0 ?
+                                   - v_DeltaRampDown[ t ] + f_InitialPower :
+                                   -v_DeltaRampDown[ t ] ) );
+  put_row( up ? RampUp_Const : RampDown_Const , r++ , std::move( vars ) ,
+           -Inf< double >() , 0.0 );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::dp_init_pc_rows( Index i )
+{
+ for( Index j = v_arc_pstart[ i ] ; j < v_arc_pstart[ i + 1 ] ; ++j )
+  for( Index c = 0 ; c <= 1 ; ++c ) {
+   const Index t = v_P_h_k[ j ].first;
+   const double value = ( c == 0 ? get_operational_min_power( t )
+                                 : get_operational_max_power( t ) );
+   LinearFunction::v_coeff_pair vars;
+   vars.push_back( std::make_pair( dp_p( j ) , 2 * value ) );
+   if( j < v_Z_h_k.size() )
+    vars.push_back( std::make_pair( dp_z( j ) , -1.0 ) );
+   vars.push_back( std::make_pair( dp_y( i ) , -std::pow( value , 2 ) ) );
+   put_row( Init_PC_Const , 2 * j + c , std::move( vars ) ,
+            -Inf< double >() , 0.0 );
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
+
 bool ThermalUnitBlock::run_feasible( Index h , Index k ) const
 {
  // the run ( h , k ) is on at the instants h - 1 , ... , k - 1 (from 0 if
@@ -3837,7 +3818,7 @@ void ThermalUnitBlock::generate_dynamic_constraints( Configuration * dycc )
   if( PC_pbar_size != PC_cuts.size() ) {
    PC_pbar.clear();
    for( const auto & c : PC_cuts )
-    if( auto lf = dynamic_cast< const LinearFunction * >( c.get_function() ) )
+    if( auto lf = memo_cast< const LinearFunction * >( c.get_function() ) )
      if( lf->get_num_active_var() >= 2 )
       PC_pbar[ lf->get_v_var()[ 1 ].first ].insert(
                                          lf->get_v_var()[ 0 ].second / 2 );
@@ -3867,7 +3848,8 @@ void ThermalUnitBlock::generate_dynamic_constraints( Configuration * dycc )
 
      psum = v_cut[ t ].get_value() + std::pow(
             v_active_power[ t ].get_value() /
-              v_commitment[ t ].get_value() , 2 ) * v_commitment[ t ].get_value();
+              v_commitment[ t ].get_value() ,
+              2 ) * v_commitment[ t ].get_value();
      part1 = std::max( 1.0 , psum );
 
      if( ( 2.0 * ( v_active_power[ t ].get_value() /
@@ -3878,9 +3860,10 @@ void ThermalUnitBlock::generate_dynamic_constraints( Configuration * dycc )
 
       std::list< FRowConstraint > cut( 1 );
 
-      vars.push_back( std::make_pair( &v_active_power[ t ] ,
-                                      2 * ( v_active_power[ t ].get_value() /
-                                            v_commitment[ t ].get_value() ) ) );
+      vars.push_back(
+       std::make_pair( &v_active_power[ t ] ,
+                       2 * ( v_active_power[ t ].get_value() /
+                             v_commitment[ t ].get_value() ) ) );
       vars.push_back( std::make_pair( &v_cut[ t ] , -1.0 ) );
       vars.push_back(
        std::make_pair( &v_commitment[ t ] ,
@@ -3913,11 +3896,13 @@ void ThermalUnitBlock::generate_dynamic_constraints( Configuration * dycc )
 
      if( ( 2.0 * ( v_active_power[ t ].get_value() / sumy ) *
            v_active_power[ t ].get_value() - psum >= tol * part1 ) &&
-         ( ! known( & v_cut[ t ] , v_active_power[ t ].get_value() / sumy ) ) ) {
+         ( ! known( & v_cut[ t ] ,
+                    v_active_power[ t ].get_value() / sumy ) ) ) {
       std::list< FRowConstraint > cut( 1 );
 
-      vars.push_back( std::make_pair( &v_active_power[ t ] ,
-                                      2 * ( v_active_power[ t ].get_value() / sumy ) ) );
+      vars.push_back(
+       std::make_pair( &v_active_power[ t ] ,
+                       2 * ( v_active_power[ t ].get_value() / sumy ) ) );
       vars.push_back( std::make_pair( &v_cut[ t ] , -1.0 ) );
 
       for( int j = 0 ; j < v_Y_plus.size() ; j++ )
@@ -3940,52 +3925,38 @@ void ThermalUnitBlock::generate_dynamic_constraints( Configuration * dycc )
   }
 
   // DP formulation - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-  if( ( AR & FormMsk ) == DPForm ) {
-   for( Index i = 0 ; i < v_P_h_k.size() ; ++i ) {
-    for( int j = 0 ; j < v_Y_plus.size() ; j++ )
-     if( ( v_Y_plus[ j ].first == v_P_h_k[ i ].second.first ) &&
-         ( v_P_h_k[ i ].second.second == v_Y_plus[ j ].second ) )
-      if( v_commitment_plus[ j ].get_value() > eps )
-       for( Index s = 0 ; s < v_P_h_k.size() ; ++s )
-        if( ( v_P_h_k[ i ].first == v_Z_h_k[ s ].first ) &&
-            ( v_P_h_k[ i ].second.first == v_Z_h_k[ s ].second.first ) &&
-            ( v_P_h_k[ i ].second.second == v_Z_h_k[ s ].second.second ) ) {
-         psum = v_cut_h_k[ s ].get_value() + std::pow(
-            v_active_power_h_k[ i ].get_value() /
-            v_commitment_plus[ j ].get_value() , 2 ) *
-           v_commitment_plus[ j ].get_value();
-         part1 = std::max( 1.0 , psum );
+  if( ( AR & FormMsk ) == DPForm )
+   for( Index j = 0 ; j < std::min( v_P_h_k.size() , v_Z_h_k.size() ) ;
+        ++j ) {
+    ColVariable * const y = dp_y( v_P_arc[ j ] );
+    ColVariable * const p = dp_p( j );
+    ColVariable * const z = dp_z( j );
+    if( y->get_value() <= eps )
+     continue;
 
-         if( ( 2.0 * ( v_active_power_h_k[ i ].get_value() /
-               v_commitment_plus[ j ].get_value() ) *
-               v_active_power_h_k[ i ].get_value() - psum >= tol * part1 ) &&
-             ( ! known( & v_cut_h_k[ s ] ,
-                        v_active_power_h_k[ i ].get_value() /
-                        v_commitment_plus[ j ].get_value() ) ) ) {
-          std::list< FRowConstraint > cut( 1 );
+    psum = z->get_value() +
+           std::pow( p->get_value() / y->get_value() , 2 ) * y->get_value();
+    part1 = std::max( 1.0 , psum );
 
-          vars.push_back(
-           std::make_pair( &v_active_power_h_k[ i ] ,
-            2 * ( v_active_power_h_k[ i ].get_value() /
-                  v_commitment_plus[ j ].get_value() ) ) );
-          vars.push_back( std::make_pair( &v_cut_h_k[ s ] , -1.0 ) );
+    if( ( 2.0 * ( p->get_value() / y->get_value() ) * p->get_value() -
+          psum >= tol * part1 ) &&
+        ( ! known( z , p->get_value() / y->get_value() ) ) ) {
+     std::list< FRowConstraint > cut( 1 );
 
-          vars.push_back(
-           std::make_pair(
-            &v_commitment_plus[ j ] ,
-            -( std::pow( v_active_power_h_k[ i ].get_value() , 2 ) /
-               std::pow( v_commitment_plus[ j ].get_value() , 2 ) ) ) );
+     vars.push_back( std::make_pair( p , 2 * ( p->get_value() /
+                                               y->get_value() ) ) );
+     vars.push_back( std::make_pair( z , -1.0 ) );
+     vars.push_back( std::make_pair( y , -( std::pow( p->get_value() , 2 ) /
+                                         std::pow( y->get_value() , 2 ) ) ) );
 
-          cut.front().set_lhs( -Inf< double >() );
-          cut.front().set_rhs( 0.0 );
-          cut.front().set_function(
-           new LinearFunction( std::move( vars ) ) , eNoMod );
+     cut.front().set_lhs( -Inf< double >() );
+     cut.front().set_rhs( 0.0 );
+     cut.front().set_function( new LinearFunction( std::move( vars ) ) ,
+                               eNoMod );
 
-          add_dynamic_constraints( PC_cuts , cut , eNoBlck );
-         }
-        }
+     add_dynamic_constraints( PC_cuts , cut , eNoBlck );
+    }
    }
-  }
 
   // SU, SD and SUSD formulations - - - - - - - - - - - - - - - - - - - - - -
   if( ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SDForm ||
@@ -4015,16 +3986,18 @@ void ThermalUnitBlock::generate_dynamic_constraints( Configuration * dycc )
 
           vars.push_back(
            std::make_pair( &v_active_power_h[ i ] ,
-                           2 * ( v_active_power_h[ i ].get_value() / sumy ) ) );
+                           2 * ( v_active_power_h[ i ].get_value() /
+                                 sumy ) ) );
           vars.push_back( std::make_pair( &v_cut_h[ s ] , -1.0 ) );
 
           for( int j = 0 ; j < v_Y_plus.size() ; j++ )
            if( ( v_Y_plus[ j ].first == v_P_h[ i ].second ) &&
                ( v_P_h[ i ].first + 1 <= v_Y_plus[ j ].second ) ) {
             vars.push_back(
-             std::make_pair( &v_commitment_plus[ j ] ,
-                             -( std::pow( v_active_power_h[ i ].get_value() , 2 ) /
-                                std::pow( sumy , 2 ) ) ) );
+             std::make_pair(
+                &v_commitment_plus[ j ] ,
+                -( std::pow( v_active_power_h[ i ].get_value() , 2 ) /
+                   std::pow( sumy , 2 ) ) ) );
            }
 
           cut.front().set_lhs( -Inf< double >() );
@@ -4064,16 +4037,18 @@ void ThermalUnitBlock::generate_dynamic_constraints( Configuration * dycc )
 
           vars.push_back(
            std::make_pair( &v_active_power_k[ i ] ,
-                           2 * ( v_active_power_k[ i ].get_value() / sumy ) ) );
+                           2 * ( v_active_power_k[ i ].get_value() /
+                                 sumy ) ) );
           vars.push_back( std::make_pair( &v_cut_k[ s ] , -1.0 ) );
 
           for( int j = 0 ; j < v_Y_plus.size() ; j++ )
            if( ( v_Y_plus[ j ].second == v_P_k[ i ].second ) &&
                ( v_P_k[ i ].first + 1 >= v_Y_plus[ j ].first ) ) {
             vars.push_back(
-             std::make_pair( &v_commitment_plus[ j ] ,
-                             -( std::pow( v_active_power_k[ i ].get_value() , 2 ) /
-                                std::pow( sumy , 2 ) ) ) );
+             std::make_pair(
+                &v_commitment_plus[ j ] ,
+                -( std::pow( v_active_power_k[ i ].get_value() , 2 ) /
+                   std::pow( sumy , 2 ) ) ) );
            }
 
           cut.front().set_lhs( -Inf< double >() );
@@ -4164,8 +4139,8 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
    for( Index j = 0 ; j < v_Y_minus.size() ; ++j )
    if( v_Y_minus[ j ].second != f_time_horizon + 1 )
     vars.push_back( std::make_tuple( &v_commitment_minus[ j ] ,
-                                     v_StartUpCost[ v_Y_minus[ j ].second - 1 ] ,
-                                     0.0 ) );
+                                 v_StartUpCost[ v_Y_minus[ j ].second - 1 ] ,
+                                 0.0 ) );
  */
 
  // add the active power variables- - - - - - - - - - - - - - - - - - - - - -
@@ -4255,8 +4230,9 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
   // DP formulation - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   if( ( AR & FormMsk ) == DPForm )
    for( Index i = 0 ; i < v_Z_h_k.size() ; ++i )
-    vars.push_back( std::make_tuple( &v_cut_h_k[ i ] ,
-                                     v_QuadTerm[ v_Z_h_k[ i ].first ] , 0.0 ) );
+    vars.push_back( std::make_tuple( dp_z( i ) ,
+                                     v_QuadTerm[ v_Z_h_k[ i ].first ] ,
+                                     0.0 ) );
   // SU formulation - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   if( ( AR & FormMsk ) == SUForm )
    for( Index i = 0 ; i < v_Z_h.size() ; ++i )
@@ -4278,10 +4254,11 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
 
  // add the reactive power variables LAST - - - - - - - - - - - - - - - - - -
  // q[t] carries no cost in the unit objective, so its coefficient is 0 unless
- // a dualizing Solver sets v_ReactiveLinearTerm (see set_reactive_linear_term):
- // keeping them last lets handle_objective_change() recognise a reactive
- // coefficient change as the trailing [ num_active_var - th , num_active_var )
- // index block, independent of which optional sections precede it.
+ // a dualizing Solver sets v_ReactiveLinearTerm (see
+ // set_reactive_linear_term): keeping them last lets handle_objective_change()
+ // recognise a reactive coefficient change as the trailing [ num_active_var -
+ // th , num_active_var ) index block, independent of which optional sections
+ // precede it.
  if( f_reactive_power )
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    vars.push_back( std::make_tuple(
@@ -4335,7 +4312,8 @@ static void extract_tolerance( Configuration * fsbc , BlockConfig * bcfg ,
    tol = tc->f_value;
    return( true );
   }
-  if( auto tc = dynamic_cast< SimpleConfiguration< std::pair< double , int > > * >( c ) ) {
+  if( auto tc = dynamic_cast<
+		 SimpleConfiguration< std::pair< double , int > > * >( c ) ) {
    tol = tc->f_value.first;
    rel_viol = tc->f_value.second;
    return( true );
@@ -4380,7 +4358,8 @@ bool ThermalUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
   // Constraints: notice that the ZOConstraints are not checked, since the
   // corresponding check is made on the ColVariable
   && RowConstraint::is_feasible( CommitmentDesign_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( StartUp_ShutDown_Variables_Const , tol , rel_viol )
+  && RowConstraint::is_feasible( StartUp_ShutDown_Variables_Const , tol ,
+				 rel_viol )
   && RowConstraint::is_feasible( StartUp_Const , tol , rel_viol )
   && RowConstraint::is_feasible( ShutDown_Const , tol , rel_viol )
   && RowConstraint::is_feasible( RampUp_Const , tol , rel_viol )
@@ -4434,8 +4413,8 @@ bool ThermalUnitBlock::is_sol_feasible_physical( void ) const
   return( false );
 
  const auto fixed = []( const std::vector< ColVariable > & v ) {
-  return( std::any_of( v.begin() , v.end() ,
-		       []( const ColVariable & x ) { return( x.is_fixed() ); } ) );
+  return( std::any_of( v.begin() , v.end() , []( const ColVariable & x ) {
+                         return( x.is_fixed() ); } ) );
   };
  for( const auto * v : { & v_commitment_plus , & v_commitment_minus ,
 			 & v_reactive_power , & v_active_power_h_k ,
@@ -4535,7 +4514,8 @@ bool ThermalUnitBlock::is_sol_feasible( Solution * sol , Configuration * fsbc )
   if( has_r2 && ( t < v_secondary_spinning_reserve.size() ) &&
       v_secondary_spinning_reserve[ t ].is_fixed() &&
       ( ! le( std::abs( R2[ 0 ][ t ] -
-			v_secondary_spinning_reserve[ t ].get_value() ) , 0 ) ) )
+			v_secondary_spinning_reserve[ t ].get_value() ) ,
+			0 ) ) )
    return( false );
   }
 
@@ -4734,8 +4714,8 @@ void ThermalUnitBlock::serialize( netCDF::NcGroup & group ) const
  serialize( "LinearTerm" , v_LinearTerm );
  // the spinning-reserve linear costs are, like LinearTerm, the Lagrangian dual
  // of a relaxed system constraint (here the reserve demand) pushed onto the
- // unit; serialise them too so a dumped unit carries its reserve prices (empty,
- // hence skipped, when the unit offers no reserve or none is priced)
+ // unit; serialise them too so a dumped unit carries its reserve prices
+ // (empty, hence skipped, when the unit offers no reserve or none is priced)
  serialize( "PrimarySpinningReserveCost" , v_PrimarySpinningReserveCost );
  serialize( "SecondarySpinningReserveCost" , v_SecondarySpinningReserveCost );
  serialize( "ReactiveLinearTerm" , v_ReactiveLinearTerm );
@@ -4829,17 +4809,27 @@ void ThermalUnitBlock::check_power_limits( const std::string & who ,
                            " is not consistent" ) );
 
  // a given limit has to stay within the operational bounds, a default one
- // follows them [see set_default_limits()]
- auto check = [ & ]( bool dflt , double lim , const char * name ) {
+ // follows them [see set_default_limits()]: StartUpLimit[ t ] caps the
+ // power at t, ShutDownLimit[ t + 1 ] that at t, and so does ShutDownLimit[
+ // 0 ], which caps InitialPower
+ auto check = [ & ]( bool dflt , double lim , const char * name ,
+                     Index s ) {
   if( ( ! dflt ) && ( ( lim < opmin ) || ( lim > opmax ) ) )
-   throw( std::logic_error( who + ": " + name + at + " is " +
+   throw( std::logic_error( who + ": " + name + " at time " +
+                            std::to_string( s ) + " is " +
                             std::to_string( lim ) + ", but the operational "
-                            "bounds would be " + std::to_string( opmin ) +
-                            " and " + std::to_string( opmax ) ) );
+                            "bounds" + at + " would be " +
+                            std::to_string( opmin ) + " and " +
+                            std::to_string( opmax ) ) );
   };
- check( f_default_start_up_limit , v_StartUpLimit[ t ] , "start-up limit" );
- check( f_default_shut_down_limit , v_ShutDownLimit[ t ] ,
-        "shut-down limit" );
+ check( f_default_start_up_limit , v_StartUpLimit[ t ] , "start-up limit" ,
+        t );
+ if( t == 0 )
+  check( f_default_shut_down_limit , v_ShutDownLimit[ 0 ] ,
+         "shut-down limit" , 0 );
+ if( t + 1 < f_time_horizon )
+  check( f_default_shut_down_limit , v_ShutDownLimit[ t + 1 ] ,
+         "shut-down limit" , t + 1 );
 
  }  // end( ThermalUnitBlock::check_power_limits )
 
@@ -4851,9 +4841,10 @@ void ThermalUnitBlock::set_default_limits( void )
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    v_StartUpLimit[ t ] = get_operational_min_power( t );
 
+ // ShutDownLimit[ t ] caps the power at t - 1 (InitialPower at t == 0)
  if( f_default_shut_down_limit )
   for( Index t = 0 ; t < f_time_horizon ; ++t )
-   v_ShutDownLimit[ t ] = get_operational_min_power( t );
+   v_ShutDownLimit[ t ] = get_operational_min_power( t > 0 ? t - 1 : 0 );
 
  }  // end( ThermalUnitBlock::set_default_limits )
 
@@ -5328,7 +5319,7 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
  // cannot be changed
  if( subset.front() < init_t )
   throw( std::invalid_argument(
-   "ThermalUnitBlock::set_startup_costs: invalid starting index in subset." ) );
+  "ThermalUnitBlock::set_startup_costs: invalid starting index in subset." ) );
 
  if( not_dry_run( issuePMod ) )
   // Change the physical representation
@@ -5958,7 +5949,8 @@ void ThermalUnitBlock::set_reactive_linear_term( MF_dbl_sp values ,
   DQuadFunction::Vec_FunctionValue tmpv( values.begin() ,
                                          values.begin() + sz );
   qf->modify_linear_coefficients( std::move( tmpv ) ,
-                                  Range( rng.first + dpos , rng.second + dpos ) ,
+                                  Range( rng.first + dpos ,
+                                         rng.second + dpos ) ,
                                   un_ModBlock( issueAMod ) );
  }
 
@@ -6380,18 +6372,20 @@ void ThermalUnitBlock::set_primary_spinning_reserve_cost( MF_dbl_sp values ,
                  ThermalUnitBlockMod::eSetPrSpResCost ) ) )
   // Issue a Physical Modification
   Block::add_Modification( std::make_shared< ThermalUnitBlockRngdMod >(
-                            this , ThermalUnitBlockMod::eSetPrSpResCost , rng ) ,
+                            this , ThermalUnitBlockMod::eSetPrSpResCost ,
+                            rng ) ,
                            Observer::par2chnl( issuePMod ) );
 
 }  // end( ThermalUnitBlock::set_primary_spinning_reserve_cost( range ) )
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::set_secondary_spinning_reserve_cost( MF_dbl_sp values ,
-                                                            Subset && subset ,
-                                                            const bool ordered ,
-                                                            ModParam issuePMod ,
-                                                            ModParam issueAMod )
+void ThermalUnitBlock::set_secondary_spinning_reserve_cost(
+                                                   MF_dbl_sp values ,
+                                                   Subset && subset ,
+                                                   const bool ordered ,
+                                                   ModParam issuePMod ,
+                                                   ModParam issueAMod )
 {
  // after the Variable are generated, a unit without secondary reserve
  // Variable ignores the cost; before, the cost is kept, whether or not the
@@ -6466,10 +6460,11 @@ void ThermalUnitBlock::set_secondary_spinning_reserve_cost( MF_dbl_sp values ,
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::set_secondary_spinning_reserve_cost( MF_dbl_sp values ,
-                                                            Range rng ,
-                                                            ModParam issuePMod ,
-                                                            ModParam issueAMod )
+void ThermalUnitBlock::set_secondary_spinning_reserve_cost(
+                                                   MF_dbl_sp values ,
+                                                   Range rng ,
+                                                   ModParam issuePMod ,
+                                                   ModParam issueAMod )
 {
  // after the Variable are generated, a unit without secondary reserve
  // Variable ignores the cost; before, the cost is kept, whether or not the
@@ -6537,7 +6532,8 @@ void ThermalUnitBlock::set_secondary_spinning_reserve_cost( MF_dbl_sp values ,
                  ThermalUnitBlockMod::eSetSecSpResCost ) ) )
   // Issue a Physical Modification
   Block::add_Modification( std::make_shared< ThermalUnitBlockRngdMod >(
-                            this , ThermalUnitBlockMod::eSetSecSpResCost , rng ) ,
+                            this , ThermalUnitBlockMod::eSetSecSpResCost ,
+                            rng ) ,
                            Observer::par2chnl( issuePMod ) );
 
 }  // end( ThermalUnitBlock::set_secondary_spinning_reserve_cost( range ) )
@@ -6659,7 +6655,8 @@ void ThermalUnitBlock::set_init_updown_time( MF_int_sp values ,
                                              ModParam issuePMod ,
                                              ModParam issueAMod )
 {
- rng.second = std::min( rng.second , static_cast< decltype( rng.second ) >( 1 ) );
+ rng.second = std::min( rng.second ,
+			static_cast< decltype( rng.second ) >( 1 ) );
  if( ! ( ( rng.first <= 0 ) && ( 0 < rng.second ) ) )
   return;  // 0 does not belong to the range; return
 
@@ -6703,7 +6700,7 @@ void ThermalUnitBlock::update_objective_start_up( const Subset & subset ,
  if( ! objective_generated() )
   return;  // the Objective has not been generated: nothing to be done
 
- auto function = dynamic_cast< DQuadFunction * >( objective.get_function() );
+ auto function = memo_cast< DQuadFunction * >( objective.get_function() );
 
  if( ! function )
   return;
@@ -6728,7 +6725,7 @@ void ThermalUnitBlock::update_objective_active_power( const Subset & subset ,
  if( ! objective_generated() )
   return;  // the Objective has not been generated: nothing to be done
 
- auto function = dynamic_cast< DQuadFunction * >( objective.get_function() );
+ auto function = memo_cast< DQuadFunction * >( objective.get_function() );
 
  if( ! function )
   return;
@@ -6754,13 +6751,13 @@ void ThermalUnitBlock::update_objective_active_power( const Subset & subset ,
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::update_objective_commitment( const Subset & subset ,
-                                                    c_ModParam issueAMod ) const
+void ThermalUnitBlock::update_objective_commitment(
+		       const Subset & subset , c_ModParam issueAMod ) const
 {
  if( ! objective_generated() )
   return;  // the Objective has not been generated: nothing to be done
 
- auto function = dynamic_cast< DQuadFunction * >( objective.get_function() );
+ auto function = memo_cast< DQuadFunction * >( objective.get_function() );
 
  if( ! function )
   return;
@@ -6782,8 +6779,8 @@ double ThermalUnitBlock::get_design_cost( void ) const
   return( 0 );  // no design variable: no design cost
 
  if( objective_generated() )
-  if( auto function = dynamic_cast< DQuadFunction * >(
-                                                  objective.get_function() ) ) {
+  if( auto function = memo_cast< DQuadFunction * >(
+                                                 objective.get_function() ) ) {
    auto var_index = function->is_active( & design );
    if( var_index < function->get_num_active_var() )
     // the current (possibly dualized) coefficient of the design variable,
@@ -6810,7 +6807,7 @@ void ThermalUnitBlock::update_objective_investment( ModParam issuePMod ,
  if( not_dry_run( issueAMod ) ) {
   // change the abstract representation, i.e., the coefficient of the design
   // variable in the Objective
-  auto function = dynamic_cast< DQuadFunction * >( objective.get_function() );
+  auto function = memo_cast< DQuadFunction * >( objective.get_function() );
   if( ! function )
    return;
   auto var_index = function->is_active( & design );
@@ -6823,10 +6820,10 @@ void ThermalUnitBlock::update_objective_investment( ModParam issuePMod ,
  // only issue the physical Modification if the design cost actually changed
  // since the last one was issued: a dualizing Solver rewrites the whole
  // coefficient vector (design included) at every iteration, but the design
- // coefficient itself changes only when the dual multiplier on it does. Issuing
- // a eSetInvCost every time would force the dualizing Bundle to invalidate this
- // component's linearizations at each iteration (preventing convergence) and
- // flood the (DP) Solvers with useless global-pool rechecks.
+ // coefficient itself changes only when the dual multiplier on it does.
+ // Issuing a eSetInvCost every time would force the dualizing Bundle to
+ // invalidate this component's linearizations at each iteration (preventing
+ // convergence) and flood the (DP) Solvers with useless global-pool rechecks.
  const double cur = get_design_cost();
  if( ! ( cur == f_last_design_cost ) ) {  // ( cur != cached ), NaN-safe
   f_last_design_cost = cur;
@@ -6834,9 +6831,9 @@ void ThermalUnitBlock::update_objective_investment( ModParam issuePMod ,
   if( issue_pmod( issuePMod , ThermalUnitBlockMod::changes_of(
                   ThermalUnitBlockMod::eSetInvCost ) ) )
    // Issue a Physical Modification so that Solvers that consume the structural
-   // data (the DP Solvers) refresh their copy of the design cost. Note that the
-   // design cost lives only in the abstract Objective (there is no separate
-   // physical field), so the Solvers re-read it via get_design_cost()
+   // data (the DP Solvers) refresh their copy of the design cost. Note that
+   // the design cost lives only in the abstract Objective (there is no
+   // separate physical field), so the Solvers re-read it via get_design_cost()
    Block::add_Modification( std::make_shared< ThermalUnitBlockMod >(
                              this , ThermalUnitBlockMod::eSetInvCost ) ,
                             Observer::par2chnl( issuePMod ) );
@@ -6868,7 +6865,7 @@ void ThermalUnitBlock::guts_of_add_Modification( p_Mod mod , ChnlName chnl )
   * This assumption drastically simplifies some logic here. */
 
  // VariableMod - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
- if( const auto tmod = dynamic_cast< VariableMod * >( mod ) ) {
+ if( const auto tmod = memo_cast< VariableMod * >( mod ) ) {
   // the only supported change is fixing/unfixing a Variable: the abstract
   // representation is already up to date (the fixed status lives in the
   // Variable itself, and it has no physical counterpart in the
@@ -6890,11 +6887,11 @@ void ThermalUnitBlock::guts_of_add_Modification( p_Mod mod , ChnlName chnl )
 
  // BlockWeightMod - the copies of the unit [see UnitBlock::replicate()],
  // which change nothing of the unit itself, the Solver applying them
- if( dynamic_cast< BlockWeightMod * >( mod ) )
+ if( memo_cast< BlockWeightMod * >( mod ) )
   return;
 
  // BlockMod - Generic modification - - - - - - - - - - - - - - - - - - - - -
- if( const auto tmod = dynamic_cast< BlockMod * >( mod ) ) {
+ if( const auto tmod = memo_cast< BlockMod * >( mod ) ) {
   // changing the Objective is not supported, but the Modification is issued
   // when it is first set, in which case it must be ignored
   // THE Modification SHOULD NOT BE ISSUED WHEN IT IS CREATED!
@@ -6908,7 +6905,7 @@ void ThermalUnitBlock::guts_of_add_Modification( p_Mod mod , ChnlName chnl )
   }
 
  // FunctionMod - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
- if( const auto tmod = dynamic_cast< FunctionMod * >( mod ) ) {
+ if( const auto tmod = memo_cast< FunctionMod * >( mod ) ) {
   auto f = tmod->function();
   if( f == static_cast< FRealObjective * >( get_objective()
 					    )->get_function() ) {
@@ -6969,6 +6966,14 @@ void ThermalUnitBlock::set_solution( void )
  if( ( ! Pi ) || ( ! Ci ) )
   return;             // no canonical variables: nothing to derive from
 
+ // a start-up or a shut-down fixed by the initial state keeps its value,
+ // which is the derived one at a feasible point; the point written may not
+ // be one (e.g., the one that is_sol_feasible() writes back)
+ auto put = []( ColVariable & v , double value ) {
+  if( ! v.is_fixed() )
+   v.set_value( value );
+  };
+
  // start_up[ t ] = 1 iff commitment goes off->on at t. start_up is
  // indexed from init_t onwards (size = time_horizon - init_t); the
  // boundary case t == init_t == 0 is handled via the pre-horizon
@@ -6977,12 +6982,12 @@ void ThermalUnitBlock::set_solution( void )
  // start-up at t = 0; otherwise start_up[ 0 ] = 0
  if( auto sup_it = get_start_up() ) {
   if( init_t == 0 )
-   sup_it[ 0 ].set_value(
+   put( sup_it[ 0 ] ,
     ( ( f_InitUpDownTime <= 0 ) && ( Ci[ 0 ].get_value() > 0.5 ) )
     ? 1.0 : 0.0 );
   for( Index t = std::max( init_t , Index( 1 ) ) ;
        t < f_time_horizon ; ++t )
-   sup_it[ t - init_t ].set_value(
+   put( sup_it[ t - init_t ] ,
     ( ( Ci[ t ].get_value() > 0.5 ) && ( Ci[ t - 1 ].get_value() <= 0.5 ) )
     ? 1.0 : 0.0 );
   }
@@ -6990,12 +6995,12 @@ void ThermalUnitBlock::set_solution( void )
  // shut_down[ t ] = 1 iff commitment goes on->off at t (symmetric)
  if( auto sdn_it = get_shut_down() ) {
   if( init_t == 0 )
-   sdn_it[ 0 ].set_value(
+   put( sdn_it[ 0 ] ,
     ( ( f_InitUpDownTime > 0 ) && ( Ci[ 0 ].get_value() <= 0.5 ) )
     ? 1.0 : 0.0 );
   for( Index t = std::max( init_t , Index( 1 ) ) ;
        t < f_time_horizon ; ++t )
-   sdn_it[ t - init_t ].set_value(
+   put( sdn_it[ t - init_t ] ,
     ( ( Ci[ t ].get_value() <= 0.5 ) && ( Ci[ t - 1 ].get_value() > 0.5 ) )
     ? 1.0 : 0.0 );
   }
@@ -7068,46 +7073,58 @@ void ThermalUnitBlock::set_path_solution( void )
  else
   off_arcs.emplace_back( from , T + 1 );
 
- auto in = []( const std::vector< std::pair< Index , Index > > & arcs ,
-               const std::pair< Index , Index > & a ) {
-  return( std::find( arcs.begin() , arcs.end() , a ) != arcs.end() );
+ // the runs are disjoint, hence an arc of each kind is identified by either
+ // of its two ends: on_end[ h ] is the end k of the on-arc ( h , k ), if
+ // any, on_start[ k ] the start h of the on-arc ( h , k ), off_end[ k ] the
+ // end h of the off-arc ( k , h ), Inf if there is no such arc
+ const Index none = Inf< Index >();
+ std::vector< Index > on_end( T + 2 , none ) , on_start( T + 2 , none );
+ std::vector< Index > off_end( T + 2 , none );
+ for( const auto & a : on_arcs ) {
+  on_end[ a.first ] = a.second;
+  on_start[ a.second ] = a.first;
+  }
+ for( const auto & a : off_arcs )
+  off_end[ a.first ] = a.second;
+
+ auto is_on_arc = [ & ]( Index h , Index k ) {
+  return( ( h < on_end.size() ) && ( on_end[ h ] == k ) );
+  };
+ auto is_off_arc = [ & ]( Index k , Index h ) {
+  return( ( k < off_end.size() ) && ( off_end[ k ] == h ) );
   };
 
- for( Index i = 0 ; i < v_commitment_plus.size() ; ++i )
-  v_commitment_plus[ i ].set_value( in( on_arcs , v_Y_plus[ i ] ) ? 1 : 0 );
- for( Index i = 0 ; i < v_commitment_minus.size() ; ++i )
-  v_commitment_minus[ i ].set_value( in( off_arcs , v_Y_minus[ i ] ) ? 1
-                                                                      : 0 );
+ for( Index i = 0 ; i < v_Y_plus.size() ; ++i )
+  dp_y( i )->set_value(
+    is_on_arc( v_Y_plus[ i ].first , v_Y_plus[ i ].second ) ? 1 : 0 );
+ for( Index i = 0 ; i < v_Y_minus.size() ; ++i )
+  dp_ym( i )->set_value(
+    is_off_arc( v_Y_minus[ i ].first , v_Y_minus[ i ].second ) ? 1 : 0 );
 
  // the power of the run that contains t, on the Variable of that run, and
  // its square on the Variable of the perspective cuts
  auto pw = [ & ]( Index t ) { return( Pi[ t ].get_value() ); };
  auto sq = [ & ]( Index t ) { return( pw( t ) * pw( t ) ); };
  auto run_hk = [ & ]( Index t , Index h , Index k ) {
-  return( in( on_arcs , std::make_pair( h , k ) ) &&
-          ( h <= t + 1 ) && ( t + 1 <= k ) );
+  return( is_on_arc( h , k ) && ( h <= t + 1 ) && ( t + 1 <= k ) );
   };
  auto run_h = [ & ]( Index t , Index h ) {  // started at h - 1, on at t
-  for( const auto & a : on_arcs )
-   if( ( a.first == h ) && ( h <= t + 1 ) && ( t + 1 <= a.second ) )
-    return( true );
-  return( false );
+  return( ( h < on_end.size() ) && ( on_end[ h ] != none ) &&
+	   ( h <= t + 1 ) && ( t + 1 <= on_end[ h ] ) );
   };
  auto run_k = [ & ]( Index t , Index k ) {  // shut down at k, on at t
-  for( const auto & a : on_arcs )
-   if( ( a.second == k ) && ( a.first <= t + 1 ) && ( t + 1 <= k ) )
-    return( true );
-  return( false );
+  return( ( k < on_start.size() ) && ( on_start[ k ] != none ) &&
+	   ( on_start[ k ] <= t + 1 ) && ( t + 1 <= k ) );
   };
 
  for( Index j = 0 ; j < v_active_power_h_k.size() ; ++j ) {
   const auto & e = v_P_h_k[ j ];
-  v_active_power_h_k[ j ].set_value(
+  dp_p( j )->set_value(
    run_hk( e.first , e.second.first , e.second.second ) ? pw( e.first ) : 0 );
   }
  for( Index j = 0 ; j < v_cut_h_k.size() ; ++j ) {
   const auto & e = v_Z_h_k[ j ];
-  v_cut_h_k[ j ].set_value(
+  dp_z( j )->set_value(
    run_hk( e.first , e.second.first , e.second.second ) ? sq( e.first ) : 0 );
   }
  for( Index j = 0 ; j < v_active_power_h.size() ; ++j )
@@ -7184,10 +7201,10 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
 
  const Range * rng = nullptr;
  bool with_quad = false;
- if( const auto tmod = dynamic_cast< C05FunctionModLinRngd * >( mod ) )
+ if( const auto tmod = memo_cast< C05FunctionModLinRngd * >( mod ) )
   rng = & tmod->range();
  else
-  if( const auto tmod = dynamic_cast< DQuadFunctionModRngd * >( mod ) ) {
+  if( const auto tmod = memo_cast< DQuadFunctionModRngd * >( mod ) ) {
    rng = & tmod->range();
    with_quad = true;
    }
@@ -7217,8 +7234,8 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
   // block at index num_active_var - 1: peel off a change to it and route it to
   // update_objective_investment(), which (re)issues a eSetInvCost
   // ThermalUnitBlockMod for the DP Solvers (the abstract Objective has been
-  // changed already, hence eDryRun). Afterwards work with the design-free count
-  // nav, which makes the time-indexed sections below start at index 0.
+  // changed already, hence eDryRun). Afterwards work with the design-free
+  // count nav, which makes the time-indexed sections below start at index 0.
   const Index has_design = ( f_InvestmentCost != 0 ) ? Index( 1 ) : Index( 0 );
   const Index nav = ntub - has_design;
   if( has_design && ( r > nav ) ) {
@@ -7467,10 +7484,10 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
 
  const Subset * sbs = nullptr;
  with_quad = false;
- if( const auto tmod = dynamic_cast< C05FunctionModLinSbst * >( mod ) )
+ if( const auto tmod = memo_cast< C05FunctionModLinSbst * >( mod ) )
   sbs = & tmod->subset();
  else
-  if( const auto tmod = dynamic_cast< DQuadFunctionModSbst * >( mod ) ) {
+  if( const auto tmod = memo_cast< DQuadFunctionModSbst * >( mod ) ) {
    sbs = & tmod->subset();
    with_quad = true;
    }

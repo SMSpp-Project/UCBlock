@@ -4,7 +4,7 @@
 /** @file
  * Header file for the class NuclearRules, which holds the operating rules
  * of a NuclearUnitBlock [see NuclearUnitBlock.h] in the form that the
- * dynamic programming Solver of the unit [see NuclearUnitExtDPSolver.h]
+ * dynamic programming Solvers of the unit [see NuclearUnitRules.h]
  * and the formulations of the unit written on its label graph [see
  * NuclearUnitBlock::generate_abstract_constraints()] share: the codes of
  * the formulations of the rules, the data of the rules, the labels of the
@@ -21,7 +21,7 @@
  * than \f$ \tilde\Delta_t \f$ to an output below \f$ \tilde p_t \f$; and,
  * with the bands, a modulation crosses exactly one boundary of its band,
  * the steps before the last one keeping the output in the band of origin.
- * The labels and the moves are described in NuclearUnitExtDPSolver.h
+ * The labels and the moves are described in NuclearUnitRules.h
  * (table (1) there), which they implement.
  *
  * \author Antonio Frangioni \n
@@ -48,6 +48,8 @@
 
 #include <algorithm>
 
+#include <cmath>
+
 #include <limits>
 
 #include <utility>
@@ -72,7 +74,7 @@ namespace SMSpp_di_unipi_it
  * [see NuclearUnitBlock::generate_abstract_variables()]. Its fields are the
  * data of the rules, which whoever uses it fills from the unit, and its
  * methods give the labels of the states and the moves out of them, as in
- * table (1) of NuclearUnitExtDPSolver.h; the ramps of the unit and its
+ * table (1) of NuclearUnitRules.h; the ramps of the unit and its
  * initial power are given to the methods that need them, so that a user
  * that keeps them up to date by itself needs no reload of the rules. */
 
@@ -191,8 +193,8 @@ class NuclearRules
 
  /// computes the sizes of the parts of the labels from the data
  /** To be called once the data are filled (and again whenever they
-  * change): the (mode, lockout or steps) pairs, and the ranges of the
-  * counters that are limited. */
+  * change), after set_len_binds(): the (mode, lockout or steps) pairs,
+  * and the ranges of the counters that are limited. */
 
  void set_sizes( void ) {
   ncore = lockout_max() + 1 + 2 * ( max_mod_length - 1 );
@@ -204,11 +206,58 @@ class NuclearRules
   ncount = nband * nc * na * nv;
   }
 
+ /// whether \f$ L^M \f$ may bind, given the bounds and the ramps
+ /** The steps of a modulation before the last one move the output by the
+  * full ramp within a band (within the range of the output without
+  * bands), hence a modulation has at most \f$ \lfloor W / r \rfloor + 1
+  * \f$ steps, \f$ W \f$ being the widest band and \f$ r \f$ the
+  * smallest ramp: a longer \f$ L^M \f$ cannot bind, and the labels need
+  * not count the steps, which then stay at 1 (len_binds is false). Sets
+  * max_mod_length, the \f$ L^M \f$ of the labels, out of mod_length,
+  * which it is unless it cannot bind, and 2 then. \p pmin and \p pmax
+  * are the operational bounds of the output, \p ru and \p rd the ramps
+  * of the steps; to be called after the data are filled, and before
+  * set_sizes(). */
+
+ template< class V1 , class V2 , class V3 , class V4 >
+ void set_len_binds( const V1 & pmin , const V2 & pmax , const V3 & ru ,
+                     const V4 & rd ) {
+  len_binds = true;
+  max_mod_length = std::max( mod_length , Index( 1 ) );
+  if( ( max_mod_length <= 1 ) || ru.empty() || rd.empty() )
+   return;
+  double W = 0 , r = inf;
+  // without bands a monotone sequence of full ramps may go from the highest
+  // maximum power to the lowest minimum power, whatever instants they are of
+  double hmax = 0 , lmin = inf;
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   hmax = std::max( hmax , double( pmax[ t ] ) );
+   lmin = std::min( lmin , double( pmin[ t ] ) );
+   }
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   const double lo = pmin[ t ] , hi = pmax[ t ];
+   if( bands.size() < 2 )
+    W = std::max( W , hmax - lmin );
+   else
+    W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
+                    hi - bands[ 1 ] } );
+   r = std::min( { r , double( ru[ t ] ) , double( rd[ t ] ) } );
+   }
+  if( ( r > 0 ) && ( r < inf ) &&
+      ( double( max_mod_length ) >=
+        std::floor( W / r * ( 1 + 1e-9 ) ) + 1 ) ) {
+   len_binds = false;
+   max_mod_length = 2;
+   }
+  }
+
  /// number of distinct labels of the on-states
  Index on_labels( void ) const { return( ncore * ncount ); }
 
  /// number of distinct labels of the off-states
- Index off_labels( void ) const { return( ( lockout_max() + 1 ) * ncount ); }
+ Index off_labels( void ) const {
+  return( ( lockout_max() + 1 ) * nc * na * nv );
+  }
 
  /// the lockout a modulation leaves behind, \f$ \tau^M - 1 \f$
  Index mod_lockout( void ) const {
@@ -246,9 +295,11 @@ class NuclearRules
   return( core + ncore * count_code( l ) );
   }
 
- /// encode an off-label (always stable)
+ /// encode an off-label (always stable, and with no band, an off unit
+ /// having no output)
  Index off_code( const Label & l ) const {
-  return( l.lk + ( lockout_max() + 1 ) * count_code( l ) );
+  return( l.lk + ( lockout_max() + 1 ) *
+                 ( l.c + nc * ( l.a + na * l.s ) ) );
   }
 
  /// the counters part of a label
@@ -287,8 +338,7 @@ class NuclearRules
   l.mode = 0;
   l.lk = e % L;
   Index cnt = e / L;
-  l.b = cnt % nband;
-  cnt /= nband;
+  l.b = 0;
   l.c = cnt % nc;
   cnt /= nc;
   l.a = cnt % na;
@@ -296,9 +346,36 @@ class NuclearRules
   return( l );
   }
 
+
+ /// the canonical form of a label entering t1
+ /** The counter of the modulations is set to 0 when its limit can no
+  * longer bind in the day of \p t1, and the lockout to 0 when it expires
+  * within the day and no further modulation can start in it; the two forms
+  * have the same continuations. */
+ void canon( Label & l , Index t1 ) const {
+  if( ( nc <= 1 ) || ( t1 >= time_horizon ) )
+   return;
+  const Index C = Index( mod_per_day );
+  const Index end = day_length ?
+   std::min( time_horizon , ( day( t1 ) + 1 ) * day_length ) : time_horizon;
+  const Index r = end - t1;          // the instants left in the day of t1
+  // no modulation can start any more in the day: a lockout that expires
+  // within it changes nothing
+  if( ( l.mode == 0 ) && ( l.c >= C ) && ( l.lk <= r ) )
+   l.lk = 0;
+  // two starts are at least tau^M instants apart, hence at most
+  // ceil( ( r - lockout ) / tau^M ) can still happen in the day; if the
+  // counter leaves room for them all, it cannot bind
+  const Index wait = ( l.mode == 0 ) ? l.lk : 0;
+  const Index tm = mod_lockout() + 1;
+  const Index ms = ( r > wait ) ? ( r - wait + tm - 1 ) / tm : 0;
+  if( C - std::min( l.c , C ) >= ms )
+   l.c = 0;
+  }
+
 /** @} ---------------------------------------------------------------------*/
 /** @name The labels of the states and the moves out of them
- *  The rules of table (1) of NuclearUnitExtDPSolver.h. The label of an
+ *  The rules of table (1) of NuclearUnitRules.h. The label of an
  *  on-state at \f$ t \f$ is the one after the decision taken at \f$ t \f$,
  *  i.e., the one entering \f$ t + 1 \f$, and so is that of an off-state.
  *  @{ */
@@ -321,6 +398,7 @@ class NuclearRules
   l.lk = ( im < L ) ? L - im : Index( 0 );
   l.c = l.a = l.s = 0;
   l.b = band_of( p_init );
+  canon( l , 0 );
   return( on_code( l ) );
   }
 
@@ -331,6 +409,7 @@ class NuclearRules
   if( l.mode != 0 )                    // no shut-down during a modulation
    return( NO_LABEL );
   l.b = 0;              // an off unit has no output, hence no band
+  canon( l , t + 1 );
   return( off_code( l ) );
   }
 
@@ -340,6 +419,7 @@ class NuclearRules
   l.lk = ( l.lk > k ) ? l.lk - k : 0;
   if( day( t + k ) != day( t ) )
    l.c = l.a = l.s = 0;
+  canon( l , t + k );
   return( off_code( l ) );
   }
 
@@ -359,6 +439,7 @@ class NuclearRules
                    stab_start ? stab_start - 1 : Index( 0 ) );
   if( day( t + 1 ) != day( t ) )
    l.c = l.a = l.s = 0;
+  canon( l , t + 1 );
   return( on_code( l ) );
   }
 
@@ -393,15 +474,45 @@ class NuclearRules
   const Label lb = on_label( b );
   // two labels of different bands are not comparable: the band says where
   // the output is, not how much history the unit carries
-  return( ( la.mode == lb.mode ) && ( la.b == lb.b ) && ( la.lk <= lb.lk ) &&
-          ( la.c <= lb.c ) && ( la.a <= lb.a ) && ( la.s <= lb.s ) );
+  if( ( la.b != lb.b ) || ( la.a > lb.a ) || ( la.s > lb.s ) )
+   return( false );
+  if( la.mode == lb.mode )
+   return( ( la.lk <= lb.lk ) && ( la.c <= lb.c ) );
+  // a stable label that may start a modulation (which it counts) does what
+  // a label in the middle of a modulation does: the step of a continuation
+  // by the same move, which lands in a label with fewer steps and no larger
+  // counter, and the last step by the move of a modulation of one step,
+  // with the same window, cost and range; and it may also stay or shut down
+  return( ( la.mode == 0 ) && ( la.lk == 0 ) &&
+          ( ( nc <= 1 ) || ( la.c + 1 <= lb.c ) ) );
+  }
+
+ /// the least cost of a move at \p t: the downward steps, possibly deep
+ /// decreases, are the moves that cost something
+ double min_move_cost( Index t ) const {
+  const double cdn = down_cost.empty() ? 0.0 : down_cost[ t ];
+  const double cdd = deep_cost.empty() ? 0.0 : deep_cost[ t ];
+  return( std::min( { 0.0 , cdn , cdd , cdn + cdd } ) );
+  }
+
+ /// the cost at \p t of a move with tag \p tag [see on_moves()]: that of
+ /// a downward step (bit 1) plus that of a deep decrease (bit 2)
+ double tag_cost( Index t , int tag ) const {
+  if( tag < 0 )
+   return( 0 );
+  double c = 0;
+  if( ( tag & 2 ) && ( ! down_cost.empty() ) )
+   c += down_cost[ t ];
+  if( ( tag & 4 ) && ( ! deep_cost.empty() ) )
+   c += deep_cost[ t ];
+  return( c );
   }
 
 /*--------------------------------------------------------------------------*/
  /// the moves out of an on-state with label \p lab at \p t - 1
  /** Appends to \p mv the moves out of an on-state with label \p lab at
   * \p t - 1 (for \p t == 0, out of the initial state), as in table (1) of
-  * NuclearUnitExtDPSolver.h. Each move is appended as the aggregate
+  * NuclearUnitRules.h. Each move is appended as the aggregate
   * { landing label , largest increase , largest decrease , cost ,
   * lowest landing power , highest landing power , tag } of the type MV;
   * the tag has bit 0 for a modulation step, bit 1 for a downward one and
@@ -450,6 +561,7 @@ class NuclearRules
                      int tag , double lo , double hi ) {
    if( newday )
     to.c = to.a = to.s = 0;
+   canon( to , t + 1 );
    if( ( ! agree( fix_mod , tag & 1 ) ) ||
        ( ! agree( fix_down , tag & 2 ) ) )
     return;
@@ -467,6 +579,7 @@ class NuclearRules
     Label td = to;
     if( ( na > 1 ) && ( ! newday ) )
      ++td.a;
+    canon( td , t + 1 );
     mv.push_back( { on_code( td ) , wu_deep , w_dn ,
                     cost + ( deep_cost.empty() ? 0.0 : deep_cost[ t ] ) ,
                     lo , std::min( hi , th ) , tag | 4 } );
@@ -548,7 +661,8 @@ class NuclearRules
   if( banded )
    end.b = ( from.mode == 1 ) ? from.b + 1 : ( from.b ? from.b - 1 : 0 );
   Label go = from;
-  ++go.lk;
+  if( len_binds )
+   ++go.lk;
   if( from.mode == 1 ) {                          // upward
    if( go.lk < max_mod_length )
     emit( go , fu , - fu , 0.0 , 1 , band_lo( from.b ) , band_hi( from.b ) );
@@ -575,7 +689,8 @@ class NuclearRules
 /*------------------------------- FIELDS -----------------------------------*/
 /** @name The data of the rules
  *  Filled by whoever uses the rules from the NuclearUnitBlock [see its
- *  methods of the same name], after which set_sizes() is called.
+ *  methods of the same name], after which set_len_binds() and
+ *  set_sizes() are called.
  *  @{ */
 
  Index time_horizon{};                 ///< the time horizon
@@ -584,7 +699,7 @@ class NuclearRules
  std::vector< double > mod_ramp_up;    ///< \f$ \Delta^{M+}_t \f$
  std::vector< double > mod_ramp_down;  ///< \f$ \Delta^{M-}_t \f$
 
- Index max_mod_length{ 1 };            ///< \f$ L^M \f$
+ Index mod_length{ 1 };                ///< \f$ L^M \f$
  int mod_per_day{ -1 };                ///< \f$ N^M \f$, -1 if unlimited
  int deep_per_day{ -1 };               ///< \f$ N^{dd} \f$, -1 if unlimited
  int starts_per_day{ -1 };             ///< \f$ N^{su} \f$, -1 if unlimited
@@ -613,13 +728,16 @@ class NuclearRules
  std::vector< signed char > fix_deep;  ///< the same, for \f$ \delta_t \f$
 
 /** @} ---------------------------------------------------------------------*/
-/** @name The sizes of the labels [see set_sizes()]
+/** @name The sizes of the labels [see set_len_binds() and set_sizes()]
  *  @{ */
 
  Index ncore{ 2 };   ///< number of (mode, lockout or steps) pairs
  Index nc{ 1 };      ///< range of the counter of the modulations
  Index na{ 1 };      ///< range of the counter of the deep decreases
  Index nv{ 1 };      ///< range of the counter of the start-ups
+ /// the \f$ L^M \f$ of the labels: mod_length, or 2 if it cannot bind
+ Index max_mod_length{ 1 };
+ bool len_binds{ true };  ///< whether \f$ L^M \f$ may bind
  Index nband{ 1 };   ///< the number of bands: 3 with the breakpoints, 1 not
  Index ncount{ 1 };  ///< nband * nc * na * nv
 

@@ -183,7 +183,7 @@ NuclearRules NuclearUnitBlock::rules_of( bool counters ) const
  r.init_modulation = f_initial_modulation;
  r.mod_ramp_up = v_modulation_ramp_up;
  r.mod_ramp_down = v_modulation_ramp_down;
- r.max_mod_length = std::max( f_max_modulation_length , Index( 1 ) );
+ r.mod_length = std::max( f_max_modulation_length , Index( 1 ) );
  r.stab_start = f_stability_after_start;
  r.bands = v_power_bands;
  r.mod_per_day = counters ? f_modulations_per_day : -1;
@@ -196,6 +196,12 @@ NuclearRules NuclearUnitBlock::rules_of( bool counters ) const
  r.deep_grad = v_deep_gradient;
  r.deep_cost = v_deep_cost;
  r.inf = Inf< double >();
+ std::vector< double > pmin( f_time_horizon ) , pmax( f_time_horizon );
+ for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+  pmin[ t ] = get_operational_min_power( t );
+  pmax[ t ] = get_operational_max_power( t );
+  }
+ r.set_len_binds( pmin , pmax , v_DeltaRampUp , v_DeltaRampDown );
  r.set_sizes();
  return( r );
  }

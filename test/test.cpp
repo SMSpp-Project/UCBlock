@@ -18,6 +18,9 @@
  * the ramps with the limits of the start-up and of the shut-down, the
  * commitment fixed ON or OFF in some instants (infeasibility included), the
  * number of copies, and the operating rules of a nuclear unit that modulates.
+ * The design variable of a unit with an InvestmentCost is checked against
+ * the optimum of the same unit without it, by every variant of the DP
+ * Solver in TUDPBSCfg.txt and by a :MILPSolver [see test_DP_design()].
  *
  * Then every UnitBlock and NetworkBlock of the module, and a UCBlock with
  * no unit or with one unit of each kind on two nodes, is written in a
@@ -79,6 +82,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <netcdf>
@@ -100,6 +104,7 @@
 #include "LinearFunction.h"
 #include "SMSnetCDF.h"
 #include "NuclearUnitBlock.h"
+#include "NuclearUnitDPSolver.h"
 #include "NuclearUnitExtDPSolver.h"
 #include "SlackUnitBlock.h"
 #include "ThermalUnitBlock.h"
@@ -144,6 +149,42 @@ static std::mt19937 rg( 20260926 );  // fixed seed
 
 static const std::vector< std::string > THERMAL_DP = {
  "ThermalUnitDPSolver" , "ThermalUnitExtDPSolver" };
+
+// the DP Solvers of a NuclearUnitBlock: "Name/k" is Name with intMaxThread
+// k and intParMinN 0, i.e., with its economic dispatches run by k threads,
+// "Name/bk" is Name with intBoundPrune k, and "Name/bk/j" that with
+// intMaxThread j and intParMinN 0, i.e., with the batch A* on j threads
+// when k is 2 [see new_DP()]
+static const std::vector< std::string > NUCLEAR_DP = {
+ "NuclearUnitExtDPSolver" , "NuclearUnitDPSolver" , "NuclearUnitDPSolver/1" ,
+ "NuclearUnitDPSolver/2" , "NuclearUnitDPSolver/8" , "NuclearUnitDPSolver/b1" ,
+ "NuclearUnitDPSolver/b2" , "NuclearUnitDPSolver/b2/8" };
+
+/*--------------------------------------------------------------------------*/
+/// a new DP Solver by its name in THERMAL_DP or in NUCLEAR_DP
+
+static Solver * new_DP( const std::string & name )
+{
+ const auto cut = name.find( '/' );
+ auto slv = Solver::new_Solver( name.substr( 0 , cut ) );
+ if( slv && ( cut != std::string::npos ) ) {
+  const auto cut2 = name.find( '/' , cut + 1 );
+  if( name[ cut + 1 ] == 'b' ) {
+   slv->set_par( slv->int_par_str2idx( "intBoundPrune" ) ,
+                 std::stoi( name.substr( cut + 2 ) ) );
+   if( cut2 != std::string::npos ) {
+    slv->set_par( Solver::intMaxThread ,
+                  std::stoi( name.substr( cut2 + 1 ) ) );
+    slv->set_par( slv->int_par_str2idx( "intParMinN" ) , 0 );
+    }
+   }
+  else {
+   slv->set_par( Solver::intMaxThread , std::stoi( name.substr( cut + 1 ) ) );
+   slv->set_par( slv->int_par_str2idx( "intParMinN" ) , 0 );
+   }
+  }
+ return( slv );
+ }
 
 /*--------------------------------------------------------------------------*/
 /// a FakeSolver that takes the weights of the units
@@ -287,6 +328,7 @@ struct TUData {
  std::vector< double > suc;   // start-up cost
  std::vector< double > sdc;   // shut-down cost
  double scale = 1;            // number of copies
+ double inv = 0;              // InvestmentCost, 0 = no design variable
  std::vector< double > prho;  // PrimaryRho
  std::vector< double > srho;  // SecondaryRho
  std::vector< double > prc;   // PrimarySpinningReserveCost
@@ -347,6 +389,8 @@ static void write_TU( netCDF::NcGroup g , const TUData & d )
  put_uint( g , "MinDownTime" , d.minDown );
  if( d.scale != 1 )
   put( g , "Scale" , d.scale );
+ if( d.inv != 0 )
+  put( g , "InvestmentCost" , d.inv );
 
  if( d.nuclear ) {
   put_uint( g , "ModulationTime" , d.modT );
@@ -495,34 +539,26 @@ static double brute_force( const TUData & d , const std::vector< int > & fix )
  * lower and upper bounds coincide and that the schedule of its Solution is
  * feasible for the unit. If the unit has its abstract representation, the
  * schedule is also written in the Variable, where it has to satisfy every
- * Constraint and to cost what the Solver says. */
+ * Constraint and to cost what the Solver says. check_solved() does it with
+ * a Solver already registered to the unit, which it leaves there, and
+ * tells whether the Solver has found a schedule. */
 
-static void check_DP( ThermalUnitBlock * tub , const std::string & sname ,
-		      double expected , const std::string & what )
+static bool check_solved( ThermalUnitBlock * tub , Solver * slv ,
+			  double expected , const std::string & who )
 {
- const auto who = what + ", " + sname;
- auto slv = Solver::new_Solver( sname );
- if( ! slv ) {
-  check( false , who + ": the Solver is not in the factory" );
-  return;
-  }
- tub->register_Solver( slv );
-
  int status;
  try {
   status = slv->compute();
   }
  catch( std::exception & e ) {
   check( false , who + ": compute() throws " + e.what() );
-  tub->unregister_Solver( slv , true );
-  return;
+  return( false );
   }
 
  if( expected == INF ) {
   check( status == Solver::kInfeasible ,
 	 who + ": infeasible expected, status " + std::to_string( status ) );
-  tub->unregister_Solver( slv , true );
-  return;
+  return( false );
   }
 
  check( status == Solver::kOK , who + ": status " + std::to_string( status ) );
@@ -553,7 +589,22 @@ static void check_DP( ThermalUnitBlock * tub , const std::string & sname ,
 	  str( obj->value() ) + " instead of " + str( ub ) );
    }
   }
+ return( status == Solver::kOK );
+ }
 
+/*--------------------------------------------------------------------------*/
+
+static void check_DP( ThermalUnitBlock * tub , const std::string & sname ,
+		      double expected , const std::string & what )
+{
+ const auto who = what + ", " + sname;
+ auto slv = new_DP( sname );
+ if( ! slv ) {
+  check( false , who + ": the Solver is not in the factory" );
+  return;
+  }
+ tub->register_Solver( slv );
+ check_solved( tub , slv , expected , who );
  tub->unregister_Solver( slv , true );
  }
 
@@ -563,11 +614,9 @@ static void check_DP( ThermalUnitBlock * tub , const std::string & sname ,
 static void check_all_DP( ThermalUnitBlock * tub , double expected ,
 			  const std::string & what )
 {
- if( dynamic_cast< NuclearUnitBlock * >( tub ) )
-  check_DP( tub , "NuclearUnitExtDPSolver" , expected , what );
- else
-  for( const auto & s : THERMAL_DP )
-   check_DP( tub , s , expected , what );
+ for( const auto & s : dynamic_cast< NuclearUnitBlock * >( tub ) ? NUCLEAR_DP
+                                                           : THERMAL_DP )
+  check_DP( tub , s , expected , what );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -861,6 +910,341 @@ static void test_DP_fixed( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/*------------------------- DP: THE DESIGN VARIABLE ------------------------*/
+/*--------------------------------------------------------------------------*/
+
+static Configuration * read_test_cfg( const std::string & name );
+static bool generate_from_file( ThermalUnitBlock * tub ,
+                                const std::string & form );
+static double conv_milp( Block * b );
+
+/*--------------------------------------------------------------------------*/
+/// the Solver of the BlockSolverConfig in the file name, registered to b;
+/// returns the "clear" BlockSolverConfig, whose apply() removes them, or
+/// nullptr (nothing registered) if the file cannot be read or one of its
+/// Solver is not in the build
+
+static BlockSolverConfig * register_from_file( Block * b ,
+                                               const std::string & name )
+{
+ auto bsc = dynamic_cast< BlockSolverConfig * >( read_test_cfg( name ) );
+ if( ! bsc )
+  return( nullptr );
+ for( const auto & s : bsc->get_SolverNames() )
+  if( ! Solver::has_Solver( s ) ) {
+   delete bsc;
+   return( nullptr );
+   }
+ bsc->apply( b );
+ bsc->clear();
+ return( bsc );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the name of a DP Solver with the parameters that tell it apart
+
+static std::string DP_name( Solver * slv )
+{
+ if( auto dp = dynamic_cast< ThermalUnitDPSolver * >( slv ) )
+  return( "ThermalUnitDPSolver/b" + std::to_string( dp->get_int_par(
+                                      ThermalUnitDPSolver::intBoundPrune ) ) +
+          "/" + dp->get_str_par( ThermalUnitDPSolver::strAStarScheme ) );
+ if( dynamic_cast< ThermalUnitExtDPSolver * >( slv ) )
+  return( "ThermalUnitExtDPSolver" );
+ return( "unknown Solver" );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a random unit off before the horizon, as a unit with a design variable
+/// has to be, on 6 to 24 instants; with the reserves priced if reserves,
+/// with a quadratic cost if quadratic
+
+static TUData design_TU( bool reserves , bool quadratic )
+{
+ TUData d;
+ d.T = rnd( 6 , 24 );
+ d.minP = rnd( 1 , 3 );
+ d.maxP = d.minP + rnd( 1 , 6 );
+ d.ru = rnd( 1 , int( d.maxP ) );
+ d.rd = rnd( 1 , int( d.maxP ) );
+ d.su = rnd( int( d.minP ) , int( d.maxP ) );
+ d.sd = rnd( int( d.minP ) , int( d.maxP ) );
+ d.initUD = rnd( -6 , -1 );
+ d.minUp = rnd( 1 , 6 );
+ d.minDown = rnd( 1 , 6 );
+ const bool sdc = rnd( 0 , 1 );
+ for( Index t = 0 ; t < d.T ; ++t ) {
+  d.lin.push_back( rnd( -6 , 3 ) );
+  d.cnst.push_back( rnd( 0 , 6 ) );
+  d.suc.push_back( rnd( 0 , 8 ) );
+  if( sdc )
+   d.sdc.push_back( rnd( 0 , 3 ) );
+  if( quadratic )
+   d.quad.push_back( rnd( 0 , 4 ) * 0.25 );
+  if( reserves ) {
+   d.prho.push_back( rnd( 5 , 30 ) / 100.0 );
+   d.srho.push_back( rnd( 5 , 30 ) / 100.0 );
+   d.prc.push_back( - rnd( 0 , 40 ) / 10.0 );
+   d.src.push_back( - rnd( 0 , 40 ) / 10.0 );
+   }
+  }
+ return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The design variable x of a ThermalUnitBlock with an InvestmentCost c. The
+ * unit is off before the horizon (one that is not is refused), hence not
+ * building it, i.e., the schedule all zero, costs 0, and by Lemma 1 of the
+ * paper on the DP Solvers the optimum is min{ 0 , c + V }, V being the
+ * optimum of the same unit with no InvestmentCost, x = 1 if c + V < 0 and
+ * x = 0 if c + V > 0. With commitments fixed ON the unit has to be built
+ * and the optimum is c + V (V with the fixings, +INF if they are
+ * infeasible), as it is with x fixed to 1, while x fixed to 0 gives 0, or
+ * +INF with a commitment fixed ON. Random units of 6 to 24 instants, with
+ * and without the reserves priced and a quadratic cost, generated in the
+ * formulations in turn, some with commitments fixed and some with x fixed,
+ * are solved by every DP Solver of TUDPBSCfg.txt, once without and once
+ * with the InvestmentCost, c being drawn around - V so that the unit is
+ * built in some cases and not in others (and at a tie in some): the value
+ * of each without the InvestmentCost has to be V, which is found by
+ * enumeration [see brute_force()] when it is exact (integer data, linear
+ * costs, no reserves, up to 14 instants) and by the :MILPSolver of
+ * ConvMILPBSCfg.txt otherwise, and the one with it the above, which the
+ * :MILPSolver has to find as well; x has to be binary and the one above,
+ * the schedule all zero when x is 0, and the Solution has to carry x. With
+ * nothing fixed, the coefficient of x in the Objective is then changed, as
+ * a Lagrangian dual does, so that the decision changes side, and the
+ * Solver, still registered, have to follow it. */
+
+static void test_DP_design( void )
+{
+ // a designable unit on before the horizon is refused - - - - - - - - - - -
+ for( int initUD : { 0 , 3 } ) {
+  auto d = design_TU( false , false );
+  d.initUD = initUD;
+  d.initP = d.minP;
+  d.inv = 5;
+  bool thrown = false;
+  try {
+   delete new_TU( d );
+   }
+  catch( std::logic_error & ) {
+   thrown = true;
+   }
+  check( thrown , "design, InitUpDownTime " + std::to_string( initUD ) +
+         ": a unit with InvestmentCost on before the horizon is taken" );
+  }
+
+ const std::vector< std::string > forms = { "TUBCfg-T.txt" ,
+  "TUBCfg-3bin.txt" , "TUBCfg-pt.txt" , "TUBCfg-DP.txt" , "TUBCfg-SU.txt" ,
+  "TUBCfg-SD.txt" , "TUBCfg-SUSD.txt" };
+ int skipped = 0;
+ // the cases: x 0, x 1, either (a tie), infeasible; V enumerated
+ std::vector< int > cases( 4 , 0 );
+ int enumerated = 0;
+ int no_milp = 0;  // units on which the :MILPSolver gives no value
+
+ for( int i = 0 ; i < 96 ; ++i ) {
+  const bool reserves = i % 2;
+  const bool quadratic = ( i % 3 ) == 2;
+  const int fixmode = ( i / 6 ) % 4;  // 0 none, 1 u, 2 x = 1, 3 u and x
+  auto d = design_TU( reserves , quadratic );
+  const auto & form = forms[ i % forms.size() ];
+  const auto what = "design " + std::to_string( i ) + " (" + describe( d ) +
+                    ( reserves ? ", reserves" : "" ) +
+                    ( quadratic ? ", quadratic" : "" ) + ", " + form + ")";
+
+  auto make = [ & ]( const TUData & dd ) {
+   auto tub = new_TU( dd );
+   if( reserves )
+    tub->set_reserve_vars( 3 );
+   if( ! generate_from_file( tub , form ) )
+    check( false , what + ": " + form + " is not read" );
+   return( tub );
+   };
+
+  // the commitments fixed, besides those that the initial state fixes
+  std::vector< int > fix( d.T , -1 );
+  bool any_on = false;
+  {
+   auto tub = make( d );
+   auto u = tub->get_commitment( 0 );
+   for( Index t = 0 ; t < d.T ; ++t )
+    if( u[ t ].is_fixed() )
+     fix[ t ] = u[ t ].get_value() >= 0.5;
+    else
+     if( ( fixmode % 2 ) && ( rnd( 0 , 3 ) == 0 ) ) {
+      fix[ t ] = rnd( 0 , 1 );
+      any_on |= ( fix[ t ] == 1 );
+      }
+   delete tub;
+   }
+  int xfix = -1;
+  if( fixmode == 2 )
+   xfix = 1;
+  if( fixmode == 3 )
+   xfix = rnd( 0 , 1 );
+
+  auto fix_all = [ & ]( ThermalUnitBlock * tub ) {
+   auto u = tub->get_commitment( 0 );
+   for( Index t = 0 ; t < d.T ; ++t )
+    if( ( fix[ t ] >= 0 ) && ( ! u[ t ].is_fixed() ) ) {
+     u[ t ].set_value( fix[ t ] );
+     u[ t ].is_fixed( true );
+     }
+   if( ( xfix >= 0 ) && ( d.inv != 0 ) ) {
+    tub->get_design().set_value( xfix );
+    tub->get_design().is_fixed( true );
+    }
+   };
+
+  // V, without the InvestmentCost
+  auto tub = make( d );
+  fix_all( tub );
+  double V = std::nan( "" );
+  if( d.quad.empty() && d.prho.empty() && ( d.T <= 14 ) ) {
+   V = brute_force( d , fix );
+   ++enumerated;
+   }
+  const double vm = conv_milp( tub );
+  no_milp += std::isnan( vm );
+  if( std::isnan( V ) )
+   V = vm;
+  else
+   if( ! std::isnan( vm ) )
+    check( close( vm , V ) , what + ": the :MILPSolver gives " + str( vm ) +
+           " instead of " + str( V ) + " without the InvestmentCost" );
+  if( std::isnan( V ) ) {
+   std::cout << what << ": no value without the InvestmentCost, skipped"
+             << std::endl;
+   ++skipped;
+   delete tub;
+   continue;
+   }
+
+  auto clr = register_from_file( tub , "TUDPBSCfg.txt" );
+  if( ! clr ) {
+   check( false , what + ": the Solver of TUDPBSCfg.txt are not there" );
+   delete tub;
+   return;
+   }
+  for( auto slv : tub->get_registered_solvers() )
+   check_solved( tub , slv , V , what + ", no InvestmentCost, " +
+                 DP_name( slv ) );
+  clr->apply( tub );
+  delete clr;
+  delete tub;
+
+  // c around - V, never 0, which is no InvestmentCost
+  const double r = ( V < INF ) ? std::round( - V ) : 0;
+  int delta = ( i % 8 ) ? rnd( -3 , 3 ) : 0;  // a tie if V is integer
+  d.inv = r + delta;
+  if( d.inv == 0 )
+   d.inv = delta = ( rnd( 0 , 1 ) ? 1 : -1 );
+
+  // the optimum with the InvestmentCost c, and whether x has to be 1 (1),
+  // 0 (0) or either (-1)
+  auto expected = [ & ]( double c , int & x ) {
+   const bool must = any_on || ( xfix == 1 );
+   if( xfix == 0 ) {
+    x = 0;
+    return( any_on ? INF : 0.0 );
+    }
+   if( V == INF ) {
+    x = 0;
+    return( must ? INF : 0.0 );
+    }
+   const double built = c + V;
+   if( must ) {
+    x = 1;
+    return( built );
+    }
+   const double tol = 1e-6 * std::max( 1.0 , std::abs( V ) );
+   x = ( built < - tol ) ? 1 : ( ( built > tol ) ? 0 : -1 );
+   return( std::min( 0.0 , built ) );
+   };
+
+  tub = make( d );
+  fix_all( tub );
+  int x_exp;
+  double E = expected( d.inv , x_exp );
+  const double em = conv_milp( tub );
+  if( ! std::isnan( em ) )
+   check( close( em , E ) , what + ": with InvestmentCost " + str( d.inv ) +
+          " the :MILPSolver gives " + str( em ) + " instead of " + str( E ) );
+
+  // every DP Solver, with the InvestmentCost c
+  auto run = [ & ]( double c ) {
+   ++cases[ ( E == INF ) ? 3 : ( x_exp < 0 ) ? 2 : x_exp ];
+   for( auto slv : tub->get_registered_solvers() ) {
+    const auto who = what + ", InvestmentCost " + str( c ) + ", " +
+                     DP_name( slv );
+    if( ! check_solved( tub , slv , E , who ) )
+     continue;
+    const double x = tub->get_const_design().get_value();
+    check( ( x == 0 ) || ( x == 1 ) , who + ": x is " + str( x ) );
+    if( x_exp >= 0 )
+     check( x == x_exp , who + ": x is " + str( x ) + " instead of " +
+            std::to_string( x_exp ) );
+    if( x == 0 ) {
+     auto u = tub->get_commitment( 0 );
+     auto p = tub->get_active_power( 0 );
+     bool zero = true;
+     for( Index t = 0 ; t < d.T ; ++t )
+      zero &= ( u[ t ].get_value() == 0 ) && ( p[ t ].get_value() == 0 );
+     check( zero , who + ": x is 0 and the schedule is not all zero" );
+     }
+    auto sol = dynamic_cast< ThermalUnitBlockSolution * >(
+                                                   slv->get_Solution() );
+    check( sol && ( sol->get_design() == x ) ,
+           who + ": the Solution does not carry x" );
+    delete sol;
+    }
+   };
+
+  clr = register_from_file( tub , "TUDPBSCfg.txt" );
+  run( d.inv );
+
+  // the coefficient of x changed in the Objective, to the other side of
+  // - V: the registered Solver follow it
+  if( ( fixmode == 0 ) && clr ) {
+   double c2 = r - ( delta ? delta : 2 );
+   if( c2 == 0 )
+    c2 = - d.inv;
+   auto qf = static_cast< DQuadFunction * >( static_cast< FRealObjective * >(
+                                     tub->get_objective() )->get_function() );
+   qf->modify_linear_coefficient( qf->is_active( & tub->get_design() ) ,
+                                  c2 );
+   check( tub->get_design_cost() == c2 ,
+          what + ": the design cost is not the new coefficient" );
+   E = expected( c2 , x_exp );
+   run( c2 );
+   clr->apply( tub );
+   delete clr;
+   clr = nullptr;
+   const double em2 = conv_milp( tub );
+   if( ! std::isnan( em2 ) )
+    check( close( em2 , E ) , what + ": with the coefficient " + str( c2 ) +
+           " the :MILPSolver gives " + str( em2 ) + " instead of " +
+           str( E ) );
+   }
+  if( clr ) {
+   clr->apply( tub );
+   delete clr;
+   }
+  delete tub;
+  }
+
+ if( skipped )
+  std::cout << "design: " << skipped << " units skipped" << std::endl;
+ std::cout << "design: " << enumerated << " units enumerated; x = 0 in "
+           << cases[ 0 ] << " cases, 1 in " << cases[ 1 ] << ", either in "
+           << cases[ 2 ] << ", infeasible in " << cases[ 3 ]
+           << "; no value from the :MILPSolver on " << no_milp << " units"
+           << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the minimum up and down times set before the Variable are generated
 
 static void test_DP_set_min_up_down( void )
@@ -995,6 +1379,33 @@ static void test_DP_nuclear( void )
 	       "nuclear, locked at 0" );
  delete tub;
 
+ // a unit that once went wrong with intBoundPrune: on at 2 since 4
+ // instants, the cheapest at the last instant
+ d = TUData();
+ d.nuclear = true;
+ d.T = 4;
+ d.minP = 2;
+ d.maxP = 7;
+ d.ru = 7;
+ d.rd = 2;
+ d.su = 2;
+ d.sd = 7;
+ d.initUD = 4;
+ d.initP = 2;
+ d.minUp = 4;
+ d.minDown = 1;
+ d.modT = 2;
+ d.initMod = 2;
+ d.mru = 5;
+ d.mrd = 1;
+ d.lin = { 0 , 2 , 2 , -5 };
+ d.cnst = { 5 , 2 , 1 , 0 };
+ d.suc = { 7 , 6 , 5 , 4 };
+ tub = new_TU( d );
+ check_all_DP( tub , brute_force( d , std::vector< int >( d.T , -1 ) ) ,
+	       "nuclear, bounds" );
+ delete tub;
+
  for( int i = 0 ; i < 80 ; ++i ) {
   auto r = random_TU( false );
   r.nuclear = true;
@@ -1118,19 +1529,21 @@ static void test_sol_feasible( void )
    nub->get_band()[ 1 ].set_value( 1 );
    nub->get_band()[ 1 ].is_fixed( true );
    }
-  auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
-  tub->register_Solver( slv );
-  bool refused = false;
-  int status = Solver::kError;
-  try { status = slv->compute(); }
-  catch( std::logic_error & ) { refused = true; }
-  if( fix )
-   check( refused , "bands: a fixed band is refused by the nuclear DP" );
-  else
-   check( ( ! refused ) && ( status == Solver::kOK ) ,
-	  "bands: with no band fixed the nuclear DP solves, status " +
-	  std::to_string( status ) );
-  tub->unregister_Solver( slv , true );
+  for( const auto & sn : NUCLEAR_DP ) {
+   auto slv = new_DP( sn );
+   tub->register_Solver( slv );
+   bool refused = false;
+   int status = Solver::kError;
+   try { status = slv->compute(); }
+   catch( std::logic_error & ) { refused = true; }
+   if( fix )
+    check( refused , "bands: a fixed band is refused by " + sn );
+   else
+    check( ( ! refused ) && ( status == Solver::kOK ) ,
+           "bands: with no band fixed " + sn + " solves, status " +
+           std::to_string( status ) );
+   tub->unregister_Solver( slv , true );
+   }
   delete tub;
   }
  }
@@ -1746,10 +2159,10 @@ static void test_net_DCDF_shared( void )
 /* The reference nodes. A line 0 -> 1 with susceptance, an HVDC line 0 -> 2
  * and ReferenceNode = 1, which is not the lowest node of its component:
  * the flow 100 on the line from 0 to the demand at 1 is feasible in every
- * formulation, with the angles of KIRCHHOFF that fix to 0 that of node 1
- * and that of node 2, the only node of the other component; an angle of
- * node 2 other than 0 is not feasible, one reference angle being fixed in
- * each component. Then a ReferenceNode that is not a node, and the PTDF
+ * formulation, with the angle of KIRCHHOFF of node 1 fixed to 0, the only
+ * reference angle, since node 2, the only node of the other component, is
+ * the end of no line with susceptance and has no angle. Then a
+ * ReferenceNode that is not a node, and the PTDF
  * matrix with its default Tikhonov coefficient, which is 0: the factor of
  * a single line is exactly -1. */
 
@@ -1770,12 +2183,12 @@ static void test_net_reference( void )
    if( wf == 2 ) {
     auto ra = nb->get_static_constraint_v< BoxConstraint >(
 							 "reference_angle" );
-    check( ra && ( ra->size() == 2 ) , what + ": not one reference angle "
-	   "per component" );
-    set_net_point( nb.get() , { 100 , 0 , 0 } , { 100 , 0 } ,
-		   { 10 , 0 , 5 } );
-    check( ! nb->is_feasible() , what + ": the angle of the other "
-	   "component is free" );
+    check( ra && ( ra->size() == 1 ) , what + ": not one reference angle "
+					     "for the component with angles" );
+    auto ang = nb->get_static_variable_v< ColVariable >( "voltage_angle" );
+    check( ang && ( ang->size() == 2 ) , what +
+					  ": the node with no line "
+					  "with susceptance has an angle" );
     }
    }
   catch( std::exception & e ) {
@@ -2147,16 +2560,21 @@ static void test_net_OTS_cost( void )
  * then wrote back a point whose cost was not the one it reported). The
  * Solution, its clone and the one deserialized from what it serialized are
  * written on a Block whose Variable have been changed, and the flows, the
- * auxiliary Variable and the value of the Objective must be back. */
+ * auxiliary Variable and the value of the Objective must be back. The
+ * lines have the minimum flows \p min0 and \p min1, a negative one first:
+ * a line whose flow cannot be negative has no auxiliary Variable, its flow
+ * carrying its cost, and the file has its flow in AuxiliaryValue. */
 
-static void test_net_cost_solution( void )
+static void test_net_cost_solution( double min0 , double min1 )
 {
  const double B = 1000;
- auto g = write_net( "DCNetworkBlock" , 3 ,
-		     { { 0 , 1 , 0 , -B , B } , { 1 , 2 , 0 , -B , B } } ,
-		     { 0 , 0 , 1 } );
+ auto g =
+   write_net( "DCNetworkBlock" , 3 ,
+	      { { 0 , 1 , 0 , min0 , B } , { 1 , 2 , 0 , min1 , B } } ,
+	      { 0 , 0 , 1 } );
  put( g , "NetworkCost" , g.getDim( "NumberLines" ) , { 2 , 3 } );
- const std::string what = "network cost Solution";
+ const std::string what =
+   "network cost Solution, minimum flows " + str( min0 ) + " , " + str( min1 );
  try {
   std::unique_ptr< DCNetworkBlock > nb( dynamic_cast< DCNetworkBlock * >(
 						 Block::new_Block( g ) ) );
@@ -2166,8 +2584,11 @@ static void test_net_cost_solution( void )
 
   const auto & flow = nb->get_power_flow();
   const auto & aux = nb->get_auxiliary_variable();
-  check( aux.size() == 2 , what + ": no auxiliary Variable" );
-  if( aux.size() != 2 )
+  const Index na = ( min0 < 0 ) + ( min1 < 0 );
+  check( aux.size() == na , what + ": " + std::to_string( aux.size() ) +
+			     " auxiliary Variable, not " +
+			     std::to_string( na ) );
+  if( aux.size() != na )
    return;
 
   auto lf = static_cast< LinearFunction * >( static_cast< FRealObjective * >(
@@ -2178,8 +2599,9 @@ static void test_net_cost_solution( void )
    };
 
   // a point with V_l > | F_l |, which the Solution has to give back as it is
-  const std::vector< double > f = { -4 , 7 };
-  const std::vector< double > v = { 5 , 9 };
+  const std::vector< double > f = { ( min0 < 0 ) ? -4. : 4. , 7 };
+  std::vector< double > v = { 5 , 9 };
+  v.resize( na );
   nb->set_power_flow( f );
   nb->set_auxiliary_variable( v );
   const double cost = value();
@@ -2189,16 +2611,25 @@ static void test_net_cost_solution( void )
 
   auto sg = new_group( "SOL" );
   sol->serialize( sg );
+  // one value for each line, the flow for a line with no auxiliary Variable
+  std::vector< double > file( 2 );
+  sg.getVar( "AuxiliaryValue" ).getVar( file.data() );
+  for( Index l = 0 ; l < 2 ; ++l )
+   check( file[ l ] == ( ( l < na ) ? v[ l ] : f[ l ] ) ,
+	  what +
+	    ": "
+	    "AuxiliaryValue of line " +
+	    std::to_string( l ) + " is " + str( file[ l ] ) );
   std::unique_ptr< Solution > des( new DCNetworkBlockSolution() );
   des->deserialize( sg );
 
   auto restored = [ & ]( Solution * s , const std::string & which ) {
    nb->set_power_flow( { 1 , 1 } );
-   nb->set_auxiliary_variable( { 1 , 1 } );
+   nb->set_auxiliary_variable( std::vector< double >( na , 1 ) );
    s->write( nb.get() );
    for( Index l = 0 ; l < 2 ; ++l )
     check( ( flow[ l ].get_value() == f[ l ] ) &&
-	   ( aux[ l ].get_value() == v[ l ] ) ,
+	     ( ( l >= na ) || ( aux[ l ].get_value() == v[ l ] ) ) ,
 	   what + ": " + which + " does not write line " +
 	   std::to_string( l ) );
    check( value() == cost , what + ": the point " + which + " writes "
@@ -2208,6 +2639,178 @@ static void test_net_cost_solution( void )
   restored( sol.get() , "the Solution" );
   restored( cln.get() , "its clone" );
   restored( des.get() , "the deserialized one" );
+  }
+ catch( std::exception & e ) {
+  check( false , what + ": throws " + e.what() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* Pricing a line after the abstract Variable have been generated with no
+ * priced line: a line whose flow can be negative has then no auxiliary
+ * Variable to carry its cost, and both set_network_cost() refuse it, while
+ * with no such line the cost goes on the flow, also when the Objective is
+ * generated afterwards. */
+
+static void test_net_unpriced_cost( void )
+{
+ const double B = 1000;
+ auto make = [ & ]( double min0 ) {
+  std::unique_ptr< DCNetworkBlock > nb( dynamic_cast< DCNetworkBlock * >(
+    Block::new_Block( write_net( "DCNetworkBlock" , 3 ,
+				 { { 0 , 1 , 0 , min0 , B } ,
+				   { 1 , 2 , 0 , 0 , B } } ,
+				 { 0 , 0 , 1 } ) ) ) );
+  nb->generate_abstract_variables();
+  return( nb );
+  };
+ auto refused = [ & ]( auto f ) {
+  try {
+   f();
+   }
+  catch( std::logic_error & ) {
+   return( true );
+   }
+  return( false );
+  };
+ const std::vector< double > val = { 2 };
+ const std::string what = "network cost on an unpriced network";
+
+ auto nb = make( -B );
+ check( refused( [ & ]() {
+	 nb->set_network_cost( Block::MF_dbl_sp( val ) , Range( 0 , 1 ) );
+	 } ) ,
+	what + ": set_network_cost( range ) prices a two-way line" );
+ check( refused( [ & ]() {
+	 nb->set_network_cost( Block::MF_dbl_sp( val ) , Subset( { 0 } ) );
+	 } ) ,
+	what + ": set_network_cost( subset ) prices a two-way line" );
+
+ nb = make( 0 );
+ try {
+  nb->set_network_cost( Block::MF_dbl_sp( val ) , Range( 0 , 1 ) );
+  nb->generate_objective();
+  auto lf = static_cast< LinearFunction * >(
+    static_cast< FRealObjective * >( nb->get_objective() )->get_function() );
+  const auto idx = lf->is_active( &nb->get_power_flow()[ 0 ] );
+  check( ( idx != Inf< Index >() ) && ( lf->get_coefficient( idx ) == 2 ) ,
+	 what + ": the cost of a one-way line is not on its flow" );
+  }
+ catch( std::exception & e ) {
+  check( false , what + ": a one-way line priced throws " + e.what() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* A line whose flow can be negative has an auxiliary Variable if and only if
+ * it has a cost, so that once the abstract Variable have been generated the
+ * cost of such a line cannot become zero or nonzero, and both
+ * set_network_cost() refuse it, while the cost of the line that has one can
+ * change to another nonzero value, also when the Objective is generated. */
+
+static void test_net_cost_flip( void )
+{
+ const double B = 1000;
+ auto g = write_net( "DCNetworkBlock" , 3 ,
+		     { { 0 , 1 , 0 , -B , B } , { 1 , 2 , 0 , -B , B } } ,
+		     { 0 , 0 , 1 } );
+ put( g , "NetworkCost" , g.getDim( "NumberLines" ) , { 2 , 0 } );
+ const std::string what = "network cost flip";
+ auto refused = [ & ]( auto f ) {
+  try {
+   f();
+   }
+  catch( std::logic_error & ) {
+   return( true );
+   }
+  return( false );
+  };
+ try {
+  std::unique_ptr< DCNetworkBlock > nb(
+    dynamic_cast< DCNetworkBlock * >( Block::new_Block( g ) ) );
+  nb->generate_abstract_variables();
+  nb->generate_abstract_constraints();
+  nb->generate_objective();
+  check(
+    ( nb->get_auxiliary_variable().size() == 1 ) &&
+      nb->has_auxiliary_variable( 0 ) &&
+      ( ! nb->has_auxiliary_variable( 1 ) ) ,
+    what + ": the auxiliary Variable is not that of the priced line only" );
+
+  const std::vector< double > three = { 3 } , zero = { 0 } , four = { 4 };
+  check( ! refused( [ & ]() {
+   nb->set_network_cost( Block::MF_dbl_sp( three ) , Range( 0 , 1 ) );
+   } ) ,
+	 what + ": a priced line cannot change its cost, range" );
+  check( ! refused( [ & ]() {
+   nb->set_network_cost( Block::MF_dbl_sp( four ) , Subset( { 0 } ) );
+   } ) ,
+	 what + ": a priced line cannot change its cost, subset" );
+  auto lf = static_cast< LinearFunction * >(
+    static_cast< FRealObjective * >( nb->get_objective() )->get_function() );
+  const auto idx = lf->is_active( &nb->get_auxiliary_variable()[ 0 ] );
+  check( ( idx != Inf< Index >() ) && ( lf->get_coefficient( idx ) == 4 ) ,
+	 what + ": the new cost is not on the auxiliary Variable" );
+
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( zero ) , Range( 0 , 1 ) );
+	  } ) ,
+	 what + ": set_network_cost( range ) takes a cost to zero" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( zero ) , Subset( { 0 } ) );
+	  } ) ,
+	 what + ": set_network_cost( subset ) takes a cost to zero" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( three ) , Range( 1 , 2 ) );
+	  } ) ,
+	 what + ": set_network_cost( range ) prices a line with no cost" );
+  check( refused( [ & ]() {
+	  nb->set_network_cost( Block::MF_dbl_sp( three ) , Subset( { 1 } ) );
+	  } ) ,
+	 what + ": set_network_cost( subset ) prices a line with no cost" );
+  }
+ catch( std::exception & e ) {
+  check( false , what + ": throws " + e.what() );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The voltage angle of the KIRCHHOFF formulation exists only for a node that
+ * is an end of a line with nonzero susceptance: node 3 here is the end of an
+ * HVDC line only and node 4 of none, so the group "voltage_angle" has the
+ * three angles of nodes 0, 1 and 2 and not five, while the rows that use
+ * them and the reference angle are generated all the same. A network of HVDC
+ * lines only has no angle at all. */
+
+static void test_net_angles( void )
+{
+ const double B = 1000;
+ const std::string what = "voltage angles";
+ auto make = [ & ]( Index N , const std::vector< NetLine > & lines ,
+		    const std::vector< double > & demand ) {
+  std::unique_ptr< DCNetworkBlock > nb( dynamic_cast< DCNetworkBlock * >(
+    Block::new_Block( write_net( "DCNetworkBlock" , N , lines , demand ) ) ) );
+  nb->generate_abstract_variables();
+  nb->generate_abstract_constraints();
+  return( nb );
+  };
+ try {
+  auto nb =
+    make( 5 ,
+	  { { 0 , 1 , 10 , -B , B } , { 1 , 2 , 5 , -B , B } ,
+	    { 2 , 3 , 0 , -B , B } } ,
+	  { 0 , 0 , 0 , 1 , 0 } );
+  auto ang = nb->get_static_variable_v< ColVariable >( "voltage_angle" );
+  check( ang && ( ang->size() == 3 ) , what +
+					": not the angles of the three "
+					"nodes of a line with susceptance" );
+  auto ra = nb->get_static_constraint_v< BoxConstraint >( "reference_angle" );
+  check( ra && ( ra->size() == 1 ) , what + ": not one reference angle" );
+
+  nb = make( 3 , { { 0 , 1 , 0 , -B , B } , { 1 , 2 , 0 , -B , B } } ,
+	     { 0 , 0 , 1 } );
+  check( ! nb->get_static_variable_v< ColVariable >( "voltage_angle" ) ,
+	 what + ": a network of HVDC lines has an angle" );
   }
  catch( std::exception & e ) {
   check( false , what + ": throws " + e.what() );
@@ -2264,8 +2867,9 @@ static void test_net_negative_cost( void )
 						Subset( { 1 } ) ); } ) ,
 	"network cost: set_network_cost( subset ) accepts -1" );
  val = { 4 };
- check( ! throws( [ & ]() { nb->set_network_cost( Block::MF_dbl_sp( val ) ,
-						  Range( 1 , 2 ) ); } ) ,
+ check( ! throws( [ & ]() {
+  nb->set_network_cost( Block::MF_dbl_sp( val ) , Range( 0 , 1 ) );
+  } ) ,
 	"network cost: set_network_cost( range ) refuses 4" );
  delete nb;
  }
@@ -2690,33 +3294,13 @@ static void test_RT_networks( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// UCBlock with no unit, and with one unit of each kind on two nodes
+/// a UCBlock with one unit of each kind on two nodes, over two instants
 
-static void test_RT_UCBlock( void )
+static netCDF::NcGroup write_UC_units( void )
 {
  auto g = new_group( "UC" , true );
  g.putAtt( "type" , "UCBlock" );
  auto T = g.addDim( "TimeHorizon" , 2 );
- g.addDim( "NumberUnits" , 0 );
- auto one = g.addDim( "NumberNodes" , 1 );
- put( g , "ActivePowerDemand" , { one , T } , { 0 , 0 } );
- auto b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, no unit" ) );
- if( b ) {
-  check( b->get_number_units() == 0 , "UCBlock, no unit: NumberUnits" );
-  check( b->get_time_horizon() == 2 , "UCBlock, no unit: TimeHorizon" );
-  try {
-   generate_all( b );
-   }
-  catch( std::exception & e ) {
-   check( false , std::string( "UCBlock, no unit: the abstract "
-			       "representation throws " ) + e.what() );
-   }
-  delete b;
-  }
-
- g = new_group( "UC" , true );
- g.putAtt( "type" , "UCBlock" );
- T = g.addDim( "TimeHorizon" , 2 );
  g.addDim( "NumberUnits" , 5 );
  auto N = g.addDim( "NumberNodes" , 2 );
  auto L = g.addDim( "NumberLines" , 1 );
@@ -2763,6 +3347,35 @@ static void test_RT_UCBlock( void )
  put( u , "MaxPower" , T , { 100 , 100 } );
  put( u , "ActivePowerCost" , T , { 1000 , 1000 } );
 
+ return( g );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// UCBlock with no unit, and with one unit of each kind on two nodes
+
+static void test_RT_UCBlock( void )
+{
+ auto g = new_group( "UC" , true );
+ g.putAtt( "type" , "UCBlock" );
+ auto T = g.addDim( "TimeHorizon" , 2 );
+ g.addDim( "NumberUnits" , 0 );
+ auto one = g.addDim( "NumberNodes" , 1 );
+ put( g , "ActivePowerDemand" , { one , T } , { 0 , 0 } );
+ auto b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, no unit" ) );
+ if( b ) {
+  check( b->get_number_units() == 0 , "UCBlock, no unit: NumberUnits" );
+  check( b->get_time_horizon() == 2 , "UCBlock, no unit: TimeHorizon" );
+  try {
+   generate_all( b );
+   }
+  catch( std::exception & e ) {
+   check( false , std::string( "UCBlock, no unit: the abstract "
+			       "representation throws " ) + e.what() );
+   }
+  delete b;
+  }
+
+ g = write_UC_units();
  b = dynamic_cast< UCBlock * >( round_trip( g , "UCBlock, two nodes" ) );
  if( b ) {
   check( b->get_number_units() == 5 , "UCBlock: NumberUnits" );
@@ -5043,7 +5656,7 @@ static void test_UC_solution_formats( void )
      for( Index t = 0 ; t < uc->get_number_networks() ; ++t ) {
       auto nbt = uc->get_network_block( t );
       auto dc = dynamic_cast< DCNetworkBlock * >( nbt );
-      const Index na = cost ? 3 : 0;
+      const Index na = cost ? 2 : 0;  // the line of cost 0 has none
       check( dc && ( dc->get_auxiliary_variable().size() == na ) ,
 	     who + ": NetworkBlock " + std::to_string( t ) + " has not the "
 	     "auxiliary Variable of its cost" );
@@ -7385,6 +7998,8 @@ static void test_carriers_UCBlock( void )
   auto uc2 = dynamic_cast< UCBlock * >( Block::new_Block( wg ) );
   check( uc2 && ( uc2->get_number_carriers() == 3 ) &&
 	 ( uc2->get_carrier_name( 2 ) == "gas" ) &&
+	 wg.getVar( "CarrierName" ).isNull() &&
+	 ( ! wg.getGroup( "Carrier_2" ).getVar( "CarrierType" ).isNull() ) &&
 	 ( uc2->get_number_nodes( 1 ) == ( net ? 2 : 1 ) ) &&
 	 ( uc2->get_generator_node( 2 , 2 ) == 0 ) &&
 	 ( uc2->get_generator_node( 3 , 1 ) == Inf< Index >() ) &&
@@ -7415,6 +8030,48 @@ static void test_carriers_UCBlock( void )
 	 ( uc->get_generator_pollutant_zone( 0 , 3 ) == 0 ) ,
 	 "carriers: the pollutant zones are not those of the first carrier "
 	 "of each unit" );
+  delete uc;
+  }
+
+ // the type of each carrier c > 0 in its group as "CarrierType", the names
+ // of the constants of UnitBlock standing for their values, without
+ // CarrierName, the carrier 0 being then the electricity
+ auto put_types = []( netCDF::NcGroup & g , const std::string & heat ,
+		      const std::string & gas ) {
+  auto gg = g.getGroup( "Carrier_2" );
+  if( gg.isNull() )
+   gg = g.addGroup( "Carrier_2" );
+  auto hg = g.getGroup( "Carrier_1" );
+  ::serialize( hg , "CarrierType" , netCDF::NcString() , heat );
+  ::serialize( gg , "CarrierType" , netCDF::NcString() , gas );
+  };
+ {
+  auto g = write_UC_carriers( true );
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  put_types( g , "kHeat" , "gas" );
+  auto uc = dynamic_cast< UCBlock * >( Block::new_Block( g ) );
+  check( uc && ( uc->get_number_carriers() == 3 ) &&
+	 ( uc->get_carrier_name( 0 ) == UnitBlock::kElectricity ) &&
+	 ( uc->get_carrier_name( 1 ) == UnitBlock::kHeat ) &&
+	 ( uc->get_carrier_index( "gas" ) == 2 ) &&
+	 ( uc->get_number_nodes( 1 ) == 2 ) ,
+	 "carriers: the CarrierType of the groups are not read" );
+  if( uc && ( ! sname.empty() ) ) {
+   SimpleConfiguration< int > wf( 0 );
+   uc->generate_abstract_variables( & wf );
+   uc->generate_abstract_constraints();
+   uc->generate_objective();
+   check( close( solve( uc ) , 3143.75 ) , "carriers: with CarrierType "
+	  "the optimum is not 3143.75" );
+   }
+  delete uc;
+
+  // with both, the same names are accepted
+  auto g2 = write_UC_carriers( false );
+  put_types( g2 , "heat" , "kGas" );
+  uc = dynamic_cast< UCBlock * >( Block::new_Block( g2 ) );
+  check( uc && ( uc->get_carrier_name( 2 ) == UnitBlock::kGas ) ,
+	 "carriers: CarrierType equal to CarrierName is not read" );
   delete uc;
   }
 
@@ -7462,6 +8119,22 @@ static void test_carriers_UCBlock( void )
   g.getVar( "CarrierName" ).rename( "CarrierNames" );
   } , false , "NumberCarriers without CarrierName" );
 
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  put_types( g , "gas" , "heat" );
+  } , false , "a CarrierType other than CarrierName" );
+
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  put_types( g , "kElectricity" , "gas" );
+  } , false , "the electricity as CarrierType of Carrier_1" );
+
+ refused( [ & ]( netCDF::NcGroup & g ) {
+  g.getVar( "CarrierName" ).rename( "CarrierNames" );
+  auto hg = g.getGroup( "Carrier_1" );
+  ::serialize( hg , "CarrierType" , netCDF::NcString() ,
+	       std::string( "heat" ) );
+  } , false , "a carrier with neither CarrierType nor CarrierName" );
+
  refused( []( netCDF::NcGroup & g ) {
   g.getVar( "GeneratorNode" ).rename( "GeneratorNodes" );
   std::vector< unsigned int > nodes{ 0 , 0 , 0 , 0 };
@@ -7488,6 +8161,133 @@ static void test_carriers_UCBlock( void )
   g.addDim( "NumberLines" , 1 );
   g.getGroup( "Carrier_1" ).getDim( "NumberLines" ).rename( "Lines" );
   } , true , "a heat network whose NumberLines is only in the UCBlock" );
+ }
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- THE COPY OF A UCBlock --------------------------*/
+/*--------------------------------------------------------------------------*/
+/* The R3 Block with r3bc == nullptr of the UCBlock, of its UnitBlock and of
+ * its NetworkBlock is the copy, of the same class and with the same data:
+ * those of the UCBlock with one unit of each kind, the copy of the UCBlock
+ * in a base given, and that of the carriers after set_energy_demand() has
+ * changed the demand of the heat, whose optimum is that of the original,
+ * 2600, and whose solution goes back and forth by map_back_solution() and
+ * map_forward_solution(). A base of another class is refused, and any
+ * other r3bc is Block::get_R3_Block(), which gives nothing for a unit. */
+
+static void test_R3_copy( void )
+{
+ auto uc = dynamic_cast< UCBlock * >( Block::new_Block( write_UC_units() ) );
+ check( uc , "copy: the UCBlock is not read" );
+ if( ! uc )
+  return;
+
+ auto copy = dynamic_cast< UCBlock * >( uc->get_R3_Block() );
+ check( copy && ( copy->get_number_units() == 5 ) &&
+	( copy->get_number_nodes() == 2 ) &&
+	( copy->get_number_networks() == 2 ) &&
+	( copy->get_generator_node() == uc->get_generator_node() ) ,
+	"copy: the copy of the UCBlock is not the same" );
+ for( Index i = 0 ; copy && ( i < 5 ) ; ++i ) {
+  auto ub = uc->get_unit_block( i );
+  std::unique_ptr< Block > cub( ub->get_R3_Block( nullptr , nullptr ,
+						  copy ) );
+  check( cub && ( typeid( * cub ) == typeid( * ub ) ) &&
+	 ( typeid( * copy->get_unit_block( i ) ) == typeid( * ub ) ) &&
+	 ( static_cast< UnitBlock * >( cub.get() )->get_time_horizon() ==
+	   2 ) && ( cub->get_f_Block() == copy ) ,
+	 "copy: the copy of the unit " + std::to_string( i ) + ", a " +
+	 ub->classname() + ", is not the same" );
+  }
+ for( Index n = 0 ; n < 2 ; ++n ) {
+  auto nb = uc->get_network_block( n );
+  std::unique_ptr< Block > cnb( nb->get_R3_Block() );
+  check( cnb && ( typeid( * cnb ) == typeid( * nb ) ) &&
+	 ( static_cast< NetworkBlock * >( cnb.get() )->get_number_nodes() ==
+	   2 ) , "copy: the copy of the NetworkBlock " + std::to_string( n ) +
+	 " is not the same" );
+  }
+ delete copy;
+
+ // in a base given, and with a base of another class
+ auto base = new UCBlock;
+ check( ( uc->get_R3_Block( nullptr , base ) == base ) &&
+	( base->get_number_units() == 5 ) ,
+	"copy: the copy in a base is not the same" );
+ delete base;
+ bool thrown = false;
+ IntermittentUnitBlock wrong;
+ try {
+  uc->get_unit_block( 0 )->get_R3_Block( nullptr , & wrong );
+  }
+ catch( const std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown , "copy: a base of another class is not refused" );
+
+ // any other r3bc is that of Block
+ SimpleConfiguration< int > r3bc( 0 );
+ check( uc->get_unit_block( 3 )->get_R3_Block( & r3bc ) == nullptr ,
+	"copy: an r3bc other than nullptr gives a copy of the unit" );
+ delete uc;
+
+ const auto sname = milp_solver();
+ if( sname.empty() )
+  return;
+
+ // the optimum of b, whose abstract representation is there, with its
+ // solution in its Variable
+ auto solve = [ & ]( UCBlock * b ) -> double {
+  auto slv = Solver::new_Solver( sname );
+  b->register_Solver( slv );
+  double v = std::nan( "" );
+  if( slv->compute() == Solver::kOK ) {
+   slv->get_var_solution();
+   v = slv->get_var_value();
+   }
+  b->unregister_Solver( slv , true );
+  return( v );
+  };
+ auto power = []( UCBlock * b , Index u ) {
+  return( b->get_unit_block( u )->get_active_power( 0 )[ 0 ].get_value() );
+  };
+
+ uc = dynamic_cast< UCBlock * >( Block::new_Block( write_UC_carriers( true
+									) ) );
+ check( uc , "copy: the UCBlock of the carriers is not read" );
+ if( ! uc )
+  return;
+ generate_all( uc );
+ std::vector< double > d{ 25 };
+ uc->set_energy_demand( Block::MF_dbl_sp( d ) , Block::Subset{ 4 } , true );
+ copy = dynamic_cast< UCBlock * >( uc->get_R3_Block() );
+ if( copy )
+  generate_all( copy );
+ check( copy && close( solve( copy ) , 2600 ) , "copy: the optimum of the "
+	"copy of the carriers is not 2600" );
+ if( copy ) {
+  for( Index u = 0 ; u < 4 ; ++u )
+   uc->get_unit_block( u )->get_active_power( 0 )[ 0 ].set_value( -1 );
+  uc->map_back_solution( copy );
+  bool same = true;
+  for( Index u = 0 ; u < 4 ; ++u )
+   same = same && close( power( uc , u ) , power( copy , u ) );
+  check( same , "copy: map_back_solution() does not give the solution of "
+	 "the copy" );
+
+  for( Index u = 0 ; u < 4 ; ++u )
+   copy->get_unit_block( u )->get_active_power( 0 )[ 0 ].set_value( -1 );
+  uc->map_forward_solution( copy );
+  same = true;
+  for( Index u = 0 ; u < 4 ; ++u )
+   same = same && close( power( uc , u ) , power( copy , u ) );
+  check( same , "copy: map_forward_solution() does not give the solution "
+	 "to the copy" );
+  }
+ check( close( solve( uc ) , 2600 ) , "copy: the optimum of the carriers "
+	"is not 2600" );
+ delete copy;
+ delete uc;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -7654,7 +8454,7 @@ static void test_thermal_data_checks( void )
                                 { "MaxPower" , { 10 , 10 } } ,
                                 { "Availability" , { av0 , 1 } } ,
                                 { "StartUpLimit" , { av0 , 10 } } ,
-                                { "ShutDownLimit" , { av0 , 10 } } ,
+                                { "ShutDownLimit" , { av0 , 10 * av0 } } ,
                                 { "DeltaRampDown" , { 10 , 10 } } } ,
                           3 , 0.5 , 1 , 1 );
    check( close( tub->get_initial_power() , 1 ) ,
@@ -7707,7 +8507,7 @@ static void test_thermal_data_checks( void )
                                { "MaxPower" , { 10 , 10 } } ,
                                { "Availability" , { 0.5 , 1 } } ,
                                { "StartUpLimit" , { 5 , 10 } } ,
-                               { "ShutDownLimit" , { 5 , 10 } } ,
+                               { "ShutDownLimit" , { 5 , 5 } } ,
                                { "DeltaRampDown" , { 2 , 2 } } } ,
                          3 , 10 , 1 , 1 );
   std::string msg;
@@ -8529,9 +9329,9 @@ static void check_all_DP_value( ThermalUnitBlock * tub , double expected ,
 {
  std::vector< std::string > names = THERMAL_DP;
  if( dynamic_cast< NuclearUnitBlock * >( tub ) )
-  names = { "NuclearUnitExtDPSolver" };
+  names = NUCLEAR_DP;
  for( const auto & s : names ) {
-  auto slv = Solver::new_Solver( s );
+  auto slv = new_DP( s );
   tub->register_Solver( slv );
   const auto status = slv->compute();
   check( ( status == Solver::kOK ) && close( slv->get_ub() , expected ) ,
@@ -8539,6 +9339,85 @@ static void check_all_DP_value( ThermalUnitBlock * tub , double expected ,
          ", value " + str( slv->get_ub() ) + " instead of " +
          str( expected ) );
   tub->unregister_Solver( slv , true );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* Two cases of the dynamic programming Solvers of a thermal unit. A unit on
+ * before the horizon whose ramp-down from InitialPower cannot reach its
+ * maximum power at 0 (70 - 10 > 50), and which cannot shut down at 0 either
+ * (70 > 40), has no feasible schedule, which both Solvers must say (the
+ * base one used to clamp the inverted domain and go on). And a run of one
+ * period that a longer run dominates at its period, thanks to the wider
+ * reserve band of the latter, but is the cheaper of the two to shut down,
+ * since the shut-down limit caps both bands alike: the value of the
+ * shut-down must be read before the domination (it used to be read after,
+ * and the run of one period was lost); on a thermal unit and on a nuclear
+ * one, against the :MILPSolver. */
+
+static void test_thermal_DP_domain_and_shutdown( void )
+{
+ // the inverted domain at 0- - - - - - - - - - - - - - - - - - - - - - - - -
+ {
+  TUData d;
+  d.T = 3;
+  d.minP = 10;
+  d.maxP = 50;
+  d.ru = 10;
+  d.rd = 10;
+  d.su = 40;
+  d.sd = 40;
+  d.initP = 70;
+  d.initUD = 5;
+  d.lin = { -1 , -1 , -1 };
+  auto tub = new_TU( d );
+  for( const auto & s : THERMAL_DP ) {
+   auto slv = Solver::new_Solver( s );
+   tub->register_Solver( slv );
+   const auto status = slv->compute();
+   check( status == Solver::kInfeasible , "inverted domain at 0, " + s +
+          ": status " + std::to_string( status ) + " instead of " +
+          std::to_string( Solver::kInfeasible ) );
+   tub->unregister_Solver( slv , true );
+   }
+  delete tub;
+  }
+
+ // the shut-down of a run of one period dominated at its period- - - - - -
+ const auto sname = milp_solver();
+ if( sname.empty() )
+  return;
+ for( bool nuclear : { false , true } ) {
+  TUData d;
+  d.T = 3;
+  d.minP = 0;
+  d.maxP = 100;
+  d.ru = 100;
+  d.rd = 100;
+  d.su = 20;
+  d.sd = 20;
+  d.initUD = -5;
+  d.lin = { 0 , -2 , 10 };
+  d.cnst = { 5 , 0 , 0 };
+  d.suc = { 10 , 10 , 10 };
+  d.prho = { 0.99 , 0.99 , 0.99 };
+  d.prc = { 0 , -1 , 0 };
+  if( nuclear ) {
+   d.nuclear = true;
+   d.mru = 100;
+   d.mrd = 100;
+   }
+  auto tub = new_TU( d );
+  tub->set_reserve_vars( 1 );
+  generate_all_wf( tub , ThermalUnitBlock::TForm );
+  const auto what = std::string( "shut-down after the domination, " ) +
+                    ( nuclear ? "nuclear" : "thermal" );
+  const auto v = milp_value( tub , sname );
+  if( std::isnan( v ) )
+   check( false , what + ": " + sname + " finds nothing" );
+  else
+   check_all_DP_wf( tub , v , what , ThermalUnitBlock::TForm );
+  delete tub;
   }
  }
 
@@ -8766,11 +9645,11 @@ static TUData reserve_TU( int i )
  * dynamic programming Solvers, whose schedule satisfies the rows; a unit
  * that shuts down at 0 leaves the row slack; the rows at 0 follow a
  * change of InitialPower; with the reserves in the rows of the T
- * formulation (TRes, with and without PCuts) the random instances have the
- * same optimum as with the T formulation, and a continuous relaxation that
- * is not weaker; and a NuclearUnitBlock with reserves gives the same value
- * to the :MILPSolver and to NuclearUnitExtDPSolver when its primary reserve
- * is rewarded. */
+ * formulation (TRes, with and without PCuts) the rows of the reserves are
+ * not written, and the random instances have the same optimum as with the
+ * T formulation, and a continuous relaxation that is not weaker; and a
+ * NuclearUnitBlock with reserves gives the same value to the :MILPSolver
+ * and to NuclearUnitExtDPSolver when its primary reserve is rewarded. */
 
 static void test_thermal_reserve_t0( void )
 {
@@ -8909,6 +9788,9 @@ static void test_thermal_reserve_t0( void )
                      ", wf " + std::to_string( wf ) + " (" + describe( d ) +
                      ")";
    check( tub->has_reserves_in_T() , what + ": TRes not set" );
+   check( ( ! rows( tub ) ) || rows( tub )->empty() ,
+          what + ": the rows of the reserves are written, although the "
+          "rows of the T formulation imply them" );
    const auto v = milp_value( tub , sname );
    check( close( v , vr ) , what + ": " + sname + " gives " + str( v ) +
           " instead of " + str( vr ) );
@@ -9131,9 +10013,16 @@ static void test_thermal_DP_two_rewarded_reserves( void )
  * 0 at 1 that keeps the unit on at no output (-1997), and a maximum power
  * 30 at 2 with no ramp data, which the output reaches from 100 at once
  * (-3300); the :MILPSolver gives the same values in the seven
- * formulations. A change of the availability after a solve that is only
- * physical (the abstract one being a dry run) reaches the Solvers, which
- * then give the value of a fresh load. */
+ * formulations. An availability 0 at 2 and 3 (MinPower 50, ConstTerm 600)
+ * lets the unit shut down at 2 from the minimum power at 1, the default
+ * ShutDownLimit[ 2 ] being the minimum power at 1, whose power it caps
+ * (-300: on at 0 and 1, 100 then 50, off at 2), also when ShutDownLimit is
+ * given as 50 at 2 and 0 at 3, which the bounds of 1 and 2 allow and those
+ * of 2 and 3 would not (with the bounds of 2 the shut-down at 2 would need
+ * the power 0 at 1, and the best would be on at 0 to 2 for -200). A change
+ * of the availability after a solve that is only physical (the abstract
+ * one being a dry run) reaches the Solvers, which then give the value of a
+ * fresh load. */
 
 static void test_thermal_DP_availability( void )
 {
@@ -9161,13 +10050,30 @@ static void test_thermal_DP_availability( void )
   { "maximum power 30 at 2, no ramp data" ,
     { { "MinPower" , { 10 , 10 , 10 , 10 } } ,
       { "MaxPower" , { 100 , 100 , 30 , 100 } } ,
-      { "LinearTerm" , { -10 , -10 , -10 , -10 } } } , -3300 } };
+      { "LinearTerm" , { -10 , -10 , -10 , -10 } } } , -3300 } ,
+  { "availability 0 at 2 and 3, shut-down at 2" ,
+    { { "MinPower" , { 50 , 50 , 50 , 50 } } ,
+      { "MaxPower" , { 100 , 100 , 100 , 100 } } ,
+      { "LinearTerm" , { -10 , -10 , -10 , -10 } } ,
+      { "ConstTerm" , { 600 , 600 , 600 , 600 } } ,
+      { "Availability" , { 1 , 1 , 0 , 0 } } } , -300 } ,
+  { "availability 0 at 2 and 3, ShutDownLimit given" ,
+    { { "MinPower" , { 50 , 50 , 50 , 50 } } ,
+      { "MaxPower" , { 100 , 100 , 100 , 100 } } ,
+      { "LinearTerm" , { -10 , -10 , -10 , -10 } } ,
+      { "ConstTerm" , { 600 , 600 , 600 , 600 } } ,
+      { "ShutDownLimit" , { 50 , 50 , 50 , 0 } } ,
+      { "Availability" , { 1 , 1 , 0 , 0 } } } , -300 } };
 
  for( const auto & c : cases ) {
   const Index T = c.data.front().second.size();
   const double ip = ( c.what[ 0 ] == 'm' ) ? 100 : 50;
   for( int wf = 0 ; wf < 7 ; ++wf ) {
    auto tub = new_TU_vec( T , c.data , 2 , ip , 1 , 1 );
+   if( c.what.find( "shut-down at 2" ) != std::string::npos )
+    check( tub->get_shut_down_limit()[ 2 ] == 50 ,
+           c.what + ": the default ShutDownLimit[ 2 ] is " +
+           str( tub->get_shut_down_limit()[ 2 ] ) + " instead of 50" );
    generate_all_wf( tub , wf );
    const auto what = c.what + ", wf " + std::to_string( wf );
    if( ! sname.empty() ) {
@@ -9783,7 +10689,7 @@ static void test_thermal_SUSD_varying_bounds( void )
              { "DeltaRampUp" , { 20 , 20 , 20 , 20 } } ,
              { "DeltaRampDown" , { 100 , 100 , 100 , 100 } } ,
              { "StartUpLimit" , { 100 , 100 , 0 , 100 } } ,
-             { "ShutDownLimit" , { 100 , 100 , 0 , 100 } } ,
+             { "ShutDownLimit" , { 100 , 100 , 0 , 0 } } ,
              { "LinearTerm" , { 0 , 0 , 0 , -10 } } ,
              { "StartUpCost" , { 0 , 0 , 0 , 10000 } } } ,
            { { "InitialPower" , 100 } } , { { "InitUpDownTime" , 2 } } ,
@@ -10237,7 +11143,7 @@ static void test_thermal_DP_as_rows( void )
              { "MaxPower" , { 10 , 10 , 10 , 10 } } ,
              { "Availability" , { 1 , 0 , 1 , 1 } } ,
              { "StartUpLimit" , { 10 , 0 , 10 , 10 } } ,
-             { "ShutDownLimit" , { 10 , 0 , 10 , 10 } } ,
+             { "ShutDownLimit" , { 10 , 1 , 0 , 10 } } ,
              { "LinearTerm" , { 5 , 5 , 5 , 5 } } ,
              { "ConstTerm" , { 1 , 1 , 1 , 1 } } } ,
            { { "InitialPower" , 10 } } ,
@@ -10255,7 +11161,7 @@ static void test_thermal_DP_as_rows( void )
    { "ModulationDeltaRampUp" , { 50 , 50 , 50 } } ,
    { "ModulationDeltaRampDown" , { 50 , 50 , 50 } } ,
    { "StartUpLimit" , { 10 , 0 , 10 } } ,
-   { "ShutDownLimit" , { 10 , 0 , 10 } } ,
+   { "ShutDownLimit" , { 10 , 10 , 0 } } ,
    { "LinearTerm" , { 1 , 1 , 1 } } ,
    { "ShutDownCost" , { 100 , 100 , 100 } } };
   if( deep ) {
@@ -10286,18 +11192,21 @@ static void test_thermal_DP_as_rows( void )
    }
   dd[ 2 ].set_value( val );
   dd[ 2 ].is_fixed( true , eNoMod );
-  auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
-  nub->register_Solver( slv );
-  bool thrown = false;
-  try {
-   slv->compute();
+  for( const auto & sn : NUCLEAR_DP ) {
+   auto slv = new_DP( sn );
+   nub->register_Solver( slv );
+   bool thrown = false;
+   try {
+    slv->compute();
+    }
+   catch( std::logic_error & ) {
+    thrown = true;
+    }
+   check( thrown == ( val == 1 ) , "nuclear, deep decrease fixed to " +
+          std::to_string( val ) + ", " + sn +
+          ( val ? ": not refused" : ": refused" ) );
+   nub->unregister_Solver( slv , true );
    }
-  catch( std::logic_error & ) {
-   thrown = true;
-   }
-  check( thrown == ( val == 1 ) , "nuclear, deep decrease fixed to " +
-         std::to_string( val ) + ( val ? ": not refused" : ": refused" ) );
-  nub->unregister_Solver( slv , true );
   delete nub;
   }
  }
@@ -10450,8 +11359,13 @@ static void test_battery_converter_modules( void )
    const auto & rows = bu->get_intake_outtake_design_rows();
    const auto & x = bu->get_const_batt_design();
    const Index nconv = split ? 1 : 2;
-   bool ok = ( rows.shape()[ 0 ] == 2 + nconv );
-   for( Index r = 2 ; ok && ( r < 2 + nconv ) ; ++r )
+   // the converter of the module, of the power of the module and with the
+   // C-rates 1, implies the rows of the C-rates and the bounds of the power
+   const Index c0 = bu->get_converter_design_row();
+   check( ( bu->get_implied_design_rows() == 15 ) && ( c0 == 0 ) ,
+          who + ": the rows implied by the converter are generated" );
+   bool ok = ( rows.shape()[ 0 ] == c0 + nconv );
+   for( Index r = c0 ; ok && ( r < c0 + nconv ) ; ++r )
     ok = close( row_coef( rows[ r ][ 0 ] , & x ) , -10 );
    check( ok , who + ": no converter row with the coefficient -10 of the "
           "battery design" );
@@ -10462,12 +11376,57 @@ static void test_battery_converter_modules( void )
            str( e ) + " (the converter of one module)" );
     }
    bu->set_kappa( 2 );
-   ok = ( rows.shape()[ 0 ] == 2 + nconv );
-   for( Index r = 2 ; ok && ( r < 2 + nconv ) ; ++r )
+   ok = ( rows.shape()[ 0 ] == c0 + nconv );
+   for( Index r = c0 ; ok && ( r < c0 + nconv ) ; ++r )
     ok = close( row_coef( rows[ r ][ 1 ] , & x ) , -20 );
    check( ok , who + ", set_kappa( 2 ): converter rows not updated" );
+   // a kappa of the converter of its own may not imply the missing rows
+   bool threw = false;
+   try {
+    bu->set_converter_kappa( 0.5 );
+    }
+   catch( std::logic_error & ) {
+    threw = true;
+    }
+   check( threw , who + ": set_converter_kappa() does not throw with the "
+          "implied rows missing" );
    delete bu;
    }
+
+ // with the C-rate in charge 0.5 the converter of the module no longer
+ // implies the row of the intake, which is generated, and the
+ // value is the same
+ for( int split = 0 ; split < 2 ; ++split ) {
+  const auto who = std::string( "battery converter per module, C-rate in "
+                                "charge 0.5, " ) +
+                   ( split ? "split" : "folded" );
+  std::vector< std::pair< std::string , std::vector< double > > > data = {
+   { "MinStorage" , { 0 , 0 } } , { "MaxStorage" , { 100 , 100 } } ,
+   { "MaxPower" , { 10 , 10 } } , { "MinPower" , { -10 , -10 } } ,
+   { "Cost" , { -5 , 5 } } , { "MaxCRateCharge" , { 0.5 } } ,
+   { "BatteryInvestmentCost" , { 1 } } ,
+   { "BatteryMinCapacityDesign" , { 3 } } ,
+   { "BatteryMaxCapacityDesign" , { 3 } } };
+  if( split )
+   data.push_back( { "StoringBatteryRho" , { 0.9 , 0.9 } } );
+  auto bu = new_BU( 2 , data );
+  if( ! bu ) {
+   check( false , who + ": not read" );
+   continue;
+   }
+  SimpleConfiguration< int > negative_prices( split ? 1 : 0 );
+  bu->generate_abstract_variables( & negative_prices );
+  bu->generate_abstract_constraints();
+  bu->generate_objective();
+  const auto & rows = bu->get_intake_outtake_design_rows();
+  const auto & x = bu->get_const_batt_design();
+  const Index c0 = bu->get_converter_design_row();
+  check( ( bu->get_implied_design_rows() == 14 ) && ( c0 == 1 ) &&
+         close( row_coef( rows[ 0 ][ 0 ] , & x ) , -5 ) ,
+         who + ": the row of the intake is not generated with the "
+         "coefficient -5 of the battery design" );
+  delete bu;
+  }
 
  // ConverterMaxPower given: the converter is of fixed size, one module's
  if( ! sname.empty() ) {
@@ -10525,16 +11484,27 @@ static NuclearUnitBlock * new_ramp_NU( unsigned int L ,
  }
 
 /*--------------------------------------------------------------------------*/
-/// the value of the NuclearUnitExtDPSolver on the unit (NaN if not kOK)
+/// the value of the NuclearUnitExtDPSolver on the unit (NaN if not kOK),
+/// which every other nuclear DP Solver has to give as well
 
 static double nuclear_DP_value( NuclearUnitBlock * nub )
 {
- auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
- nub->register_Solver( slv );
- const auto status = slv->compute();
- const double v = ( status == Solver::kOK ) ? slv->get_ub() : std::nan( "" );
- nub->unregister_Solver( slv , true );
- return( v );
+ double v0 = std::nan( "" );
+ for( const auto & sn : NUCLEAR_DP ) {
+  auto slv = new_DP( sn );
+  nub->register_Solver( slv );
+  const auto status = slv->compute();
+  const double v = ( status == Solver::kOK ) ? slv->get_ub()
+                                             : std::nan( "" );
+  nub->unregister_Solver( slv , true );
+  if( sn == NUCLEAR_DP.front() )
+   v0 = v;
+  else
+   check( ( std::isnan( v ) && std::isnan( v0 ) ) || close( v , v0 ) ,
+          sn + " gives " + str( v ) + " and " + NUCLEAR_DP.front() +
+          " gives " + str( v0 ) );
+  }
+ return( v0 );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -10631,12 +11601,15 @@ static void test_nuclear_modulation_ramps_change( void )
    generate_all_wf( nub , wf );
    auto fs = new WeightFakeSolver();
    nub->register_Solver( fs );
-   auto dp = Solver::new_Solver( "NuclearUnitExtDPSolver" );
-   nub->register_Solver( dp );
-   const double old = ( dp->compute() == Solver::kOK ) ? dp->get_ub() :
-                                                         std::nan( "" );
-   check( ! close( old , ref ) , what + ": the change does not change the "
-          "value (" + str( old ) + ")" );
+   std::vector< Solver * > dps;
+   for( const auto & sn : NUCLEAR_DP ) {
+    dps.push_back( new_DP( sn ) );
+    nub->register_Solver( dps.back() );
+    const double old = ( dps.back()->compute() == Solver::kOK ) ?
+                       dps.back()->get_ub() : std::nan( "" );
+    check( ! close( old , ref ) , what + ", " + sn + ": the change does "
+           "not change the value (" + str( old ) + ")" );
+    }
    fs->get_Modification_list().clear();
 
    std::vector< double > up = { 8 , 2 } , down = { 12 , 0 , 7 };
@@ -10654,11 +11627,13 @@ static void test_nuclear_modulation_ramps_change( void )
    check( diff.empty() , what + ": the rows are not those of the new data, " +
           diff );
 
-   const auto st = dp->compute();
-   check( ( st == Solver::kOK ) && close( dp->get_ub() , ref ) ,
-          what + ": the DP attached before gives " + str( dp->get_ub() ) +
-          " instead of " + str( ref ) );
-   nub->unregister_Solver( dp , true );
+   for( std::size_t i = 0 ; i < dps.size() ; ++i ) {
+    const auto st = dps[ i ]->compute();
+    check( ( st == Solver::kOK ) && close( dps[ i ]->get_ub() , ref ) ,
+           what + ": " + NUCLEAR_DP[ i ] + " attached before gives " +
+           str( dps[ i ]->get_ub() ) + " instead of " + str( ref ) );
+    nub->unregister_Solver( dps[ i ] , true );
+    }
    nub->unregister_Solver( fs , true );
    if( ! sname.empty() ) {
     const auto v = milp_value( nub , sname );
@@ -10777,20 +11752,22 @@ static void test_nuclear_DP_fixing_unlocks( void )
   v[ 2 ].set_value( c ? 1 : 0.5 );
   v[ 2 ].is_fixed( true , eNoMod );
 
-  auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
-  nub->register_Solver( slv );
-  bool thrown = false;
-  try {
-   slv->compute();
+  for( const auto & sn : NUCLEAR_DP ) {
+   auto slv = new_DP( sn );
+   nub->register_Solver( slv );
+   bool thrown = false;
+   try {
+    slv->compute();
+    }
+   catch( std::logic_error & ) {
+    thrown = true;
+    }
+   check( thrown , what + ", " + sn + ": compute() does not throw" );
+   check( nub->is_owned_by( nullptr ) ,
+          what + ", " + sn + ": the unit is left locked after the throw" );
+   if( nub->is_owned_by( nullptr ) )
+    nub->unregister_Solver( slv , true );
    }
-  catch( std::logic_error & ) {
-   thrown = true;
-   }
-  check( thrown , what + ": compute() does not throw" );
-  check( nub->is_owned_by( nullptr ) ,
-         what + ": the unit is left locked after the throw" );
-  if( nub->is_owned_by( nullptr ) )
-   nub->unregister_Solver( slv , true );
   delete nub;
   }
  }
@@ -11084,9 +12061,9 @@ static void test_thermal_DP_extended_fixing( void )
   y->back().is_fixed( true );
   std::vector< std::string > names = THERMAL_DP;
   if( nuc )
-   names = { "NuclearUnitExtDPSolver" };
+   names = NUCLEAR_DP;
   for( const auto & s : names ) {
-   auto slv = Solver::new_Solver( s );
+   auto slv = new_DP( s );
    tub->register_Solver( slv );
    bool refused = false;
    try {
@@ -11829,9 +12806,16 @@ static void test_ac_angle_bounds_matpower( void )
           " is not that of line " + std::to_string( qc[ i ] ) );
 
  // the dynamic cuts of the strengthened relaxation, at the point 0, use
- // only the Variable of the lines covered
+ // only the Variable of the lines covered, and separating them again at
+ // the same point adds none of those already there
  try {
   ab->generate_dynamic_constraints();
+  auto cuts = ab->get_dynamic_constraint< FRowConstraint >( "AC_SOCP_cuts" );
+  const auto n = cuts ? cuts->size() : 0;
+  ab->generate_dynamic_constraints();
+  check( cuts && ( cuts->size() == n ) , what + ": separating again at the "
+         "same point adds " + std::to_string( cuts ? cuts->size() - n : 0 ) +
+         " cuts" );
   }
  catch( std::exception & e ) {
   check( false , what + ": separating the cuts throws " + e.what() );
@@ -12524,6 +13508,350 @@ static void test_battery_kappa_infinite_storage( void )
  check( l == 0 , "battery kappa linearization, infinite storage bounds and "
 	"zero duals: " + str( l ) + " instead of 0" );
  delete bu;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* get_kappa_linearization() of a battery with infinite bounds, with the
+ * duals that a Solver leaves on rows that bound nothing: noise of the order
+ * of 1e-16, of either sign, here on every row. An infinite side gives no
+ * term, so the linearization is finite, and as small as the noise times the
+ * finite bounds. Once the storage is infinite, once the power, as in the
+ * Store of PyPSA. */
+
+static void test_battery_kappa_noise_duals( void )
+{
+ using Data = std::vector< std::pair< std::string , std::vector< double > > >;
+ const std::vector< std::pair< std::string , Data > > cases = {
+  { "infinite storage" ,
+    { { "MinStorage" , { -INF , -INF } } ,
+      { "MaxStorage" , { INF , INF } } ,
+      { "MinPower" , { -10 , -10 } } ,
+      { "MaxPower" , { 10 , 10 } } } } ,
+  { "infinite power" ,
+    { { "MinStorage" , { 0 , 0 } } ,
+      { "MaxStorage" , { 50 , 50 } } ,
+      { "MinPower" , { -INF , -INF } } ,
+      { "MaxPower" , { INF , INF } } } } ,
+  { "infinite power, C-rates 0" ,
+    { { "MinStorage" , { 0 , 0 } } ,
+      { "MaxStorage" , { 50 , 50 } } ,
+      { "MinPower" , { -INF , -INF } } ,
+      { "MaxPower" , { INF , INF } } ,
+      { "MaxCRateCharge" , { 0 } } ,
+      { "MaxCRateDischarge" , { 0 } } } }
+  };
+
+ for( const auto & [ what , data ] : cases ) {
+  auto bu = new_BU( 2 , data );
+  if( ! bu ) {
+   check( false , "battery, " + what + ", noise duals: not read" );
+   continue;
+   }
+  generate_all( bu );
+  std::vector< ColVariable * > vars;
+  std::vector< RowConstraint * > rows;
+  tree_of( bu , vars , rows );
+  for( const double noise : { 1e-16 , -1e-16 } ) {
+   for( auto r : rows )
+    r->set_dual( noise );
+   const double l = bu->get_kappa_linearization();
+   check( std::isfinite( l ) && ( std::abs( l ) < 1e-12 ) ,
+	  "battery, " + what + ", duals " + str( noise ) +
+	    ": kappa linearization " + str( l ) );
+   }
+  delete bu;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The bounds of the node injections of an ECNetworkBlock whose only unit is
+ * a battery of power in [ - inf , + inf ], as the Store of PyPSA: they are
+ * infinite, not NaN, also at kappa 0, where the unit is still free [see
+ * BatteryUnitBlock], and the derivative with respect to the kappa is finite
+ * with the duals 0 and with a noise of either sign on the bound of the
+ * node, an infinite side giving no term. */
+
+static void test_injection_bounds_infinite_store( void )
+{
+ using QrySbst =
+   Block::QueryType< Block::MF_dbl_msp , Block::c_Subset & , bool >;
+ using SetSbst =
+   Block::FunctionType< Block::MF_dbl_sp , Block::Subset && , bool >;
+ const std::string tag = "injection bounds, infinite store";
+
+ auto g = new_group( "UCECS" , true );
+ g.putAtt( "type" , "UCBlock" );
+ auto TH = g.addDim( "TimeHorizon" , 1 );
+ g.addDim( "NumberUnits" , 1 );
+ auto N = g.addDim( "NumberNodes" , 2 );
+ auto G = g.addDim( "NumberElectricalGenerators" , 1 );
+ g.addDim( "NumberNetworks" , 1 );
+ g.addDim( "NumberIntervals" , 1 );
+ for( const auto & [ name , value ] :
+      { std::pair< const char * , const char * >( "NetworkBlockClassname" ,
+						 "ECNetworkBlock" ) ,
+	std::pair< const char * , const char * >( "NetworkDataClassname" ,
+						 "ECNetworkData" ) } )
+  g.addVar( name , netCDF::NcString() ).putVar( &value );
+ put( g , "ActivePowerDemand" , { N , TH } , { 0 , 50 } );
+ put( g , "SellPrice" , 50.0 );
+ put( g , "BuyPrice" , 200.0 );
+ put( g , "RewardPrice" , 100.0 );
+ put( g , "PeakTariff" , 0.0 );
+ put_int( g , "GeneratorNode" , G , { 0 } );
+ auto u = g.addGroup( "UnitBlock_0" );
+ u.putAtt( "type" , "BatteryUnitBlock" );
+ put( u , "MinPower" , -INF );
+ put( u , "MaxPower" , INF );
+ put( u , "MinStorage" , 0.0 );
+ put( u , "MaxStorage" , 50.0 );
+
+ std::unique_ptr< UCBlock > uc(
+   dynamic_cast< UCBlock * >( Block::new_Block( g ) ) );
+ if( ! uc ) {
+  check( false , tag + ": the UCBlock is not read" );
+  return;
+  }
+ generate_all( uc.get() );
+ auto rows =
+   uc->get_network_block( 0 )->get_static_constraint< BoxConstraint , 2 >(
+     "Node_Injection_Bound_Const_Network" );
+ const auto setter = Block::get_method< SetSbst >( "UCBlock::resize_unit" );
+ const auto getter =
+   Block::get_method< QrySbst >( "UCBlock::get_resize_unit_linearization" );
+ if( ! ( rows && setter && getter ) ) {
+  check( false , tag + ": no rows of the bounds, or the methods are not "
+		      "registered" );
+  return;
+  }
+ auto & row = ( *rows )[ 0 ][ 0 ];
+
+ for( const double kappa : { 1.0 , 0.0 } ) {
+  const std::vector< double > f = { kappa };
+  std::invoke( *setter , uc.get() , Block::MF_dbl_sp( f ) ,
+	       Block::Subset{ 0 } ,
+	       true , eNoBlck , eNoBlck );
+  const std::string at = tag + ", kappa " + str( kappa );
+  check( ( row.get_lhs() == -INF ) && ( row.get_rhs() == INF ) ,
+	 at + ": the bound of node 0 is [ " + str( row.get_lhs() ) + " , " +
+	   str( row.get_rhs() ) + " ], not [ - inf , + inf ]" );
+  for( const double dual : { 0.0 , 1e-16 , -1e-16 } ) {
+   row.set_dual( dual );
+   double d = 7;
+   std::invoke( *getter , uc.get() , Block::MF_dbl_msp( &d , 1 ) ,
+		Block::Subset{ 0 } , true );
+   check( std::isfinite( d ) ,
+	  at + ", dual " + str( dual ) + ": the derivative is " + str( d ) );
+   }
+  row.set_dual( 0 );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* An infinite power or flow limit with a design is refused, since the design
+ * multiplies it in its rows, where it would be an infinite coefficient: an
+ * IntermittentUnitBlock with InvestmentCost and an infinite MaxPower is not
+ * read, and one with a finite MaxPower refuses an infinite one in
+ * set_maximum_power(); a DCNetworkBlock line with a design variable and an
+ * infinite MaxPowerFlow throws when its rows are generated. */
+
+static void test_design_infinite_refused( void )
+{
+ const auto refused = []( const std::function< void( void ) > & f ) {
+  try {
+   f();
+   }
+  catch( const std::exception & ) {
+   return( true );
+   }
+  return( false );
+  };
+
+ const auto iu_group = []( double maxp ) {
+  auto g = new_group( "IUDES" , true );
+  g.putAtt( "type" , "IntermittentUnitBlock" );
+  auto T = g.addDim( "TimeHorizon" , 2 );
+  put( g , "MaxPower" , T , { maxp , maxp } );
+  put( g , "InvestmentCost" , 1 );
+  return( g );
+  };
+
+ // Block::new_Block() reports the exception and gives no Block
+ check( refused( [ & ]() {
+	 auto b = Block::new_Block( iu_group( INF ) );
+	 delete b;
+	 if( ! b )
+	  throw( std::logic_error( "not read" ) );
+	 } ) ,
+	"intermittent with a design and an infinite power: read" );
+
+ std::unique_ptr< IntermittentUnitBlock > iu(
+   dynamic_cast< IntermittentUnitBlock * >(
+     Block::new_Block( iu_group( 5 ) ) ) );
+ if( ! iu )
+  check( false , "intermittent with a design and a finite power: not read" );
+ else {
+  const std::vector< double > p = { INF };
+  check( refused( [ & ]() {
+	  iu->set_maximum_power( Block::MF_dbl_sp( p ) , Block::Subset{ 0 } ,
+				 true );
+	  } ) ,
+	 "intermittent with a design: an infinite power accepted by the "
+	 "Subset setter" );
+  check( refused( [ & ]() {
+	  iu->set_maximum_power( Block::MF_dbl_sp( p ) ,
+				 Block::Range( 0 , 1 ) );
+	  } ) ,
+	 "intermittent with a design: an infinite power accepted by the "
+	 "Range setter" );
+  }
+
+ auto g = write_net( "DCNetworkBlock" , 2 , { { 0 , 1 , 0 , -5 , INF } } ,
+		     { 0 , 0 } );
+ std::unique_ptr< DCNetworkBlock > nb(
+   dynamic_cast< DCNetworkBlock * >( Block::new_Block( g ) ) );
+ std::vector< ColVariable > x( 1 );
+ Subset which = { 0 };
+ nb->set_design_variables( &x , &which );
+ SimpleConfiguration< int > kirchhoff( 2 );
+ nb->generate_abstract_variables( &kirchhoff );
+ check( refused( [ & ]() { nb->generate_abstract_constraints(); } ) ,
+	"line with a design and an infinite flow limit: rows generated" );
+ }
+
+static netCDF::NcGroup
+write_ac_uc( Index nodes ,
+	     const std::vector< std::pair< int , int > > & lines ,
+	     const std::vector< double > & dem , double qdem );
+
+/*--------------------------------------------------------------------------*/
+/* The same infinite bounds elsewhere, with no design: an IntermittentUnitBlock
+ * of power + inf and a DCNetworkBlock line with flow limits - inf and + inf
+ * keep infinite, not NaN, the sides of their rows at kappa 0, and their
+ * derivatives with respect to the kappa are finite with the duals 0 and with
+ * a noise of either sign on every row; the bounds of the reactive node
+ * injections of the ACNetworkBlock of write_ac_uc(), whose thermal unit has
+ * reactive power in [ - inf , + inf ], stay infinite with no copies. */
+
+static void test_infinite_bounds_elsewhere( void )
+{
+ const auto noise = [ & ]( Block * b , const std::string & what ,
+			   const std::function< double( void ) > & lin ) {
+  std::vector< ColVariable * > vars;
+  std::vector< RowConstraint * > rows;
+  tree_of( b , vars , rows );
+  for( const double dual : { 0.0 , 1e-16 , -1e-16 } ) {
+   for( auto r : rows )
+    r->set_dual( dual );
+   const double l = lin();
+   check( std::isfinite( l ) , what + ", duals " + str( dual ) +
+				": the derivative is " + str( l ) );
+   }
+  };
+
+ const auto free_row = []( const RowConstraint & r ) {
+  return( ( ( r.get_lhs() == -INF ) || ( r.get_rhs() == INF ) ) &&
+	   ( ! std::isnan( r.get_lhs() ) ) &&
+	   ( ! std::isnan( r.get_rhs() ) ) );
+  };
+
+ // the intermittent unit
+ {
+  auto g = new_group( "IUINF" , true );
+  g.putAtt( "type" , "IntermittentUnitBlock" );
+  auto T = g.addDim( "TimeHorizon" , 2 );
+  put( g , "MaxPower" , T , { INF , INF } );
+  auto iu = dynamic_cast< IntermittentUnitBlock * >( Block::new_Block( g ) );
+  if( ! iu )
+   check( false , "intermittent of infinite power: not read" );
+  else {
+   generate_all( iu );
+   for( const double kappa : { 1.0 , 0.0 } ) {
+    iu->set_kappa( kappa );
+    const auto & rows = iu->get_active_power_bound_constraints();
+    check( ( ! rows.empty() ) && free_row( rows[ 0 ] ) ,
+	   "intermittent of infinite power, kappa " + str( kappa ) +
+	     ": the bound of the power is not free" );
+    noise( iu , "intermittent of infinite power, kappa " + str( kappa ) ,
+	   [ & ]() { return( iu->get_kappa_linearization() ); } );
+    }
+   delete iu;
+   }
+  }
+
+ // the line
+ {
+  auto g =
+    write_net( "DCNetworkBlock" , 2 , { { 0 , 1 , 1.0 , -INF , INF } } ,
+	       { 0 , 0 } );
+  auto nb = new_net( g , 2 );
+  const auto setter = Block::get_method<
+    Block::FunctionType< Block::MF_dbl_sp , Block::Subset && , bool > >(
+    "DCNetworkBlock::resize" );
+  const auto getter = Block::get_method<
+    Block::QueryType< Block::MF_dbl_msp , Block::c_Subset & , bool > >(
+    "DCNetworkBlock::get_resize_linearization" );
+  if( ! ( setter && getter ) )
+   check( false , "line of infinite limits: the methods are not registered" );
+  else
+   for( const double kappa : { 1.0 , 0.0 } ) {
+    const std::vector< double > k = { kappa };
+    std::invoke( *setter , nb , Block::MF_dbl_sp( k ) , Block::Subset{ 0 } ,
+		 true ,
+		 eNoBlck , eNoBlck );
+    const auto & rows = nb->get_power_flow_limit_HVDC_bounds();
+    check( ( ! rows.empty() ) && free_row( rows[ 0 ] ) ,
+	   "line of infinite limits, kappa " + str( kappa ) +
+	     ": the limit of the flow is not free" );
+    noise( nb , "line of infinite limits, kappa " + str( kappa ) , [ & ]() {
+     double d = 7;
+     std::invoke( *getter , nb , Block::MF_dbl_msp( &d , 1 ) ,
+		  Block::Subset{ 0 } ,
+		  true );
+     return( d );
+     } );
+    }
+  delete nb;
+  }
+
+ // the reactive injections
+ {
+  auto g = write_ac_uc( 2 , { { 0 , 1 } } , { 5 , 5 } , 0.5 );
+  auto u = g.getGroup( "UnitBlock_0" );
+  const double minus_inf = -INF;
+  u.getVar( "MinReactivePower" ).putVar( &minus_inf );
+  u.getVar( "MaxReactivePower" ).putVar( &INF );
+  std::unique_ptr< UCBlock > uc(
+    dynamic_cast< UCBlock * >( Block::new_Block( g ) ) );
+  const auto setter = Block::get_method<
+    Block::FunctionType< Block::MF_dbl_sp , Block::Subset && , bool > >(
+    "UCBlock::replicate" );
+  if( ! ( uc && setter ) )
+   check( false ,
+	  "reactive injections, infinite reactive power: the "
+	  "UCBlock is not read, or UCBlock::replicate is not registered" );
+  else {
+   generate_all( uc.get() );
+   auto rows =
+     uc->get_network_block( 0 )->get_static_constraint_v< BoxConstraint >(
+       "Reactive_Node_Injection_Bound_Const_Network" );
+   for( const double copies : { 1.0 , 0.0 } ) {
+    const std::vector< double > f = { copies };
+    std::invoke( *setter , uc.get() , Block::MF_dbl_sp( f ) ,
+		 Block::Subset{ 0 } ,
+		 true , eNoBlck , eNoBlck );
+    check( rows && ( ! rows->empty() ) &&
+	     ( ( *rows )[ 0 ].get_lhs() == -INF ) &&
+	     ( ( *rows )[ 0 ].get_rhs() == INF ) ,
+	   "reactive injections, infinite reactive power, copies " +
+	     str( copies ) + ": the bound of node 0 is not [ - inf , + inf ]" +
+	     ( rows && ( ! rows->empty() )
+		 ? ", it is [ " + str( ( *rows )[ 0 ].get_lhs() ) + " , " +
+		     str( ( *rows )[ 0 ].get_rhs() ) + " ]"
+		 : std::string() ) );
+    }
+   }
+  }
  }
 
 /* Tests of fvfix-NET, to be put in wt-ucb/test/test.cpp next to
@@ -15023,7 +16351,7 @@ static void test_thermal_psi_first_last( void )
  * cases
  *
  * - G: T = 6, availability 0.3, 0.3, 0.5, 0.8, 0.8, 0.8, StartUpLimit 30,
- *   30, 50, 59, 59, 59, ShutDownLimit 30, 30, 50, 80, 80, 80, DeltaRampUp
+ *   30, 50, 59, 59, 59, ShutDownLimit 30, 30, 30, 50, 80, 80, DeltaRampUp
  *   9, DeltaRampDown 50, minimum up and down times 2, on since 1 instant at
  *   78: a run that is on at 1 has at most 30 there, hence at most 30 + 9
  *   at 2 and 30 + 2 * 9 at 3, below the start-up limit plus the ramps;
@@ -15052,7 +16380,7 @@ static void test_thermal_psi_propagation( void )
   };
  const std::vector< Case > cases = {
   { "G" , { 0.3 , 0.3 , 0.5 , 0.8 , 0.8 , 0.8 } ,
-    { 30 , 30 , 50 , 59 , 59 , 59 } , { 30 , 30 , 50 , 80 , 80 , 80 } ,
+    { 30 , 30 , 50 , 59 , 59 , 59 } , { 30 , 30 , 30 , 50 , 80 , 80 } ,
     9 , 50 , 2 , 2 , 1 , 78 , { 1 , -6 , -5 , -1 , 1 , -3 } ,
     { 31 , 4 , 69 , 60 , 50 , 18 } , { 184 , 188 , 16 , 115 , 182 , 187 } ,
     -304 } ,
@@ -15119,7 +16447,7 @@ static void test_thermal_psi_propagation( void )
 /* The arc of a run that no power satisfies is fixed to 0 in the pt, SU, SD
  * and SUSD formulations [see "ArcBound_Const_Thermal"]. Case I: T = 5,
  * MinPower 10, MaxPower 100, availability 1, 0.8, 1, 0.3, 0.8,
- * StartUpLimit 56, 56, 56, 30, 56, ShutDownLimit 94, 80, 94, 30, 80,
+ * StartUpLimit 56, 56, 56, 30, 56, ShutDownLimit 94, 80, 80, 30, 30,
  * DeltaRampDown 15 and no DeltaRampUp, minimum up and down times 1, on
  * since 2 instants at 91: the run from before the horizon is at least 46 at
  * 2 and 31 at 3, above the shut-down limit 30 of 3 and the maximum power 30
@@ -15128,10 +16456,10 @@ static void test_thermal_psi_propagation( void )
  * is the integer optimum -181 (it was -266.11, -196 and -190.28, the LP
  * putting 0.93 on the arc ( 0 , T + 1 )), which also the MILP of every
  * formulation and both DP Solvers give. Then the unit read with the
- * availability 1 at 3 has 0 such arcs (and the shut-down limit 30 of 3
- * makes only ( 0 , 3 ) infeasible); set_availability() to 0.3 at 3 and
- * back gives the boxes and the relaxations of the units read with those
- * data. */
+ * availability 1 at 3 has 2 such arcs (the shut-down limits 30 of 3 and of
+ * 4, which cap the power at 2 and at 3, make only ( 0 , 3 ) and ( 0 , 4 )
+ * infeasible); set_availability() to 0.3 at 3 and back gives the boxes and
+ * the relaxations of the units read with those data. */
 
 static void test_thermal_infeasible_arcs( void )
 {
@@ -15145,7 +16473,7 @@ static void test_thermal_infeasible_arcs( void )
    { "MinPower" , cst( 10 ) } , { "MaxPower" , cst( 100 ) } ,
    { "Availability" , av } ,
    { "StartUpLimit" , { 56 , 56 , 56 , 30 , 56 } } ,
-   { "ShutDownLimit" , { 94 , 80 , 94 , 30 , 80 } } ,
+   { "ShutDownLimit" , { 94 , 80 , 80 , 30 , 30 } } ,
    { "QuadTerm" , cst( 0 ) } , { "LinearTerm" , lin } ,
    { "ConstTerm" , cnst } , { "StartUpCost" , suc } ,
    { "DeltaRampDown" , cst( 15 ) } } , { { "InitialPower" , 91 } } ,
@@ -15186,8 +16514,8 @@ static void test_thermal_infeasible_arcs( void )
    }
   check( z_lo == 4 , what + ": " + std::to_string( z_lo ) + " arcs fixed "
          "to 0 instead of 4" );
-  check( z_hi == 1 , what + ": " + std::to_string( z_hi ) + " arcs fixed "
-         "to 0 instead of 1 with the availability 1 at 3" );
+  check( z_hi == 2 , what + ": " + std::to_string( z_hi ) + " arcs fixed "
+         "to 0 instead of 2 with the availability 1 at 3" );
   if( std::isnan( v_lo ) ) {
    std::cout << what << ": no relaxation value (no :MILPSolver of "
              << "LPRelaxBSCfg.txt?), skipped" << std::endl;
@@ -15207,7 +16535,7 @@ static void test_thermal_infeasible_arcs( void )
   check( close( v , v_lo ) , what + ": after set_availability() to 0.3 the "
          "relaxation is " + str( v ) + " instead of " + str( v_lo ) );
   tub->set_availability( Block::MF_dbl_sp( av_hi ) );
-  check( zeros( tub ) == 1 , what + ": set_availability() back to 1 "
+  check( zeros( tub ) == 2 , what + ": set_availability() back to 1 "
          "leaves " + std::to_string( zeros( tub ) ) + " arcs fixed to 0" );
   v = relaxation_value( tub );
   check( close( v , v_hi ) , what + ": after set_availability() back to 1 "
@@ -15529,26 +16857,36 @@ static const std::vector< std::pair< std::string , std::string > >
               { "F2-BP" , "NUBCfg-T-PC-F2-BP.txt" } };
 
 /*--------------------------------------------------------------------------*/
-/// the value of NuclearUnitExtDPSolver: INF if infeasible, NaN if it fails
+/// the value of NuclearUnitExtDPSolver: INF if infeasible, NaN if it
+/// fails; every other nuclear DP Solver has to give the same
 
 static double rules_DP_value( NuclearUnitBlock * nub )
 {
- auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
- nub->register_Solver( slv );
- double v = std::nan( "" );
- try {
-  const auto st = slv->compute();
-  if( st == Solver::kOK )
-   v = slv->get_ub();
+ double v0 = std::nan( "" );
+ for( const auto & sn : NUCLEAR_DP ) {
+  auto slv = new_DP( sn );
+  nub->register_Solver( slv );
+  double v = std::nan( "" );
+  try {
+   const auto st = slv->compute();
+   if( st == Solver::kOK )
+    v = slv->get_ub();
+   else
+    if( st == Solver::kInfeasible )
+     v = INF;
+   }
+  catch( std::exception & e ) {
+   std::cout << sn << " throws " << e.what() << std::endl;
+   }
+  nub->unregister_Solver( slv , true );
+  if( sn == NUCLEAR_DP.front() )
+   v0 = v;
   else
-   if( st == Solver::kInfeasible )
-    v = INF;
+   check( ( v == v0 ) || ( std::isnan( v ) && std::isnan( v0 ) ) ||
+          close( v , v0 ) , sn + " gives " + str( v ) + " and " +
+          NUCLEAR_DP.front() + " gives " + str( v0 ) );
   }
- catch( std::exception & e ) {
-  std::cout << "NuclearUnitExtDPSolver throws " << e.what() << std::endl;
-  }
- nub->unregister_Solver( slv , true );
- return( v );
+ return( v0 );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -16333,47 +17671,52 @@ static void test_nuclear_DP_throw_releases_lock( void )
  const double v0 = rules_DP_value( ref );
  delete ref;
 
- auto nub = new_rules_NU( d );
- generate_from_file( nub , "TUBCfg-T.txt" );
- auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
- nub->register_Solver( slv );
- slv->compute();
- auto m = nub->get_modulation();
- m[ 2 ].set_value( 0.5 );
- m[ 2 ].is_fixed( true );
-
- bool thrown = false;
- try {
+ for( const auto & sn : NUCLEAR_DP ) {
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , "TUBCfg-T.txt" );
+  auto slv = new_DP( sn );
+  nub->register_Solver( slv );
   slv->compute();
-  }
- catch( std::exception & ) {
-  thrown = true;
-  }
- check( thrown , "DP throw: a modulation fixed at 0.5 is accepted" );
+  auto m = nub->get_modulation();
+  m[ 2 ].set_value( 0.5 );
+  m[ 2 ].is_fixed( true );
 
- bool free = false;
- std::thread( [ & ]() {
-  free = slv->try_lock();
-  if( free )
-   slv->unlock();
-  } ).join();
- check( free , "DP throw: the mutex of the Solver is still locked" );
+  bool thrown = false;
+  try {
+   slv->compute();
+   }
+  catch( std::exception & ) {
+   thrown = true;
+   }
+  check( thrown , "DP throw, " + sn +
+         ": a modulation fixed at 0.5 is accepted" );
 
- m[ 2 ].is_fixed( false );
- double v = std::nan( "" );
- try {
-  if( slv->compute() == Solver::kOK )
-   v = slv->get_ub();
-  }
- catch( std::exception & e ) {
-  check( false , std::string( "DP throw: the second compute() throws " ) +
-         e.what() );
-  }
- check( close( v , v0 ) , "DP throw: the second compute() gives " +
-        str( v ) + " instead of " + str( v0 ) );
+  bool free = false;
+  std::thread( [ & ]() {
+   free = slv->try_lock();
+   if( free )
+    slv->unlock();
+   } ).join();
+  check( free , "DP throw, " + sn +
+         ": the mutex of the Solver is still locked" );
 
- nub->unregister_Solver( slv , true );
- delete nub;
+  m[ 2 ].is_fixed( false );
+  double v = std::nan( "" );
+  try {
+   if( slv->compute() == Solver::kOK )
+    v = slv->get_ub();
+   }
+  catch( std::exception & e ) {
+   check( false , "DP throw, " + sn + ": the second compute() throws " +
+          e.what() );
+   }
+  check( close( v , v0 ) , "DP throw, " + sn +
+         ": the second compute() gives " + str( v ) + " instead of " +
+         str( v0 ) );
+
+  nub->unregister_Solver( slv , true );
+  delete nub;
+  }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -16410,34 +17753,37 @@ static void test_nuclear_DP_initial_power_reload( void )
   const double v0 = rules_DP_value( ref );
   delete ref;
 
-  auto nub = new_rules_NU( d );
-  generate_from_file( nub , "TUBCfg-T.txt" );
-  auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
-  nub->register_Solver( slv );
-  double v = std::nan( "" );
-  try {
-   slv->compute();
-   std::vector< double > ip = { c.ip };
-   nub->set_initial_power( Block::MF_dbl_sp( ip ) , Range( 0 , 1 ) );
-   const auto st = slv->compute();
-   if( st == Solver::kOK ) {
-    v = slv->get_ub();
-    slv->get_var_solution();
-    SimpleConfiguration< double > tol( 1e-7 );
-    check( nub->is_feasible( true , & tol ) , what + ": the schedule is "
-           "not feasible, " + violated_row( nub , 1e-7 ) );
+  for( const auto & sn : NUCLEAR_DP ) {
+   auto nub = new_rules_NU( d );
+   generate_from_file( nub , "TUBCfg-T.txt" );
+   auto slv = new_DP( sn );
+   nub->register_Solver( slv );
+   double v = std::nan( "" );
+   try {
+    slv->compute();
+    std::vector< double > ip = { c.ip };
+    nub->set_initial_power( Block::MF_dbl_sp( ip ) , Range( 0 , 1 ) );
+    const auto st = slv->compute();
+    if( st == Solver::kOK ) {
+     v = slv->get_ub();
+     slv->get_var_solution();
+     SimpleConfiguration< double > tol( 1e-7 );
+     check( nub->is_feasible( true , & tol ) , what + ", " + sn +
+            ": the schedule is not feasible, " +
+            violated_row( nub , 1e-7 ) );
+     }
+    else
+     if( st == Solver::kInfeasible )
+      v = INF;
     }
-   else
-    if( st == Solver::kInfeasible )
-     v = INF;
+   catch( std::exception & e ) {
+    check( false , what + ", " + sn + ": throws " + e.what() );
+    }
+   check( ( v == v0 ) || close( v , v0 ) , what + ", " + sn +
+          ": the DP gives " + str( v ) + " instead of " + str( v0 ) );
+   nub->unregister_Solver( slv , true );
+   delete nub;
    }
-  catch( std::exception & e ) {
-   check( false , what + ": throws " + e.what() );
-   }
-  check( ( v == v0 ) || close( v , v0 ) , what + ": the DP gives " +
-         str( v ) + " instead of " + str( v0 ) );
-  nub->unregister_Solver( slv , true );
-  delete nub;
   }
  }
 
@@ -16688,6 +18034,419 @@ static void test_nuclear_DP_bounding( void )
   }
  nub->unregister_Solver( slv , true );
  delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* NuclearUnitDPSolver, serial, with 1, 2 and 8 threads and with
+ * intBoundPrune 1 and 2 [see NUCLEAR_DP],
+ * against NuclearUnitExtDPSolver and the :MILPSolver. (i) Its parameters:
+ * intParMinN by name, with default TUDPS_PAR_MIN_N, and intMaxThread, set
+ * and read back. (ii) Random units with the operating rules (bands, deep
+ * decreases, daily limits of the modulations, of the start-ups and of the
+ * deep decreases, stability after a start-up, modulations of up to 3
+ * steps, which the horizon may cut, stability ramps, initial lockout, on or
+ * off before the horizon, quadratic costs, an outage) in the T
+ * formulation: every Solver gives the value of NuclearUnitExtDPSolver and
+ * of the :MILPSolver, its schedule satisfies the rows [see check_DP()], and
+ * the schedules of the parallel variants are that of the serial one. (iii)
+ * The Solvers attached to a unit with rewarded reserves and bands follow
+ * the changes of the linear term, of the price of the reserve, of
+ * InitialPower and of the availability, the commitment fixed on and off, a
+ * modulation fixed to 1 and to 0 and freed: after each one the value of
+ * each is that of new Solvers and of the :MILPSolver, and its Solution is
+ * feasible. (iv) Before the generation, the Solvers attached follow a
+ * change of InitUpDownTime. (v) Three copies of the unit [see
+ * UnitBlock::replicate()] give the value of one copy. (vi) A unit on
+ * before the horizon whose ramp-down from InitialPower cannot reach its
+ * maximum power at 0, and which cannot shut down at 0, is infeasible. */
+
+/// the schedule (output, commitment, modulation) that the DP Solver sn
+/// writes in the Variable of the unit, empty if it does not solve it
+
+static std::vector< double > nuclear_DP_schedule( NuclearUnitBlock * nub ,
+                                                  const std::string & sn )
+{
+ std::vector< double > x;
+ auto slv = new_DP( sn );
+ nub->register_Solver( slv );
+ try {
+  if( slv->compute() == Solver::kOK ) {
+   slv->get_var_solution();
+   auto p = nub->get_active_power( 0 );
+   auto u = nub->get_commitment( 0 );
+   auto m = nub->get_modulation();
+   for( Index t = 0 ; t < nub->get_time_horizon() ; ++t ) {
+    x.push_back( p[ t ].get_value() );
+    x.push_back( u[ t ].get_value() );
+    x.push_back( m ? m[ t ].get_value() : 0.0 );
+    }
+   }
+  }
+ catch( std::exception & e ) {
+  check( false , sn + ": the schedule throws " + e.what() );
+  }
+ nub->unregister_Solver( slv , true );
+ return( x );
+ }
+
+static void test_nuclear_base_DP( void )
+{
+ // (i) the parameters- - - - - - - - - - - - - - - - - - - - - - - - - - -
+ {
+  auto slv = new_DP( "NuclearUnitDPSolver" );
+  auto ext = new_DP( "NuclearUnitExtDPSolver" );
+  check( slv && ext , "base DP: a nuclear DP Solver is not in the factory" );
+  if( slv && ext ) {
+   const auto i = slv->int_par_str2idx( "intParMinN" );
+   check( ( i == NuclearUnitDPSolver::intParMinN ) &&
+          ( slv->int_par_idx2str( i ) == "intParMinN" ) ,
+          "base DP: intParMinN is not found by its name" );
+   check( ( slv->get_dflt_int_par( i ) == TUDPS_PAR_MIN_N ) &&
+          ( slv->get_int_par( i ) == TUDPS_PAR_MIN_N ) ,
+          "base DP: intParMinN is not TUDPS_PAR_MIN_N by default" );
+   check( slv->get_num_int_par() ==
+          Solver::idx_type( NuclearUnitDPSolver::intLastAlgParTUDPS ) ,
+          "base DP: not two int parameters more than a Solver" );
+   check( ext->get_num_int_par() ==
+          Solver::idx_type( NuclearUnitExtDPSolver::intLastAlgParTUEDPS ) ,
+          "ext DP: not six int parameters more than a Solver" );
+   // the parameters of the run-length DP: names, defaults, read back
+   const std::vector< std::pair< std::string , int > > xp = {
+    { "intWCtg" , 1 } , { "intWCtgMinStates" , 4 } ,
+    { "intCBMinStates" , 0 } , { "intTrimDomination" , 0 } ,
+    { "intBoundPrune" , 1 } , { "intDomination" , 1 } };
+   for( const auto & [ name , dflt ] : xp ) {
+    const auto k = ext->int_par_str2idx( name );
+    check( ( k != Inf< Solver::idx_type >() ) &&
+           ( ext->int_par_idx2str( k ) == name ) ,
+           "ext DP: " + name + " is not found by its name" );
+    if( k == Inf< Solver::idx_type >() )
+     continue;
+    check( ( ext->get_dflt_int_par( k ) == dflt ) &&
+           ( ext->get_int_par( k ) == dflt ) ,
+           "ext DP: " + name + " is not " + std::to_string( dflt ) +
+           " by default" );
+    ext->set_par( k , 1 - dflt );
+    check( ext->get_int_par( k ) == 1 - dflt ,
+           "ext DP: " + name + " is not read back" );
+    ext->set_par( k , dflt );
+    }
+   check( slv->get_int_par( Solver::intMaxThread ) == 1 ,
+          "base DP: intMaxThread is not 1 (serial) by default" );
+   slv->set_par( i , 5 );
+   slv->set_par( Solver::intMaxThread , 3 );
+   check( ( slv->get_int_par( i ) == 5 ) &&
+          ( slv->get_int_par( Solver::intMaxThread ) == 3 ) ,
+          "base DP: intParMinN and intMaxThread are not read back" );
+   const auto j = slv->str_par_str2idx( "strAStarScheme" );
+   check( ( j == NuclearUnitDPSolver::strAStarScheme ) &&
+          ( slv->str_par_idx2str( j ) == "strAStarScheme" ) ,
+          "base DP: strAStarScheme is not found by its name" );
+   check( ( slv->get_dflt_str_par( j ) == "batch" ) &&
+          ( slv->get_str_par( j ) == "batch" ) ,
+          "base DP: strAStarScheme is not batch by default" );
+   check( slv->get_num_str_par() == ext->get_num_str_par() + 1 ,
+          "base DP: not one string parameter more than the ext DP" );
+   slv->set_par( j , std::string( "astar" ) );
+   check( slv->get_str_par( j ) == "astar" ,
+          "base DP: strAStarScheme is not read back" );
+   // a name that is no search, and a search without the canonical path
+   for( const std::string bad : { "IDAStar" , "spastar" } ) {
+    bool thrown = false;
+    try {
+     slv->set_par( j , std::string( bad ) );
+     }
+    catch( std::invalid_argument & ) {
+     thrown = true;
+     }
+    check( thrown && ( slv->get_str_par( j ) == "astar" ) ,
+           "base DP: strAStarScheme " + bad + " is taken" );
+    }
+   }
+  delete slv;
+  delete ext;
+  }
+
+ // (ii) random units with the operating rules - - - - - - - - - - - - - - -
+ int done = 0;
+ for( int i = 0 ; i < 80 ; ++i ) {
+  NURules d;
+  d.T = rnd( 3 , 7 );
+  d.ru = rnd( 1 , 4 ) * 5;
+  d.rd = rnd( 1 , 4 ) * 5;
+  d.su = rnd( 2 , 5 ) * 10;
+  d.sd = rnd( 2 , 5 ) * 10;
+  d.initUD = rnd( 0 , 1 ) ? rnd( 1 , 4 ) : - rnd( 0 , 4 );
+  d.initP = rnd( 2 , 5 ) * 10;
+  d.minUp = rnd( 1 , 3 );
+  d.minDown = rnd( 1 , 3 );
+  d.modT = rnd( 2 , 4 );
+  d.initMod = rnd( 1 , int( d.modT ) );
+  d.L = rnd( 1 , 3 );
+  if( rnd( 0 , 1 ) )
+   d.Bv = rnd( 1 , 3 );
+  if( rnd( 0 , 1 ) ) {
+   d.day = rnd( 2 , 4 );
+   d.C = rnd( 0 , 2 );
+   d.V = rnd( 0 , 2 );
+   }
+  if( rnd( 0 , 1 ) ) {
+   d.mru = rnd( 0 , int( d.ru ) );
+   d.mrd = rnd( 0 , int( d.rd ) );
+   }
+  if( rnd( 0 , 2 ) == 0 )
+   d.bands = { 25 , 38 };
+  if( rnd( 0 , 2 ) == 0 ) {
+   d.thr = 30;
+   d.dcost = rnd( 0 , 20 );
+   if( d.day )
+    d.A = rnd( 0 , 1 );
+   }
+  if( rnd( 0 , 1 ) )
+   d.downc = rnd( 1 , 10 );
+  for( Index t = 0 ; t < d.T ; ++t ) {
+   d.lin.push_back( rnd( -8 , 4 ) );
+   d.cnst.push_back( rnd( 0 , 99 ) );
+   d.suc.push_back( rnd( 0 , 150 ) );
+   }
+  if( rnd( 0 , 1 ) )
+   d.quad.assign( d.T , 0.01 * rnd( 0 , 4 ) );
+  if( rnd( 0 , 4 ) == 0 ) {
+   d.av.assign( d.T , 1 );
+   d.av[ rnd( 0 , int( d.T ) - 1 ) ] = 0;
+   }
+  const auto what = "base DP, random rules " + std::to_string( i );
+
+  NuclearUnitBlock * nub = nullptr;
+  try {
+   nub = new_rules_NU( d );
+   generate_from_file( nub , "TUBCfg-T.txt" );
+   }
+  catch( std::exception & ) {   // data that NuclearUnitBlock refuses
+   delete nub;
+   continue;
+   }
+  const double v = rules_DP_value( nub );
+  if( std::isnan( v ) ) {       // rules that the DP Solvers refuse
+   delete nub;
+   continue;
+   }
+  ++done;
+  const auto ms = milp_solver( ! d.quad.empty() );
+  if( ! ms.empty() ) {
+   const auto vm = milp_value( nub , ms );
+   check( ( vm == v ) || close( vm , v ) , what + ": " + ms + " gives " +
+          str( vm ) + " and the DP " + str( v ) );
+   }
+  for( const auto & sn : NUCLEAR_DP )
+   if( sn != NUCLEAR_DP.front() )
+    check_DP( nub , sn , v , what );
+  if( v < INF ) {
+   // the parallel variants against the serial ones: the economic
+   // dispatches on threads, and the batch A* on 8 threads against A*
+   const auto x0 = nuclear_DP_schedule( nub , "NuclearUnitDPSolver" );
+   const auto x2 = nuclear_DP_schedule( nub , "NuclearUnitDPSolver/b2" );
+   for( const auto & sn : NUCLEAR_DP ) {
+    // "Name/k" against Name, "Name/b2/j" against "Name/b2"
+    const bool b = ( sn.find( "/b" ) != std::string::npos );
+    if( std::count( sn.begin() , sn.end() , '/' ) == ( b ? 2 : 1 ) ) {
+     const auto & xr = b ? x2 : x0;
+     const auto x = nuclear_DP_schedule( nub , sn );
+     bool same = ( x.size() == xr.size() );
+     for( std::size_t k = 0 ; same && ( k < x.size() ) ; ++k )
+      same = std::abs( x[ k ] - xr[ k ] ) <= 1e-9;
+     check( same , what + ", " + sn + ": the schedule is not that of the "
+            "serial NuclearUnitDPSolver" + ( b ? "/b2" : "" ) );
+     }
+    }
+   }
+  delete nub;
+  }
+ check( done >= 20 , "base DP: only " + std::to_string( done ) +
+        " random units with the rules are solved" );
+
+ // (iii) the Solvers attached follow the changes- - - - - - - - - - - - - -
+ TUData d;
+ d.nuclear = true;
+ d.T = 6;
+ d.minP = 2;
+ d.maxP = 10;
+ d.ru = d.rd = 4;
+ d.su = d.sd = 8;
+ d.initUD = 3;
+ d.initP = 6;
+ d.minUp = d.minDown = 2;
+ d.modT = 3;
+ d.initMod = 2;
+ d.mru = d.mrd = 1;
+ d.bands = { 4 , 7 };
+ d.lin = { -3 , 2 , -4 , 1 , -2 , 3 };
+ d.cnst.assign( d.T , 4 );
+ d.suc.assign( d.T , 5 );
+ d.prho.assign( d.T , 0.2 );
+ d.prc.assign( d.T , -1 );
+ const auto ms = milp_solver();
+ SimpleConfiguration< double > tol( 1e-7 );
+ {
+  auto tub = new_TU( d );
+  generate_all( tub );
+  auto nub = static_cast< NuclearUnitBlock * >( tub );
+  std::vector< Solver * > dps;
+  for( const auto & sn : NUCLEAR_DP ) {
+   dps.push_back( new_DP( sn ) );
+   tub->register_Solver( dps.back() );
+   }
+  const auto resolve = [ & ]( const std::string & when ) {
+   const auto what = "base DP, " + when;
+   const double ref = nuclear_DP_value( nub );
+   if( ! ms.empty() ) {
+    const auto vm = milp_value( tub , ms );
+    check( ( std::isnan( ref ) && ( vm == INF ) ) || close( vm , ref ) ,
+           what + ": " + ms + " gives " + str( vm ) + " and the DP " +
+           str( ref ) );
+    }
+   for( std::size_t i = 0 ; i < dps.size() ; ++i ) {
+    int st = Solver::kError;
+    try {
+     st = dps[ i ]->compute();
+     }
+    catch( std::exception & e ) {
+     check( false , what + ", " + NUCLEAR_DP[ i ] + ": throws " + e.what() );
+     continue;
+     }
+    if( std::isnan( ref ) ) {
+     check( st == Solver::kInfeasible , what + ", " + NUCLEAR_DP[ i ] +
+            ": infeasible expected, status " + std::to_string( st ) );
+     continue;
+     }
+    check( ( st == Solver::kOK ) && close( dps[ i ]->get_ub() , ref ) ,
+           what + ", " + NUCLEAR_DP[ i ] + ": the warm value " +
+           str( dps[ i ]->get_ub() ) + " instead of " + str( ref ) );
+    if( st == Solver::kOK ) {
+     auto sol = dps[ i ]->get_Solution();
+     check( sol && tub->is_sol_feasible( sol , & tol ) ,
+            what + ", " + NUCLEAR_DP[ i ] + ": the Solution is not "
+            "feasible" );
+     delete sol;
+     }
+    }
+   };
+  resolve( "at the start" );
+
+  std::vector< double > val = { 3 , -5 , 2 };
+  tub->set_linear_term( Block::MF_dbl_sp( val ) , Range( 1 , 4 ) );
+  resolve( "linear term changed" );
+
+  val.assign( d.T , -2.5 );
+  tub->set_primary_spinning_reserve_cost( Block::MF_dbl_sp( val ) ,
+                                          Range( 0 , d.T ) );
+  resolve( "reserve price changed" );
+
+  // within the band of the initial output, (4,7], as the NuclearUnitBlock
+  // does not let it move to another band after its rows are generated
+  val = { 5 };
+  tub->set_initial_power( Block::MF_dbl_sp( val ) , Range( 0 , 1 ) );
+  resolve( "InitialPower changed" );
+
+  // at least the start-up limit over the maximum power, which the
+  // ThermalUnitBlock requires of the operational bounds
+  val = { 0.8 };
+  tub->set_availability( Block::MF_dbl_sp( val ) , Range( 2 , 3 ) );
+  resolve( "availability changed" );
+
+  auto u = tub->get_commitment( 0 );
+  u[ 3 ].set_value( 0 );
+  u[ 3 ].is_fixed( true );
+  resolve( "commitment fixed off at 3" );
+  u[ 3 ].is_fixed( false );
+  u[ 4 ].set_value( 1 );
+  u[ 4 ].is_fixed( true );
+  resolve( "commitment fixed on at 4" );
+  u[ 4 ].is_fixed( false );
+
+  if( auto m = nub->get_modulation() ) {
+   for( double mv : { 1.0 , 0.0 } ) {
+    m[ 1 ].set_value( mv );
+    m[ 1 ].is_fixed( true );
+    resolve( "modulation fixed to " + str( mv ) + " at 1" );
+    m[ 1 ].is_fixed( false );
+    }
+   resolve( "modulation freed" );
+   }
+  else
+   check( false , "base DP: no modulation Variable" );
+
+  for( auto s : dps )
+   tub->unregister_Solver( s , true );
+  delete tub;
+  }
+
+ // (iv) InitUpDownTime before the generation - - - - - - - - - - - - - - -
+ {
+  auto tub = new_TU( d );
+  auto nub = static_cast< NuclearUnitBlock * >( tub );
+  std::vector< Solver * > dps;
+  for( const auto & sn : NUCLEAR_DP ) {
+   dps.push_back( new_DP( sn ) );
+   tub->register_Solver( dps.back() );
+   dps.back()->compute();
+   }
+  std::vector< int > ud = { -3 };
+  tub->set_init_updown_time( Block::MF_int_sp( ud ) , Range( 0 , 1 ) );
+  const double ref = nuclear_DP_value( nub );
+  for( std::size_t i = 0 ; i < dps.size() ; ++i ) {
+   const auto st = dps[ i ]->compute();
+   check( ( st == Solver::kOK ) && close( dps[ i ]->get_ub() , ref ) ,
+          "base DP, InitUpDownTime changed, " + NUCLEAR_DP[ i ] +
+          ": the warm value " + str( dps[ i ]->get_ub() ) + " instead of " +
+          str( ref ) );
+   }
+  for( auto s : dps )
+   tub->unregister_Solver( s , true );
+  delete tub;
+  }
+
+ // (v) three copies- - - - - - - - - - - - - - - - - - - - - - - - - - - -
+ {
+  auto one = new_TU( d );
+  const double v1 = nuclear_DP_value( static_cast< NuclearUnitBlock * >(
+                                                                  one ) );
+  delete one;
+  auto tub = new_TU( d );
+  tub->replicate( 3 );
+  generate_all( tub );
+  check_all_DP( tub , v1 , "base DP, three copies" );
+  delete tub;
+  }
+
+ // (vi) the inverted domain at 0- - - - - - - - - - - - - - - - - - - - - -
+ {
+  TUData z;
+  z.nuclear = true;
+  z.T = 3;
+  z.minP = 10;
+  z.maxP = 50;
+  z.ru = z.rd = 10;
+  z.su = z.sd = 40;
+  z.mru = z.mrd = 10;
+  z.initP = 70;
+  z.initUD = 5;
+  z.lin = { -1 , -1 , -1 };
+  auto tub = new_TU( z );
+  for( const auto & sn : NUCLEAR_DP ) {
+   auto slv = new_DP( sn );
+   tub->register_Solver( slv );
+   int st = Solver::kError;
+   try {
+    st = slv->compute();
+    }
+   catch( std::exception & ) {}   // the unit may be refused as data
+   check( st != Solver::kOK , "base DP, inverted domain at 0, " + sn +
+          ": status " + std::to_string( st ) );
+   tub->unregister_Solver( slv , true );
+   }
+  delete tub;
+  }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -19056,9 +20815,12 @@ static void test_conversion_design_ext( void )
 /*--------------------------------------------------------------------------*/
 /* A unit or a network written to an image and read back, as the
  * InvestmentFunction does to simulate on a copy of an SDDPBlock: the image
- * of the copy is the image of the Block, and each datum the Block was read
- * with is in it (the reference schedule, FixToMaximum, the bounds of the
- * reactive power, the constants of the lines). */
+ * of the copy has the content of the image of the Block, and each datum the
+ * Block was read with is in it (the reference schedule, FixToMaximum, the
+ * bounds of the reactive power, the constants of the lines). The images are
+ * compared by their content, not byte by byte, since the bytes that the
+ * netCDF-C and HDF5 libraries leave unwritten in an image (e.g., in its
+ * padding [see NcMemFile]) need not be the same in two of them. */
 
 static bool image_has( const netCDF::NcGroup & g , const std::string & name )
 {
@@ -19084,8 +20846,12 @@ static void round_trip( Block * b , const std::string & what ,
   if( ! c )
    return;
   c->Block::serialize( second );
-  check( first == second , what + ": the image of the copy differs" );
   NcMemFile f( first );
+  NcMemFile f2( second );
+  std::string why;
+  // why is filled by same_group(), before the message is made
+  const bool same = same_group( f , f2 , why );
+  check( same , what + ": the image of the copy differs, " + why );
   for( const auto & n : names )
    check( image_has( f , n ) , what + ": " + n + " is not written" );
   }
@@ -19317,6 +21083,268 @@ static void test_scale_design_guard( void )
 
 /*--------------------------------------------------------------------------*/
 
+/*--------------------------------------------------------------------------*/
+/* The balance rows of an ACNetworkBlock and of an ECNetworkBlock in the
+ * father, asked by NetworkBlock::set_balance_in_father() before the
+ * abstract representation is generated: the network has neither node
+ * injections (the reactive ones of the AC included) nor their bounds nor
+ * its balance rows, get_balance_constraint_coefficients() gives each node
+ * injection as the other terms of its balance with their constant, the
+ * demand, and a change of the demand calls the father back with the
+ * interval and the node. That the values are those of the full model is
+ * checked by batch-ac and batch-ec, which compare the two. */
+
+static void test_balance_in_father_networks( void )
+{
+ // the group of the EC, written when it is read, since new_group() makes
+ // a new file and the group of the previous one is no longer there
+ auto ec_group = []() {
+  auto g = new_group( "EC" , true );
+  g.putAtt( "type" , "ECNetworkBlock" );
+  auto I = g.addDim( "NumberIntervals" , 2 );
+  auto N = g.addDim( "NumberNodes" , 2 );
+  put( g , "BuyPrice" , I , { 3 , 4 } );
+  put( g , "SellPrice" , I , { 1 , 1 } );
+  put( g , "PeakTariff" , 2 );
+  put( g , "ActiveDemand" , { I , N } , { 5 , 6 , 7 , 8 } );
+  return( g );
+  };
+
+ for( const bool ac : { true , false } ) {
+  const std::string what = std::string( "balance in the father, " ) +
+			   ( ac ? "ACNetworkBlock" : "ECNetworkBlock" );
+  try {
+   std::unique_ptr< NetworkBlock > nb( dynamic_cast< NetworkBlock * >(
+	      Block::new_Block( ac ? write_AC_line( { } ) : ec_group() ) ) );
+   if( ! nb ) {
+    check( false , what + ": not read" );
+    continue;
+    }
+   std::vector< std::tuple< Index , Index , bool > > calls;
+   nb->set_balance_in_father( [ & ]( Index i , Index n , bool r ) {
+    calls.emplace_back( i , n , r );
+    } );
+   generate_all( nb.get() );
+
+   check( nb->balance_in_father() , what + ": not accepted" );
+   check( ( ! nb->get_node_injection( 0 ) ) &&
+	  ( ! nb->get_reactive_node_injection( 0 ) ) &&
+	  ( nb->get_node_injection_bounds().num_elements() == 0 ) ,
+	  what + ": the node injections or their bounds are there" );
+   const std::string rows = ac ? "AC_power_flow_injection"
+			       : "Power_Balance_Const_Network";
+   check( ! nb->get_static_constraint_v< FRowConstraint >( rows ) &&
+	  ! nb->get_static_constraint< FRowConstraint , 2 >( rows ) ,
+	  what + ": the balance rows are there" );
+   if( ac )
+    check( static_cast< ACNetworkBlock * >( nb.get()
+		      )->get_reactive_node_injection_bounds().empty() ,
+	   what + ": the bounds of the reactive injections are there" );
+
+   // node 1 of the AC: W_11 and the two lines, line 0 ending there and
+   // line 1 starting there, with coefficient 1 (the scaling factor is 1),
+   // demand 2 and reactive demand 0.5; node 1 at interval 1 of the EC:
+   // P^+ - P^-, demand 8
+   std::vector< NetworkBlock::InjectionTerm > terms;
+   double h = 0;
+   bool ok = nb->get_balance_constraint_coefficients( ac ? 0 : 1 , 1 ,
+						      false , terms , h );
+   Index ones = 0;
+   for( const auto & term : terms )
+    ones += ( term.second == 1 );
+   check( ok && ( terms.size() == ( ac ? 3 : 2 ) ) &&
+	  ( ones == ( ac ? 2 : 1 ) ) && ( h == ( ac ? 2 : 8 ) ) ,
+	  what + ": the active node injection of node 1 is not the other "
+	  "terms of its balance and its demand" );
+   ok = nb->get_balance_constraint_coefficients( 0 , 1 , true , terms , h );
+   check( ac ? ( ok && ( terms.size() == 3 ) && ( h == 0.5 ) ) : ( ! ok ) ,
+	  what + ": the reactive node injection of node 1" );
+
+   std::vector< double > d = { 12 };
+   nb->set_active_demand( Block::MF_dbl_sp( d ) ,
+			  Subset( { ac ? Index( 2 ) : Index( 3 ) } ) , true ,
+			  eModBlck , eModBlck );
+   const auto want = ac ? std::make_tuple( Index( 0 ) , Index( 2 ) , false )
+			: std::make_tuple( Index( 1 ) , Index( 1 ) , false );
+   check( ( calls.size() == 1 ) && ( calls[ 0 ] == want ) ,
+	  what + ": a change of the demand does not call the father back "
+	  "with its interval and node" );
+   ok = nb->get_balance_constraint_coefficients( ac ? 0 : 1 , ac ? 2 : 1 ,
+						 false , terms , h );
+   check( ok && ( h == 12 ) , what + ": the constant is not the new "
+	  "demand" );
+   }
+  catch( std::exception & e ) {
+   check( false , what + ": throws " + e.what() );
+   }
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The balance rows of the network in UCBlock: a UCBlock of 3 nodes on a
+ * cycle of lines with susceptance, the line 0-1 congested, slack units of
+ * different costs at the nodes and a free intermittent unit, is solved as
+ * an LP with the DCNetworkBlock in the KIRCHHOFF formulation, first with
+ * its own node balances and then with the bit 0 of the
+ * SimpleConfiguration< int > of UCBlock, which puts them in the rows (1) of
+ * UCBlock. Then the network has no node injection and no node balance,
+ * and the value, the duals of the rows (1) (the prices of the nodes) and
+ * the node injections of the Solution of the network are the same, also
+ * after a change of the demand of a node set on the network. */
+
+static void test_balance_in_father( void )
+{
+ const auto sname = milp_solver();
+ if( sname.empty() ) {
+  std::cout << "balance in UCBlock: no :MILPSolver, skipped" << std::endl;
+  return;
+  }
+
+ auto g = new_group( "UC" , true );
+ g.putAtt( "type" , "UCBlock" );
+ auto T = g.addDim( "TimeHorizon" , 2 );
+ g.addDim( "NumberUnits" , 4 );
+ auto N = g.addDim( "NumberNodes" , 3 );
+ auto L = g.addDim( "NumberLines" , 3 );
+ auto G = g.addDim( "NumberElectricalGenerators" , 4 );
+ put_int( g , "StartLine" , L , { 0 , 1 , 0 } );
+ put_int( g , "EndLine" , L , { 1 , 2 , 2 } );
+ put( g , "LineSusceptance" , L , { 1 , 1 , 1 } );
+ put( g , "MinPowerFlow" , L , { -3 , -50 , -50 } );
+ put( g , "MaxPowerFlow" , L , { 3 , 50 , 50 } );
+ put( g , "ActivePowerDemand" , { N , T } , { 2 , 3 , 8 , 6 , 5 , 9 } );
+ put_int( g , "GeneratorNode" , G , { 0 , 1 , 2 , 2 } );
+ const std::vector< double > cost = { 10 , 30 , 1000 };
+ for( Index u = 0 ; u < 3 ; ++u ) {
+  auto ug = g.addGroup( "UnitBlock_" + std::to_string( u ) );
+  ug.putAtt( "type" , "SlackUnitBlock" );
+  put( ug , "MaxPower" , T , { 100 , 100 } );
+  put( ug , "ActivePowerCost" , T , { cost[ u ] , cost[ u ] } );
+  }
+ auto ug = g.addGroup( "UnitBlock_3" );
+ ug.putAtt( "type" , "IntermittentUnitBlock" );
+ put( ug , "MaxPower" , T , { 4 , 2 } );
+
+ struct Result {
+  double value = std::numeric_limits< double >::quiet_NaN();
+  double changed = std::numeric_limits< double >::quiet_NaN();
+  std::vector< double > duals , injections;
+  };
+
+ auto solve = [ & ]( bool in_father , Result & r ) {
+  std::unique_ptr< UCBlock > uc( dynamic_cast< UCBlock * >(
+						 Block::new_Block( g ) ) );
+  if( ! uc )
+   return( std::string( "not read" ) );
+  SimpleConfiguration< int > father( 1 );
+  uc->generate_abstract_variables( in_father ? & father : nullptr );
+  uc->generate_abstract_constraints();
+  uc->generate_objective();
+
+  auto net = uc->get_network_block( 0 );
+  if( net->balance_in_father() != in_father )
+   return( std::string( "balance_in_father() is " ) +
+	   ( in_father ? "false" : "true" ) );
+  if( in_father &&
+      ( net->get_node_injection( 0 ) ||
+	net->get_static_constraint_v< FRowConstraint >(
+					       "KIRCHHOFF_node_balance" ) ) )
+   return( std::string( "the network still has its node injections or "
+			"its node balances" ) );
+
+  auto bsc = new BlockSolverConfig( 1 );
+  bsc->add_ComputeConfig( std::string( sname ) , nullptr );
+  bsc->apply( uc.get() );
+  bsc->clear();
+  auto slv = static_cast< CDASolver * >(
+				    uc->get_registered_solvers().front() );
+  const auto par = slv->int_par_str2idx( "intLogVerb" );
+  if( par < Inf< Solver::idx_type >() )
+   slv->set_par( par , 0 );
+
+  if( ( slv->compute( false ) != Solver::kOK ) ||
+      ( ! slv->has_dual_solution() ) )
+   return( std::string( "not solved" ) );
+  slv->get_var_solution();
+  slv->get_dual_solution();
+  r.value = slv->get_var_value();
+  const auto & rows = uc->get_node_injection_constraints();
+  for( Index t = 0 ; t < 2 ; ++t )
+   for( Index n = 0 ; n < 3 ; ++n )
+    r.duals.push_back( rows[ t ][ n ].get_dual() );
+  for( Index t = 0 ; t < 2 ; ++t ) {
+   auto sol = static_cast< NetworkBlockSolution * >(
+		    uc->get_network_block( t )->get_Solution( nullptr ) );
+   for( Index n = 0 ; n < 3 ; ++n )
+    r.injections.push_back( sol->get_node_injection()[ 0 ][ n ] );
+   delete sol;
+   }
+
+  // the demand of node 2 at the first instant, set on the network
+  std::vector< double > d = { 12 };
+  net->set_active_demand( Block::MF_dbl_sp( d ) , Subset( { 2 } ) , true ,
+			  eModBlck , eModBlck );
+  if( slv->compute( false ) != Solver::kOK )
+   return( std::string( "not solved after the change of the demand" ) );
+  r.changed = slv->get_var_value();
+  return( std::string() );
+  };
+
+ Result full , father;
+ for( auto [ in_father , r ] : { std::pair< bool , Result * >( false ,
+							       & full ) ,
+				 std::pair< bool , Result * >( true ,
+							       & father ) } ) {
+  const auto what = std::string( "balance " ) +
+		    ( in_father ? "in UCBlock" : "in the network" );
+  try {
+   const auto err = solve( in_father , *r );
+   check( err.empty() , what + ": " + err );
+   }
+  catch( std::exception & e ) {
+   check( false , what + ": throws " + e.what() );
+   }
+  }
+
+ const std::string what = "balance in UCBlock";
+ check( close( full.value , father.value ) , what + ": value " +
+	str( father.value ) + " instead of " + str( full.value ) );
+ check( close( full.changed , father.changed ) , what + ", demand changed "
+	"on the network: value " + str( father.changed ) + " instead of " +
+	str( full.changed ) );
+ bool same = ( full.duals.size() == father.duals.size() ) &&
+	     ( full.injections.size() == father.injections.size() );
+ for( Index i = 0 ; same && ( i < full.duals.size() ) ; ++i )
+  same = close( full.duals[ i ] , father.duals[ i ] );
+ check( same , what + ": the duals of the rows (1) are not those of the "
+	"full model" );
+ same = full.injections.size() == father.injections.size();
+ for( Index i = 0 ; same && ( i < full.injections.size() ) ; ++i )
+  same = close( full.injections[ i ] , father.injections[ i ] );
+ check( same , what + ": the node injections of the Solution are not those "
+	"of the full model" );
+
+ // the BlockConfig asks for it, and the Variable of the network are
+ // generated before those of UCBlock, as a Solver attached to the network
+ // does: the network still leaves its balance rows to UCBlock
+ {
+  std::unique_ptr< UCBlock > uc( dynamic_cast< UCBlock * >(
+						 Block::new_Block( g ) ) );
+  BlockConfig bc;
+  bc.f_static_variables_Configuration = new SimpleConfiguration< int >( 1 );
+  bc.apply( uc.get() );
+  auto net = uc->get_network_block( 0 );
+  net->generate_abstract_variables();
+  uc->generate_abstract_variables();
+  uc->generate_abstract_constraints();
+  check( net->balance_in_father() && ( ! net->get_node_injection( 0 ) ) ,
+	 what + ", network generated first: the network keeps its node "
+	 "injections" );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
 int main( int argc , char ** argv )
 {
  // --power-limits: only the test of the power limits, with the options
@@ -19345,6 +21373,7 @@ int main( int argc , char ** argv )
   test_DP_random_linear();
   test_DP_random_quadratic();
   test_DP_fixed();
+  test_DP_design();
   test_DP_set_min_up_down();
   test_DP_clamped_min_up_down();
   test_DP_nuclear();
@@ -19359,6 +21388,7 @@ int main( int argc , char ** argv )
   test_thermal_reserve_cost();
   test_thermal_reserve_t0();
   test_thermal_DP_two_rewarded_reserves();
+  test_thermal_DP_domain_and_shutdown();
   test_thermal_DP_availability();
   test_thermal_power_limits_change();
   test_thermal_reactive_bounds();
@@ -19395,8 +21425,15 @@ int main( int argc , char ** argv )
   test_scale_design_guard();
   test_net_OTS_cost();
   test_net_negative_cost();
-  test_net_cost_solution();
+  test_net_unpriced_cost();
+  test_net_cost_flip();
+  test_net_angles();
+  test_net_cost_solution( -1 , -1 );
+  test_net_cost_solution( -1 , 0 );
+  test_net_cost_solution( 0 , 0 );
   test_net_dual_prices();
+  test_balance_in_father();
+  test_balance_in_father_networks();
   test_net_no_lines();
   test_net_hyperarc_susceptance();
   test_RT_UCBlock();
@@ -19467,6 +21504,7 @@ int main( int argc , char ** argv )
   test_network_constants_UCBlock();
   test_dual_signs_UCBlock();
   test_carriers_UCBlock();
+  test_R3_copy();
   test_carriers_conversion_outputs();
   test_node_injection_bounds();
   test_zone_rows_two_nodes();
@@ -19502,6 +21540,10 @@ int main( int argc , char ** argv )
   test_battery_design_ub();
   test_battery_design_zero_max();
   test_battery_kappa_infinite_storage();
+  test_battery_kappa_noise_duals();
+  test_injection_bounds_infinite_store();
+  test_infinite_bounds_elsewhere();
+  test_design_infinite_refused();
 
   test_nuclear_forms_DP();
   test_nuclear_forms_LP_chain();
@@ -19514,6 +21556,7 @@ int main( int argc , char ** argv )
   test_nuclear_is_feasible_tolerance();
   test_nuclear_DP_sliver_states();
   test_nuclear_DP_bounding();
+  test_nuclear_base_DP();
 
   test_conversion_reduction_thermal();
   test_conversion_hull();

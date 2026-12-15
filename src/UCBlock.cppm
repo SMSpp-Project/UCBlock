@@ -15,29 +15,11 @@
  * This file is written by SMS++/cmake/smspp_module_exports.py, which reads
  * the names from the AST of the headers: it is not to be edited by hand.
  *
- * \author Antonio Frangioni \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
- * \author Ali Ghezelsoflu \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
- * \author Rafael Durbano Lobato \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
- * \author Kostas Tavlaridis-Gyparakis \n
- *         Dipartimento di Informatica \n
- *         Universita' di Pisa \n
- *
  * \author Donato Meoli \n
  *         Dipartimento di Informatica \n
  *         Universita' di Pisa \n
  *
- * \copyright &copy; by Antonio Frangioni, Ali Ghezelsoflu,
- *                      Rafael Durbano Lobato, Kostas Tavlaridis-Gyparakis,
- *                      Donato Meoli
+ * \copyright &copy; by Donato Meoli
  */
 /*--------------------------------------------------------------------------*/
 /*------------------------- GLOBAL MODULE FRAGMENT -------------------------*/
@@ -52,6 +34,7 @@ module;
 #include "ECNetworkBlock.h"
 #include "HydroSystemUnitBlock.h"
 #include "IntermittentUnitBlock.h"
+#include "NuclearUnitDPSolver.h"
 #include "NuclearUnitExtDPSolver.h"
 #include "OTSNetworkBlock.h"
 #include "SlackUnitBlock.h"
@@ -130,6 +113,9 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::NetworkBlockSolution;
  using SMSpp_di_unipi_it::deserialize_local_dim;
 
+ // NuclearRules.h
+ using SMSpp_di_unipi_it::NuclearRules;
+
  // NuclearUnitBlock.h
  using SMSpp_di_unipi_it::NuclearUnitBlock;
  using SMSpp_di_unipi_it::NuclearUnitBlockMod;
@@ -137,8 +123,14 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::NuclearUnitBlockSbstMod;
  using SMSpp_di_unipi_it::NuclearUnitBlockSolution;
 
+ // NuclearUnitDPSolver.h
+ using SMSpp_di_unipi_it::NuclearUnitDPSolver;
+
  // NuclearUnitExtDPSolver.h
  using SMSpp_di_unipi_it::NuclearUnitExtDPSolver;
+
+ // NuclearUnitRules.h
+ using SMSpp_di_unipi_it::NuclearUnitRules;
 
  // OTSNetworkBlock.h
  using SMSpp_di_unipi_it::OTSNetworkBlock;

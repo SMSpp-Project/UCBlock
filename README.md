@@ -2,9 +2,12 @@
 
 [![Pipeline](https://gitlab.com/smspp/ucblock/badges/develop/pipeline.svg)](https://gitlab.com/smspp/ucblock/-/pipelines?ref=develop)
 [![Release](https://gitlab.com/smspp/ucblock/-/badges/release.svg)](https://gitlab.com/smspp/ucblock/-/releases)
-[![Documentation](https://img.shields.io/badge/docs-Doxygen-blue)](https://smspp.gitlab.io/smspp-project/)
+[![Doxygen](https://img.shields.io/badge/docs-Doxygen-blue)](https://smspp.gitlab.io/smspp-project/)
+[![Sphinx](https://img.shields.io/badge/docs-Sphinx-blue)](https://smspp.gitlab.io/smspp-project/sphinx/api/UCBlock/index.html)
+[![Manual](https://img.shields.io/badge/docs-Manual-blue)](https://smspp.gitlab.io/smspp-project/manual/)
 [![C++ Standard](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://en.cppreference.com/w/cpp/20)
 [![License: LGPL v3](https://img.shields.io/badge/License-LGPL_v3-blue.svg)](https://www.gnu.org/licenses/lgpl-3.0)
+[![Platforms](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](https://github.com/SMSpp-Project/smspp-project/actions/workflows/platforms.yml)
 
 A SMS++ module for modeling Unit Commitment (UC) problems in electrical power
 production.
@@ -39,8 +42,8 @@ network of a carrier may have lines with a design, as that of the
 electricity. Other kinds of units
 and networks can easily be added, and specialised solution methods for certain
 units (e.g., `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` for
-`ThermalUnitBlock`, `NuclearUnitExtDPSolver` for `NuclearUnitBlock`) can be
-developed.
+`ThermalUnitBlock`, `NuclearUnitDPSolver` and `NuclearUnitExtDPSolver` for
+`NuclearUnitBlock`) can be developed.
 
 
 ## Getting started
@@ -56,6 +59,14 @@ SMS++ lists. What follows is about building it yourself.
 ### Requirements
 
 - [SMS++ core library](https://gitlab.com/smspp/smspp)
+- The headers of [PBeFS](https://github.com/dmeoli/PBeFS) and of
+  [ADS](https://github.com/dmeoli/ADS) (`ThermalUnitDPSolver` runs its
+  economic dispatches in parallel on a pool of threads of ADS): CMake
+  downloads their sources, without building them, at the commit of PBeFS
+  that `UCB_PBEFS_COMMIT` gives and at the commit of ADS that PBeFS pins,
+  unless `FETCHCONTENT_SOURCE_DIR_PBEFS` and `FETCHCONTENT_SOURCE_DIR_ADS`
+  give their sources or installations; the makefiles find them at
+  `PBeFS_ROOT` and `ADS_ROOT`.
 
 ### Build and install with CMake
 
@@ -118,7 +129,7 @@ default location, it should only be necessary to create the
 `../extlib/makefile-paths` out of the `extlib/makefile-default-paths-*` for
 your OS `*` and edit the relevant bits (commenting out all the rest).
 
-Check the [SMS++ installation wiki](https://gitlab.com/smspp/smspp-project/-/wikis/Customize-the-configuration#location-of-required-libraries)
+Check the [SMS++ installation wiki](https://gitlab.com/smspp/smspp-project/-/wikis/Customize-the-configuration#location-of-external-libraries)
 for further details.
 
 
@@ -140,7 +151,9 @@ This builds the following folders:
 
 - [data/nc4/1UC_Data](data/nc4/1UC_Data), which contains instances of the
   single-unit thermal UC problem, `ThermalUnitBlock`, useful to test
-  specialised approaches such as the `ThermalUnitDPSolver` for
+  specialised approaches such as the `ThermalUnitDPSolver`, and of the
+  nuclear one, `NuclearUnitBlock`, among which, in `edf`, the test `Block`s
+  of the nuclear unit of EDF
 
 - [data/nc4/EC_Data](data/nc4/EC_Data), which contains instances of UC
   related to the optimal design of Energy Communities (and hence in
@@ -210,6 +223,12 @@ conduct, and the process for submitting merge requests to us.
   Dipartimento di Informatica  
   Università di Pisa
 
+### Previous Lead Authors and Contributors
+
+- **Tiziano Bacci**  
+  Istituto di Analisi dei Sistemi ed Informatica "A. Ruberti"  
+  Consiglio Nazionale delle Ricerche
+
 - **Rafael Durbano Lobato**  
   Dipartimento di Informatica  
   Università di Pisa
@@ -219,19 +238,13 @@ conduct, and the process for submitting merge requests to us.
   e delle Costruzioni  
   Università di Pisa
 
-### Previous Contributors
-
 - **Ali Ghezelsoflu**  
   Dipartimento di Informatica  
   Università di Pisa
 
-- **Niccolo' Iardella**  
+- **Niccolò Iardella**  
   Dipartimento di Informatica  
   Università di Pisa
-
-- **Tiziano Bacci**  
-  Istituto di Analisi dei Sistemi ed Informatica "A. Ruberti"  
-  Consiglio Nazionale delle Ricerche
 
 
 ## License

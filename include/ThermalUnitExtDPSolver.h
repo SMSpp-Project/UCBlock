@@ -6,6 +6,15 @@
  * single-unit commitment problem of a ThermalUnitBlock by a dynamic program
  * whose on-states are indexed by the length of the current on-run, while the
  * off-states are collapsed into one value per instant (and per label).
+ * It is the run-length reorganization, with its domination, of
+ *
+ *   R. H. Wuijts, M. van den Akker and M. van den Broek, "An improved
+ *   algorithm for single-unit commitment with ramping limits", Electric
+ *   Power Systems Research 190, 106720, 2021,
+ *
+ * of the dynamic program of ThermalUnitDPSolver, extended to the spinning
+ * reserves, the reactive power, the design variable and the labels of the
+ * units derived from ThermalUnitBlock.
  *
  * We solve the problem of ThermalUnitDPSolverBase, i.e., that of the rows of
  * ThermalUnitBlock::generate_abstract_constraints(). In the file comment of
@@ -77,10 +86,18 @@
  * the cap of the reserve band of instant \f$ h \f$ lowered to
  * \f$ P^{sd}_{h+1} \f$; this requires recomputing (1) at \f$ h \f$ (or
  * adjusting (2), for \f$ \tau = 1 \f$) when a reserve cost is negative and
- * the cap is below \f$ P^{mx}_h \f$. The minimum in (1) is the transition (4)
+ * the cap is below \f$ P^{mx}_h \f$. The recomputation of a move is not
+ * needed when the minimum of the state it gives at \f$ h \f$ by (1), if the
+ * bounds have kept it, over \f$ [ P^{mn}_h , \min\{ P^{sd}_{h+1} , \bar{p}
+ * \} ] \f$, with \f$ \bar{p} = ( P^{mn}_h + P^{sd}_{h+1} ) / 2 \f$, is
+ * attained before the right end of the interval, or if \f$ P^{sd}_{h+1}
+ * \leq \bar{p} \f$: the band \f$ \min\{ p - P^{mn}_h , K - p \} \f$ is
+ * \f$ p - P^{mn}_h \f$ for both caps where \f$ p \leq \bar{p} \f$, hence
+ * there the two functions coincide, and a local minimum of the convex
+ * function recomputed is its minimum. The minimum in (1) is the transition (4)
  * of ThermalUnitDPSolverBase, computed by
- * ThermalUnitDPSolverBase::sliding_min_corr() (exactly, save for the parts
- * that it interpolates; see there). Note that the ramp terms of the reserve
+ * ThermalUnitDPSolverBase::sliding_min_corr(), exactly. Note that the ramp
+ * terms of the reserve
  * band are always those of the ramp of the step, also when the window of the
  * move is narrower. The second set in (4) is the shut-down at
  * \f$ h = t - \tau^- \f$ followed by \f$ \tau^- \f$ idle instants, which
@@ -136,14 +153,21 @@
  * discarded if another state \f$ ( \tau' , \ell' , F' ) \f$ at \f$ t \f$ has
  * \f$ F' \leq F \f$ everywhere on the domain of \f$ F \f$, a label
  * \f$ \ell' \f$ at least as good as \f$ \ell \f$ [see label_dominates()], and
- * either \f$ \tau , \tau' \geq \tau^+ \f$ or \f$ \tau' = \tau \f$ (or, if
- * trim_domination(), \f$ \tau' \geq \tau \f$). This rule is exact. In fact,
+ * either \f$ \tau , \tau' \geq \tau^+ \f$ or \f$ \tau' \geq \tau \f$ (also
+ * when \f$ \tau < \tau^+ \f$, i.e., an older run dominates a younger one
+ * that has not yet reached the minimum up time). This rule is exact. In fact,
  * the moves, the start-ups and the shut-downs out of a state depend only on
  * \f$ t \f$, on its label and on the power, and on the run-length only
  * through the condition \f$ \tau \geq \tau^+ \f$ of (3), which \f$ \tau' \f$
- * satisfies whenever \f$ \tau \f$ does. Furthermore, a label at least as good
- * allows any sequence of moves of the other one, landing in labels that are
- * again at least as good, and (1) is monotone in
+ * satisfies, at \f$ t \f$ and at every later instant of the run, whenever
+ * \f$ \tau \f$ does. The value (3) of a shut-down at \f$ t \f$, in which
+ * \f$ \widetilde F \f$ differs from \f$ F \f$ by a different amount for each
+ * state (by the start-up band for \f$ \tau = 1 \f$), is read before the
+ * domination at \f$ t \f$, which therefore only acts on the continuations
+ * of the run after \f$ t \f$. Furthermore, a label at least as good allows
+ * any sequence of moves of the other one, landing in labels that are again
+ * at least as good, and (1), as well as the recomputation of (1) in (3), is
+ * monotone in
  * \f$ F^{\tau-1,\ell}_{t-1} \f$. Hence, any completion of a schedule through
  * \f$ ( \tau , \ell , p ) \f$ is also a completion through
  * \f$ ( \tau' , \ell' , p ) \f$, at no greater cost, and the optimal value
@@ -164,9 +188,10 @@
  * would not be convex. A state is only compared with the states whose label
  * dominates its own and whose domain meets its own, which are the only ones
  * that can remove a part of it. The surviving states are typically few, and
- * therefore the method often runs in a time close to linear in \f$ T \f$;
- * however, in the worst case their number grows linearly with \f$ t \f$
- * (times the number of labels).
+ * therefore the time usually grows much slower than in the worst case (as
+ * about \f$ T^{1.7} \f$ on single units of 96 to 2976 periods, against
+ * about \f$ T^2 \f$ for ThermalUnitDPSolver); however, in the worst case
+ * their number grows linearly with \f$ t \f$ (times the number of labels).
  *
  * <b>Bounding.</b> Before the domination, the states are also pruned by
  * bounds, as in a branch-and-bound. Let
@@ -188,32 +213,97 @@
  * to the end, whose cost is at most
  * \f$ F( p ) + \sum_{ s > t' } f_s( p ) \f$ (if can_hold(), no instant after
  * \f$ t' \f$ is fixed off and \f$ P^{mn}_s \leq p \leq P^{mx}_s \f$ for all
- * \f$ s > t' \f$). Then a state at \f$ t \f$ with
+ * \f$ s > t' \f$). When only the costs have changed since the previous run,
+ * \f$ U \f$ starts from the cost of the schedule of that run at the current
+ * costs [see tag_cost()], the reward of the reserves left out: the schedule
+ * is still feasible, and the reward is not positive. Then a state at
+ * \f$ t \f$ with
  * \f$ \min_p F( p ) + L_t > U \f$ (up to the relative tolerance
  * \f$ 10^{-9} \f$) is removed. Since a schedule through it costs more than
  * \f$ U \f$, which is not smaller than the optimal value, the optimal value
  * (6) does not change. The argument is pointwise, and it would also allow to
  * cut the domain of a state to the sublevel set
- * \f$ \{ p : F( p ) \leq U - L_t \} \f$; this is not done, since the parts
- * of the transitions that are interpolated [see
- * ThermalUnitDPSolverBase::sliding_min_corr()] depend on the domain, and the
- * values of the states that survive would then change in the last digits,
- * for few states less. This
+ * \f$ \{ p : F( p ) \leq U - L_t \} \f$, which is not done. This
  * matters when the prices make the unit costly: a unit that stays off has
  * \f$ U \leq 0 \f$ from the first instant at which it can be off, and
- * \f$ L_t \f$ close to 0, so that almost no on-state survives. A derived
- * unit may refine \f$ L_t \f$ by a bound that depends on the label and on
- * the output [see completion_bound()]: once more than 256 on-states are
- * kept at an instant, prepare_completion_bound() is called, and from then on
- * a state is also removed when that bound, plus \f$ F \f$, exceeds
- * \f$ U \f$ at every point of its domain.
+ * \f$ L_t \f$ close to 0, so that almost no on-state survives.
+ *
+ * Moreover, \f$ L_t \f$ is refined by a bound that depends on the
+ * run-length of the state [see completion_bound()], the cost-to-go of a
+ * relaxation that keeps the commitment with its minimum up and down times,
+ * its start-up and shut-down costs and its fixings, and drops the ramps,
+ * i.e., the coupling between the outputs of different instants: an instant
+ * on costs
+ * \f[
+ *   \underline{c}^{on}_s = \min_{ P^{mn}_s \leq p \leq P^{mx}_s } \bigl(
+ *     f_s( p ) + g_s( p , \min\{ p - P^{mn}_s , P^{mx}_s - p \} ) \bigr) +
+ *     \min\{ 0 , \underline{c}^{mv}_s \}
+ * \f]
+ * (\f$ + \infty \f$ if the commitment is fixed off at \f$ s \f$) and an
+ * instant off costs 0. Let \f$ R_{T-1} = O_{T-1} = 0 \f$, \f$ O_s = 0 \f$
+ * for \f$ s \geq T \f$ and, backwards for \f$ k = T - 2 , \ldots , 0 \f$,
+ * \f{align*}{
+ *   R_k &= \min\bigl\{ \, \underline{c}^{on}_{k+1} + R_{k+1} \, , \;
+ *     c^{sd}_{k+1} + O_{k+\tau^-} \, \bigr\} \, , \\
+ *   O_k &= \min\Bigl\{ \, O_{k+1} \, , \; c^{su}_{k+1} + \sum_{ s = k + 1
+ *     }^{ e } \underline{c}^{on}_s + R_e \, \Bigr\} \, , \quad
+ *     e = \min\{ k + \tau^+ , T - 1 \} \, ,
+ * \f}
+ * where the shut-down is \f$ + \infty \f$ if the commitment is fixed on at
+ * one of \f$ k + 1 , \ldots , \min\{ k + \tau^- , T - 1 \} \f$, and so is
+ * \f$ O_{k+1} \f$ in the minimum if it is fixed on at \f$ k + 1 \f$. Then
+ * \f$ R_k \f$ is not larger than the cost of the instants after \f$ k \f$
+ * of any schedule that is on at \f$ k \f$ and may shut down after
+ * \f$ k \f$, and \f$ O_k \f$ than that of any schedule that is off at
+ * \f$ k \f$ and may start up at \f$ k + 1 \f$, since the reward of the
+ * reserves is not positive and not increasing in the band. A state
+ * \f$ ( \tau , \ell , F ) \f$ at \f$ t \f$ must stay on until its run
+ * reaches \f$ \tau^+ \f$, hence the cost of its completion is at least
+ * \f[
+ *   L_t( \tau ) = \sum_{ s = t + 1 }^{ k } \underline{c}^{on}_s + R_k \, ,
+ *   \quad k = \min\{ \, t + \max\{ 0 , \tau^+ - \tau \} \, , \, T - 1 \,
+ *   \} \, ,
+ * \f]
+ * which is not smaller than \f$ L_t \f$, since in the relaxation each
+ * instant costs at least its term in \f$ L_t \f$, and the state is
+ * removed if \f$ \min_p F( p ) + L_t( \tau ) > U \f$ (with the same
+ * tolerance, and \f$ L_t( \tau ) \f$ lowered by a bound on the rounding of
+ * its sums). The values \f$ R_k \f$ and \f$ O_k \f$ and the prefix sums of
+ * \f$ \underline{c}^{on}_s \f$ are computed in \f$ O( T ) \f$ at the first
+ * instant with more than intCBMinStates states to bound in a run (0 by
+ * default) [see prepare_completion_bound() and completion_bound_after()]; a
+ * derived unit may replace this bound by one that depends on its labels
+ * and on the output, by overriding them and completion_bound().
+ *
+ * Neither bound sees the ramps. Hence, from the first instant of a run at
+ * which more than intWCtgMinStates (4 by default) on-states are bounded,
+ * and unless intWCtg is 0, the bounding also uses the
+ * cost-to-go \f$ W^{on}_t \f$ of the relaxation of
+ * ThermalUnitDPSolverBase::build_ramp_ctg(), which keeps the ramps and the
+ * start-up and shut-down costs and drops the minimum up and down times
+ * (with the band of the reserves capped by the half sum of the ramps, i.e.,
+ * with no intervals, which would cost more than the states they remove):
+ * \f$ W^{on}_t( p ) \f$ is not larger than the cost of any completion of
+ * the power \f$ p \f$ at \f$ t \f$, of every label, hence a state is
+ * removed if \f$ \min_p ( F( p ) + W^{on}_t( p ) ) > U \f$ and otherwise
+ * its domain is cut to the sublevel set \f$ \{ p : F( p ) + W^{on}_t( p )
+ * \leq U \} \f$ (with the same tolerance, and \f$ W^{on}_t \f$ lowered by a
+ * bound on its rounding), which is an interval since \f$ F + W^{on}_t \f$
+ * is convex. The cut is exact by the same pointwise argument: a schedule
+ * through a power that is cut costs more than \f$ U \f$, the values of the
+ * states on the parts that are kept do not change, the transitions being
+ * exact, and a shut-down read from a state that has been cut costs more
+ * only if the one it replaces costs more than \f$ U \f$. For a derived
+ * unit whose states carry labels [see ThermalUnitDPSolverBase::has_labels()]
+ * the same is done with the cost-to-go \f$ W^{on}_t( \ell ) \f$ of the label
+ * \f$ \ell \f$ of the state, which keeps the rules of the labels [see
+ * ThermalUnitDPSolverBase::build_ramp_ctg()], on top of \f$ W^{on}_t \f$.
  *
  * The minimum up and down times are taken to be at least 1, as in
  * ThermalUnitBlock, and therefore the value (6) is the optimal value of the
  * rows of ThermalUnitBlock, with the exceptions stated in
  * ThermalUnitDPSolverBase.h (a ReferenceSchedule and the fixed Variable other
- * than the commitment and the design, which are refused, and the parts of the
- * transitions computed by interpolation).
+ * than the commitment and the design, which are refused).
  *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
@@ -266,18 +356,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 /*------------------------------ PUBLIC TYPES ------------------------------*/
 /*--------------------------------------------------------------------------*/
 
- /// diagnostic: the cost, in the model of the DP, of the schedule on at all
- /// the instants with active power P, the reserve term included
- double eval_allon_cost( const std::vector< double > & P ) const;
-
- /// diagnostic: for each t, the least value at P[ t ] of the on-states that
- /// survive at t, +INF if none covers P[ t ]
- std::vector< double > ff_at_traj( const std::vector< double > & P ) const;
-
- /// diagnostic: print the on-states that survive at t, with their
- /// run-length, domain and value at p
- void dump_states_at( Index t , double p ) const;
-
  /// what the last run of the dynamic program did, counted over the horizon
  /** The counters do not depend on the machine nor on its load:
   *
@@ -300,7 +378,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   *   their whole domain;
   *
   * - trimmed: the comparisons that removed a part of the domain of a
-  *   state;
+  *   state, and the states whose domain the bounding has cut;
   *
   * - bounded: the states removed by the bounding, because no completion
   *   of theirs costs less than a feasible schedule
@@ -333,53 +411,11 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 /*--------------------- DERIVED METHODS OF BASE CLASS ----------------------*/
 /*--------------------------------------------------------------------------*/
 
- /// sets the Block that the Solver has to solve
- void set_Block( Block * block ) override;
-
  /// solves the constructed problem
  int compute( bool changedvars = true ) override;
 
  /// tells whether a solution is available
  bool has_var_solution( void ) override { return( f_solved ); }
-
- /// writes the current solution in the Block
- void get_var_solution( Configuration * solc ) override;
-
-/*--------------------------------------------------------------------------*/
- /// returns the schedule the DP has found as a ThermalUnitBlockSolution
- /** Returns the schedule the dynamic programming has found as a
-  * ThermalUnitBlockSolution [see ThermalUnitBlock.h], filled straight out of
-  * the data structures of the Solver rather than by writing it in the
-  * Variable of the ThermalUnitBlock and having it read back from there: no
-  * abstract representation is therefore required to exist, and the
-  * ThermalUnitBlock is not written into at all. See the analogous method of
-  * ThermalUnitDPSolver for which parts of the solution are saved. */
-
- [[nodiscard]] Solution * get_Solution( Configuration * solc = nullptr )
-  override;
-
-/*--------------------------------------------------------------------------*/
- /// the Solution is filled from the data of the DP, not from the Variable
-
- [[nodiscard]] bool is_get_Solution_physical( void ) const override {
-  return( true );
-  }
-
-/*--------------------------------------------------------------------------*/
- /// recovers the schedule the DP has found
- /** Recovers the schedule the dynamic programming has found: the active
-  * power \p p, the commitment \p u, the primary and secondary spinning
-  * reserve \p pr and \p sr, the reactive power \p q, and whether the unit
-  * is \p built at all. It is what both get_var_solution() and
-  * get_Solution() write, respectively into the Variable of the
-  * ThermalUnitBlock and into the Solution. */
-
- virtual void recover_schedule( std::vector< double > & p ,
-                                std::vector< double > & u ,
-                                std::vector< double > & pr ,
-                                std::vector< double > & sr ,
-                                std::vector< double > & q ,
-                                bool & built ) const;
 
  /// returns a valid lower bound on the optimal objective function value
  OFValue get_lb( void ) override { return( f_best_cost ); }
@@ -390,6 +426,124 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// returns the value of the current solution, if any
  OFValue get_var_value( void ) override {
   return( f_best_cost );
+  }
+
+/*--------------------------------------------------------------------------*/
+/*------------------------- THE PARAMETERS ---------------------------------*/
+/*--------------------------------------------------------------------------*/
+
+ /// extends Solver::int_par_type_S with the ThermalUnitExtDPSolver
+ /// parameters
+ /** They choose the bounds and the domination of the states, hence the
+  * work of a run, not its value (up to the rounding, with
+  * intTrimDomination); the schedule may be another one of the same value,
+  * the states that survive being others. */
+ enum int_par_type_TUEDPS {
+  intWCtg = intLastAlgPar ,  ///< the cost-to-go that bounds the states
+  /**< 0: none; 1 (default): \f$ W_t \f$ of build_ramp_ctg(), the
+   * relaxation that keeps the ramps; 2: also, for a unit whose states carry
+   * labels (a NuclearUnitBlock), the cost-to-go per instant and label of
+   * build_ramp_ctg( .. , true ), which keeps the rules of the labels too
+   * (with no labels 2 is 1). Each is built from the first instant with
+   * more than intWCtgMinStates on-states on [see run_DP()]. */
+  intWCtgMinStates ,  ///< the on-states above which intWCtg is built
+  /**< The cost-to-go of intWCtg is built at the first instant of a run with
+   * more than this number of on-states (default 4), from that instant on,
+   * and it bounds the states of that instant and of the later ones. */
+  intCBMinStates ,    ///< the on-states above which the bound of the
+                      ///< completion is used
+  /**< The bound of completion_bound() is prepared at the first instant of a
+   * run with more than this number of on-states (default 0, i.e., at the
+   * first one), and used from there on [see completion_bound_after()]. */
+  intTrimDomination , ///< whether the domination trims the domains
+  /**< 1: a state of a ThermalUnitBlock also loses the part of its domain
+   * where another state that dominates it is not larger [see
+   * prune_states()], as those of a NuclearUnitBlock always do; 0
+   * (default): a state is only removed, when another one is not larger on
+   * the whole of its domain. */
+  intBoundPrune ,     ///< whether the states are removed by bounds
+  /**< 1 (default): a state that no completion can take below a feasible
+   * schedule is removed, by the bound of the suffix and, as intCBMinStates
+   * and intWCtg say, by those of completion_bound() and of
+   * build_ramp_ctg(); 0: no bound, the states are only removed by the
+   * domination (intWCtg and intCBMinStates are then ignored). */
+  intDomination ,     ///< which states may dominate the others
+  /**< 1 (default): a state may be dominated by one of a run that reaches
+   * the minimum up time no later, i.e., either past the minimum up time or
+   * of a run-length not smaller; 0: only by one past the minimum up time,
+   * the rule of Wuijts et al. (2021). */
+  intLastAlgParTUEDPS  ///< 1st allowed new int parameter for derived
+                       ///< classes
+  };
+
+ using Solver::set_par;  // keep the other set_par() overloads visible
+
+ void set_par( idx_type par , int value ) override {
+  switch( par ) {
+   case( intWCtg ): f_wctg_mode = value; return;
+   case( intWCtgMinStates ): f_wctg_min = value; return;
+   case( intCBMinStates ): f_cb_min = value; return;
+   case( intTrimDomination ): f_trim_dom = ( value != 0 ); return;
+   case( intBoundPrune ): f_bound_prune = ( value != 0 ); return;
+   case( intDomination ): f_dom_young = ( value != 0 ); return;
+   }
+  Solver::set_par( par , value );
+  }
+
+ [[nodiscard]] int get_int_par( idx_type par ) const override {
+  switch( par ) {
+   case( intWCtg ): return( f_wctg_mode );
+   case( intWCtgMinStates ): return( f_wctg_min );
+   case( intCBMinStates ): return( f_cb_min );
+   case( intTrimDomination ): return( f_trim_dom ? 1 : 0 );
+   case( intBoundPrune ): return( f_bound_prune ? 1 : 0 );
+   case( intDomination ): return( f_dom_young ? 1 : 0 );
+   }
+  return( Solver::get_int_par( par ) );
+  }
+
+ [[nodiscard]] idx_type get_num_int_par( void ) const override {
+  return( Solver::get_num_int_par() + intLastAlgParTUEDPS - intLastAlgPar );
+  }
+
+ [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
+  switch( par ) {
+   case( intWCtg ): return( 1 );
+   case( intWCtgMinStates ): return( 4 );
+   case( intCBMinStates ): return( 0 );
+   case( intTrimDomination ): return( 0 );
+   case( intBoundPrune ): return( 1 );
+   case( intDomination ): return( 1 );
+   }
+  return( Solver::get_dflt_int_par( par ) );
+  }
+
+ [[nodiscard]] idx_type int_par_str2idx( const std::string & name )
+  const override {
+  if( name == "intWCtg" )
+   return( intWCtg );
+  if( name == "intWCtgMinStates" )
+   return( intWCtgMinStates );
+  if( name == "intCBMinStates" )
+   return( intCBMinStates );
+  if( name == "intTrimDomination" )
+   return( intTrimDomination );
+  if( name == "intBoundPrune" )
+   return( intBoundPrune );
+  if( name == "intDomination" )
+   return( intDomination );
+  return( Solver::int_par_str2idx( name ) );
+  }
+
+ [[nodiscard]] const std::string & int_par_idx2str( idx_type idx )
+  const override {
+  static const std::string names[] = { "intWCtg" , "intWCtgMinStates" ,
+                                       "intCBMinStates" ,
+                                       "intTrimDomination" , "intBoundPrune" ,
+                                       "intDomination" };
+  if( ( idx >= intWCtg ) && ( idx < intLastAlgParTUEDPS ) )
+   return( names[ idx - intWCtg ] );
+  return( Solver::int_par_idx2str( idx ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -432,42 +586,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   double argmin_p;
  };
 
-/*--------------------------------------------------------------------------*/
- /// one on->on move out of an on-state, as returned by on_moves()
- /** The step from \f$ t - 1 \f$ to \f$ t \f$ of a unit that stays on:
-  *
-  * - lab : the label of the on-state the move lands in;
-  *
-  * - win_up, win_down : the window \f$ \omega^+_j \f$, \f$ \omega^-_j \f$ of
-  *   the scheduled move, \f$ -\omega^-_j \leq p^{ac}_t - p^{ac}_{t-1} \leq
-  *   \omega^+_j \f$; the ramp terms of the reserve band are always those of
-  *   the ramp of the step, so that a window narrower than the ramp limits the
-  *   move without limiting the reserve;
-  *
-  * - cost : a constant cost of the move;
-  *
-  * - lo, hi : the range \f$ [ p^{lo}_j , p^{hi}_j ] \f$ the power \f$ p^{ac}_t
-  *   \f$ is restricted to, on top of \f$ [ P^{mn}_t , P^{mx}_t ] \f$;
-  *
-  * - tag : an integer that the DP records, for each on instant of the
-  *   optimal schedule, as the move taken to reach it [see U_move], and
-  *   that a derived solver uses to recover the Variable it has on top of
-  *   those of the ThermalUnitBlock.
-  *
-  * A window may exclude 0 (the move must then go upwards, or downwards),
-  * and it may be a single point, \f$ -\omega^-_j = \omega^+_j \f$: the move is
-  * then
-  * exactly \f$ \omega^+_j \f$, i.e., the value function is translated. */
-
- struct OnMove {
-  Index lab;
-  double win_up;
-  double win_down;
-  double cost;
-  double lo;
-  double hi;
-  int tag;
- };
 
 /*--------------------------------------------------------------------------*/
  /// how an on-state has been reached, for the backward pass
@@ -502,29 +620,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 /*--------------------------------------------------------------------------*/
 
  /// read all the parameters from the ThermalUnitBlock
- /** Loads the shared data via load_common_parameters() and then resets the
-  * state of this solver; virtual, so that a derived solver (e.g.,
-  * NuclearUnitExtDPSolver) can load its own data on top. */
- virtual void load_parameters( void );
+ void load_parameters( void ) override;
 
- /// process the queue of Modifications
- void process_modifications( void );
-
- /// process one Modification; returns true if a full reload is required
- /** virtual so that a derived solver can intercept its own Modifications. */
- virtual bool guts_of_process_modifications( const p_Mod mod );
-
-/*--------------------------------------------------------------------------*/
-
- /// read the fixed status of the Variable of the ThermalUnitBlock
- /** Reads which commitment (and design) Variable are fixed, translating the
-  * commitment fixings into the nxt_off / nxt_on tables that run_DP() uses
-  * to kill the incompatible DP states; throws std::logic_error if any
-  * Variable that the DP cannot honor (active power, reserves, start-up,
-  * shut-down, reactive, or a Variable of an extended formulation [see
-  * fixed_extended_variable()]) is fixed. virtual so that a derived solver
-  * can check its own Variable [see reads_group()]. */
- virtual void load_fixings( void );
+ /// drops the stages that the change \p what invalidates
+ void invalidate( change_kind what ) override;
 
 /*--------------------------------------------------------------------------*/
 
@@ -535,151 +634,47 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  void build_solution( void );
 
 /*--------------------------------------------------------------------------*/
-/*------------------------- THE LABELS OF THE STATES -----------------------*/
+/*----------------------- THE BOUND OF THE COMPLETION ----------------------*/
 /*--------------------------------------------------------------------------*/
-/** @name The labels of the states
+/** @name The bound of the completion
  *
- * Each state of the DP carries, on top of the run-length \f$ \tau \f$ of
- * an on-state, a label: a small integer recording the extra history a
- * derived unit needs to enforce its own temporal constraints. A thermal
- * unit needs none, and all its states have label 0; a nuclear unit labels
- * its states by its mode, by how long it is still locked out from
- * modulating, by the band of its output and by the counters of the day
- * [see NuclearUnitExtDPSolver]. The DP itself is the same for every unit: it
- * only asks the methods below which labels exist, which moves leave an
- * on-state, how a label evolves across the off-states and which label is
- * at least as good as another one. Every move is a sliding minimum over its
- * own window, so the value functions stay convex piecewise quadratic, and
- * the states with different labels are never merged: each keeps its own
- * function, and the domination pruning discards the redundant ones.
- *
- * The label of an on-state at \f$ t \f$ is the one after the decision
- * taken at \f$ t \f$, i.e., the one entering \f$ t + 1 \f$; the same holds
- * for the label of an off-state.
+ * The labels of the states and the moves out of them [see
+ * ThermalUnitDPSolverBase] are those of every DP of a ThermalUnitBlock; the
+ * methods below are those that the bounding of this DP adds to them.
  *  @{ */
 
- /// the label that forbids a shut-down or a restart
- /** Returned by shut_label() when the unit cannot shut down after being on
-  * with that label (e.g., in the middle of a modulation), and by
-  * start_label() when it cannot restart with that off-label (e.g., when the
-  * start-ups of the day are exhausted). */
- static constexpr Index NO_LABEL = Index( -1 );
-
- /// number of distinct labels of the on-states
- virtual Index on_labels( void ) const { return( 1 ); }
-
- /// number of distinct labels of the off-states
- virtual Index off_labels( void ) const { return( 1 ); }
-
- /// label of the state entering the time instant 0
- /** It is the label of the (on- or off-) state of the unit at the end of
-  * the instant -1, the initial condition. */
- virtual Index init_label( void ) const { return( 0 ); }
-
- /// the moves out of an on-state with label \p lab at \p t - 1
- /** Appends to \p mv the moves the unit can take from an on-state with
-  * label \p lab at \p t - 1 to an on-state at \p t (for \p t == 0 the
-  * predecessor is the initial state, whose label is init_label()). The
-  * default is the single move of a thermal unit, whose window is the ramp
-  * \f$ [ -\Delta^-_t , \Delta^+_t ] \f$ of the step. */
- virtual void on_moves( Index t , Index lab ,
-                        std::vector< OnMove > & mv ) const;
-
- /// label of the off-state of a unit shutting down after being on at \p t
- /** \p lab is the label of the on-state at \p t, the result the label of
-  * the off-state at \p t + 1, or NO_LABEL if the shut-down is forbidden. */
- virtual Index shut_label( Index t , Index lab ) const { return( 0 ); }
-
- /// label of an off-state after \p k idle instants
- /** \p e is the label of the off-state entering \p t, the result the label
-  * after the \p k idle instants \p t , ... , \p t + \p k - 1, i.e., the
-  * one entering \p t + \p k. */
- virtual Index idle_label( Index t , Index e , Index k ) const {
-  return( 0 );
-  }
-
- /// label of the on-state of a unit restarting at \p t
- /** \p e is the label of the off-state entering \p t; NO_LABEL if the
-  * restart is forbidden. */
- virtual Index start_label( Index t , Index e ) const { return( 0 ); }
-
-/*--------------------------------------------------------------------------*/
- /// the labels of the on-states of a unit restarting at \p t
- /** Fills \p ls with the on-states that a unit restarting at \p t out of the
-  * off-state with label \p e may land in: each entry is a label and the
-  * range of the landing power that goes with it, and the ranges of two
-  * entries only meet at their endpoints. The default is the single label of
-  * start_label() over the whole range, which is what a unit whose rules do
-  * not depend on the power it restarts at needs; a rule that does, such as
-  * one whose labels say in which band of its range the output is, returns
-  * one entry per band. */
-
- virtual void start_labels( Index t , Index e ,
-                            std::vector< std::pair< Index ,
-                                     std::pair< double , double > > > & ls )
-  const {
-  ls.clear();
-  const Index lab = start_label( t , e );
-  if( lab != NO_LABEL )
-   ls.push_back( { lab , { - TUEDPINF , TUEDPINF } } );
-  }
-
- /// true if label \p a is at least as good as label \p b for the future
- /** An on-state with label \p a can then take at least all the moves, the
-  * start-ups after a shut-down and the shut-downs an on-state with label
-  * \p b can, now and later, landing in labels that are again at least as
-  * good, which is what allows the former to prune the latter when its value
-  * function is pointwise not larger [see the file comment]. */
- virtual bool label_dominates( Index a , Index b ) const { return( true ); }
-
- /// true if the domination may also trim the domain of a state
- /** If true, an on-state loses the part of its domain where another one,
-  * whose label and run-length allow it to prune it, is not larger (the
-  * domination argument being pointwise in the power), which may split it
-  * into two states. This matters when the domains of the value functions
-  * are narrow and shifted with respect to each other, e.g., with moves at
-  * the full ramp; for a thermal unit, whose value functions span the whole
-  * reachable range, it is false. */
- virtual bool trim_domination( void ) const { return( false ); }
-
- /// a lower bound on the cost of the moves into instant \p t
- /** Not larger than the cost of any move out of any label into \p t; the
-  * bounding of the states [see the file comment] adds it when it is
-  * negative. The default 0 is right for the moves of a thermal unit, whose
-  * cost is 0, and for any derived unit whose moves cost at least 0. */
- virtual double min_move_cost( Index t ) const { return( 0 ); }
-
- /// true if an on-state with label \p lab at \p t can keep its output
- /** True if a unit in an on-state with label \p lab at \p t can stay on at
-  * the same output at all the instants after \p t, as far as its rules go
-  * (the bounds of the output, the commitment fixed off and the costs are
-  * checked by the DP): the bounding takes the cost of this schedule as an
-  * upper bound of the optimal value [see the file comment]. The default is
-  * true, the window of the single move of a thermal unit containing 0. */
- virtual bool can_hold( Index t , Index lab ) const { return( true ); }
-
- /// prepares the bound of completion_bound(), at the start of a run
- /** Called by run_DP() before the first instant with, for each instant,
-  * the reward of the reserves on the whole band (empty if none is
-  * rewarded) and the constant that being on adds for the reactive power. */
+ /// prepares the bound of completion_bound(), in the course of a run
+ /** Called by run_DP(), at most once per run, at the first instant at which
+  * more than completion_bound_after() on-states are bounded, with, for each
+  * instant, the reward of the reserves on the whole band (empty if none is
+  * rewarded) and the constant that being on adds for the reactive power.
+  * The default computes the values \f$ R_k \f$, \f$ O_k \f$ and the prefix
+  * sums of \f$ \underline{c}^{on}_s \f$ of the file comment, in
+  * \f$ O( T ) \f$. */
  virtual void prepare_completion_bound( const std::vector< PQFun > & disc ,
-                                        const std::vector< double > & qd ) {}
+                                        const std::vector< double > & qd );
 
  /// whether the schedules through an on-state may cost at most \p lev
  /** Returns false if a lower bound on the cost of any schedule that goes
-  * through the on-state at \p t with label \p lab, value function \p F
-  * and minimum \p m, its completion included, is larger than \p lev; the
-  * bounding then removes the state, on top of the bound of the file
-  * comment. The default true removes nothing. */
- virtual bool completion_bound( Index t , Index lab , const PQFun & F ,
-                                const OnSlot & m , double lev ) const {
-  return( true );
+  * through the on-state at \p t with run-length \p tau, label \p lab,
+  * value function \p F and minimum \p m, its completion included, is
+  * larger than \p lev; the bounding then removes the state, on top of the
+  * bound \f$ L_t \f$ of the file comment. The default is the test of
+  * \f$ \min_p F( p ) + L_t( \tau ) \f$ of the file comment. */
+ virtual bool completion_bound( Index t , Index tau , Index lab ,
+                                const PQFun & F , const OnSlot & m ,
+                                double lev ) const;
+
+ /// the number of on-states above which the bound is prepared
+ /** The bound of completion_bound() is prepared [see
+  * prepare_completion_bound()] and used from the first instant of a run at
+  * which more than this number of on-states are bounded. The default is
+  * intCBMinStates (0 unless set, for a bound that costs \f$ O( T ) \f$ to
+  * prepare, uses it from the first instant with an on-state). */
+ virtual std::size_t completion_bound_after( void ) const {
+  return( std::size_t( std::max( f_cb_min , 0 ) ) );
   }
 
- /// the intervals of [ a , b ] where G is not larger than F
- static void not_larger( const PQFun & F , const PQFun & G , double a ,
-                         double b ,
-                         std::vector< std::pair< double , double > > & out );
 
 /** @} ---------------------------------------------------------------------*/
 /*-------------------- PROTECTED FIELDS OF THE CLASS -----------------------*/
@@ -719,26 +714,33 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  // -- allocation pooling for run_DP() ---------------------------------- //
  // The per-step build buffers m_new_* are swapped into
  // f_F[t] / f_tau[t] / f_on[t] / f_link[t] instead of freshly allocated;
- // the PQFun storage pool (m_pqpool) and sliding_min()'s scratch (m_raw)
- // are inherited from the base class.
+ // the PQFun storage pool and the buffers of sliding_min() are those of
+ // f_scratch of the base class.
  std::vector< PQFun >  m_new_F;
  std::vector< Index >  m_new_tau;
  std::vector< OnSlot > m_new_on;
  std::vector< OnLink > m_new_link;
  std::vector< OnMove > m_moves;
 
+ /// the schedule of the last run, its commitment and the tags of its moves,
+ /// and whether it is still feasible: only the costs have changed since
+ std::vector< double > f_prev_P;
+ std::vector< bool >   f_prev_U;
+ std::vector< int >    f_prev_move;
+ bool                  f_prev_ok{ false };
+ std::vector< PQFun >  m_stepF;  ///< the value functions of move_steps()
+
+ int f_wctg_mode{ 1 };  ///< intWCtg
+ int f_wctg_min{ 4 };   ///< intWCtgMinStates
+ int f_cb_min{ 0 };     ///< intCBMinStates
+ bool f_bound_prune{ true };  ///< intBoundPrune
+ bool f_dom_young{ true };    ///< intDomination
+
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >
   m_start_labs;   ///< scratch for on_moves()
- /// scratch of the domination with trimming
- std::vector< std::pair< double , double > > m_cover , m_rest;
- /// scratch of the domination: the distinct labels of a list, the label of
- /// each state, the states of each label, whether a label dominates another
- /// one and the states a state is compared with
- std::vector< Index > m_labs;
- std::vector< std::size_t > m_lid , m_cand;
- std::vector< std::vector< std::size_t > > m_members;
- std::vector< signed char > m_ldom;
+ /// scratch of the domination [see prune_states()]
+ PruneScratch m_prune;
  /// whether a label dominates another one, by their codes, for all the runs
  /// until the parameters are loaded again (empty with too many labels)
  std::vector< signed char > m_ldom_g;
@@ -748,6 +750,16 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// them, with the range of the outputs where it is allowed [see run_DP()]
  std::vector< double > f_lbsuf;
  std::vector< PieceQuad > f_hold;
+
+ /// the bound of completion_bound() [see prepare_completion_bound()]:
+ /// f_ctg_ps[ s ] is the sum of \f$ \underline{c}^{on}_r \f$ over the
+ /// instants r < s that can be on, f_ctg_blk[ s ] the first instant
+ /// \f$ \geq s \f$ that cannot (T if none), f_ctg_R[ k ] is \f$ R_k \f$,
+ /// and f_ctg_eps the bound on the rounding of the sums
+ std::vector< double > f_ctg_ps;
+ std::vector< Index > f_ctg_blk;
+ std::vector< double > f_ctg_R;
+ double f_ctg_eps{ 0 };
 
  // -- OFF-side values -------------------------------------------------- //
  // the arrays indexed by time and off label are flat, entry t * E + e with
@@ -783,17 +795,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< int > f_any_pred;
  std::vector< Index > f_any_lab;
 
- // ---- output ---------------------------------------------------------- //
-
- /// power profile of the optimal schedule, as filled by build_solution()
- std::vector< double > P;
- /// commitment profile of the optimal schedule, as filled by build_solution()
- std::vector< bool >   U;
- /// for each on instant of the optimal schedule, the label of the on-state
- /// and the tag of the move taken to reach it (-1 for a restart), as filled
- /// by build_solution(); meaningless where the unit is off
- std::vector< Index > U_lab;
- std::vector< int >   U_move;
 
  SMSpp_insert_in_factory_h;
 
