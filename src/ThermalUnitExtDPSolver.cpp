@@ -148,8 +148,18 @@ void ThermalUnitExtDPSolver::load_parameters( void )
 
 void ThermalUnitExtDPSolver::invalidate( change_kind what )
 {
- // the DP is run again from scratch; the schedule of the previous run, for
- // its bounding, survives a change of the costs only [see run_DP()]
+ // the cost of building the unit only changes the value of the schedule,
+ // which is that of the unit built [see design_value()]
+ if( what == eDesign ) {
+  if( ( stage >= dp_OK ) && time_horizon ) {
+   f_best_cost = design_value( f_raw_value );
+   assert( f_solved == ( f_best_cost < TUEDPINF ) );
+   }
+  return;
+  }
+
+ // else the DP is run again from scratch; the schedule of the previous run,
+ // for its bounding, survives a change of the costs only [see run_DP()]
  stage = start;
  if( what == eHistory )
   f_prev_ok = false;
@@ -458,9 +468,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
  bool w_ready = false;
  // the schedule of the last run is still feasible if only the costs have
  // changed since [see guts_of_process_modifications()]: its cost at the
- // current costs, the reward of the reserves left out (it is not
- // positive), bounds the optimal value from above; a shut-down at 0 is
- // charged no less than 0, which only weakens the bound
+ // current costs, with the optimal reserves of the schedule at the current
+ // prices [see reserve_band()], bounds the optimal value from above; a
+ // shut-down at 0 is charged no less than 0, which only weakens the bound
  if( f_prev_ok && ( f_prev_U.size() == n ) ) {
   double v = 0;
   bool on = init_up_down_time > 0;
@@ -469,6 +479,11 @@ void ThermalUnitExtDPSolver::run_DP( void )
     const double p = f_prev_P[ t ];
     v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
          reactive_delta[ t ] + tag_cost( t , f_prev_move[ t ] );
+    if( f_rewarded ) {
+     double pr , sr;
+     v += reserve_alloc_band( t , p , reserve_band( t , f_prev_P , f_prev_U ) ,
+                              pr , sr );
+     }
     if( ( ! on ) && ( ! startup_costs.empty() ) )
      v += startup_costs[ t ];
     }
@@ -621,31 +636,76 @@ void ThermalUnitExtDPSolver::run_DP( void )
   for( const auto & F : v_F )
    f_stats.pieces += F.size();
   };
- auto prune = [ & ]( std::vector< PQFun > & v_F ,
+ // j can do what i can if it reaches the minimum up time no later, the
+ // run-length only gating the shut-down; with intDomination 0 only if it is
+ // past the minimum up time
+ const auto young = [ & ]( Index tau_j , Index tau_i ) {
+  if( ! f_dom_young )
+   return( tau_j >= mut );
+  return( ! ( ( tau_j < tau_i ) && ( tau_j < mut ) ) );
+  };
+ const auto ldom = [ & ]( Index a , Index b ) {
+  if( m_ldom_g.empty() )
+   return( label_dominates( a , b ) );
+  signed char & d = m_ldom_g[ std::size_t( a ) * NL + b ];
+  if( d < 0 )
+   d = label_dominates( a , b ) ? 1 : 0;
+  return( d > 0 );
+  };
+ auto prune = [ & ]( Index t , std::vector< PQFun > & v_F ,
                      std::vector< Index > & v_tau ,
                      std::vector< OnSlot > & v_on ,
                      std::vector< OnLink > & v_link ) {
-  if( v_F.size() <= 1 )
+  m_shrunk.assign( v_F.size() , 0 );
+  if( v_F.size() <= 1 ) {
+   std::swap( m_shrunk , m_shrunk_prev );
    return;
-  // j can do what i can if it reaches the minimum up time no later, the
-  // run-length only gating the shut-down; with intDomination 0 only if it
-  // is past the minimum up time
+   }
+  // the incremental domination: a state reached by a move of window { 0 }
+  // out of a state at t - 1 whose domain it keeps is the value function of
+  // the latter plus a function that only depends on p and on the tag of the
+  // move. Hence two such states with the same tag, whose predecessors
+  // could be compared at t - 1 and were not trimmed there, compare as their
+  // predecessors did at the end of the pruning at t - 1, i.e., neither
+  // removes nor trims the other (a state is only restricted afterwards as
+  // the dominating one, which changes nothing), unless the one that may be
+  // dominated is trimmed in the meantime
+  m_carried.assign( v_F.size() , 0 );
+  for( std::size_t i = 0 ; t && ( i < v_F.size() ) ; ++i ) {
+   const auto & lk = v_link[ i ];
+   if( ( lk.back == BAD ) || ( lk.win_up != 0 ) || ( lk.win_down != 0 ) ||
+       m_shrunk_prev[ lk.back ] )
+    continue;
+   const PQFun & G = f_F[ t - 1 ][ lk.back ];
+   m_carried[ i ] = ( v_F[ i ].front().left == G.front().left ) &&
+                    ( v_F[ i ].back().right == G.back().right );
+   }
+  const std::size_t nc = m_carried.size();
   PruneCount cnt;
   prune_states( f_scratch , v_F ,
 		[ & ]( std::size_t i ) { return( v_link[ i ].lab ); } ,
 		[ & ]( std::size_t j , std::size_t i ) {
-		 if( ! f_dom_young )
-		  return( v_tau[ j ] >= mut );
-		 return( ! ( ( v_tau[ j ] < v_tau[ i ] ) &&
-			     ( v_tau[ j ] < mut ) ) ); } ,
+		 return( young( v_tau[ j ] , v_tau[ i ] ) ); } ,
 		[ & ]( std::size_t i , std::pair< double , double > m ) {
 		 v_tau.push_back( v_tau[ i ] );
 		 v_on.push_back( { m.first , m.second } );
-		 v_link.push_back( v_link[ i ] ); } ,
+		 v_link.push_back( v_link[ i ] );
+		 m_shrunk.push_back( 0 ); } ,
 		[ & ]( std::size_t i , std::pair< double , double > m ) {
-		 v_on[ i ] = { m.first , m.second }; } ,
+		 v_on[ i ] = { m.first , m.second };
+		 m_shrunk[ i ] = 1; } ,
 		m_prune , m_ldom_g.empty() ? nullptr : & m_ldom_g , NL ,
-		0.0 , cnt );
+		0.0 , cnt ,
+		[ & ]( std::size_t j , std::size_t i ) {
+		 if( ( j >= nc ) || ( i >= nc ) || ( ! m_carried[ j ] ) ||
+		     ( ! m_carried[ i ] ) || m_shrunk[ i ] ||
+		     ( v_link[ j ].move != v_link[ i ].move ) )
+		  return( false );
+		 const std::size_t pj = v_link[ j ].back;
+		 const std::size_t pi = v_link[ i ].back;
+		 return( young( f_tau[ t - 1 ][ pj ] , f_tau[ t - 1 ][ pi ] ) &&
+			 ldom( f_link[ t - 1 ][ pj ].lab ,
+			       f_link[ t - 1 ][ pi ].lab ) ); } );
   f_stats.pairs += cnt.pairs;
   f_stats.dominated += cnt.dominated;
   f_stats.trimmed += cnt.trimmed;
@@ -656,10 +716,11 @@ void ThermalUnitExtDPSolver::run_DP( void )
   for( std::size_t i = 0 ; i < v_F.size() ; ++i )
    if( keep[ i ] ) {
     if( out != i ) {
-     v_F   [ out ] = std::move( v_F  [ i ] );
-     v_tau [ out ] = v_tau [ i ];
-     v_on  [ out ] = v_on  [ i ];
-     v_link[ out ] = v_link[ i ];
+     v_F     [ out ] = std::move( v_F  [ i ] );
+     v_tau   [ out ] = v_tau   [ i ];
+     v_on    [ out ] = v_on    [ i ];
+     v_link  [ out ] = v_link  [ i ];
+     m_shrunk[ out ] = m_shrunk[ i ];
      }
     ++out;
     }
@@ -667,6 +728,8 @@ void ThermalUnitExtDPSolver::run_DP( void )
   v_tau .resize( out );
   v_on  .resize( out );
   v_link.resize( out );
+  m_shrunk.resize( out );
+  std::swap( m_shrunk , m_shrunk_prev );
   };
 
  // helper to compute v_shutdown[t][.]: the min cost of a run that CLOSES at
@@ -917,7 +980,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
  if( n > 1 )
   compute_v_shutdown( 0 );
 
- prune( f_F[ 0 ] , f_tau[ 0 ] , f_on[ 0 ] , f_link[ 0 ] );
+ prune( 0 , f_F[ 0 ] , f_tau[ 0 ] , f_on[ 0 ] , f_link[ 0 ] );
  count_kept( f_F[ 0 ] );
  hold_ub( 0 , f_F[ 0 ] , f_link[ 0 ] );
 
@@ -1153,7 +1216,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
    compute_v_shutdown( t );
 
   // domination pruning of the new list
-  prune( f_F[ t ] , f_tau[ t ] , f_on[ t ] , f_link[ t ] );
+  prune( t , f_F[ t ] , f_tau[ t ] , f_on[ t ] , f_link[ t ] );
   count_kept( f_F[ t ] );
   hold_ub( t , f_F[ t ] , f_link[ t ] );
 

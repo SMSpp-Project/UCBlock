@@ -293,6 +293,9 @@ int ThermalUnitDPSolver::compute( bool changedvars )
  const bool solved = ( stage < path_OK );
  if( stage == start )
   build_graph();
+ else
+  if( f_reprice )
+   price_arcs();
  const bool bounded = f_bound_prune;
  f_lazy = ( ! bounded ) && f_labelled;
  if( bounded || f_lazy ) {
@@ -362,6 +365,8 @@ int ThermalUnitDPSolver::compute( bool changedvars )
 
 void ThermalUnitDPSolver::build_graph( void )
 {
+ f_reprice = false;  // the arcs are priced as they are made
+
  // read the current fixed status of the Variable: the commitment fixings
  // prune the arcs below, any other fixing makes load_fixings() throw
  load_fixings();
@@ -730,6 +735,44 @@ void ThermalUnitDPSolver::build_graph( void )
  stage = graph_OK;  // update stage
 
  }  // end( ThermalUnitDPSolver::build_graph )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::price_arcs( void )
+{
+ // cost1 of each arc as build_graph() and on_arcs() / off_arcs() give it,
+ // out of the instants of its head and of its tail
+ for( auto ndp : v_topo ) {
+  node & nd = *ndp;
+  const Index h = nd.h;
+  if( ! nd.on ) {  // the start-up at the tail, none into d
+   for( auto & a : nd.v_arcs )
+    a.cost1 = ( a.tail == &f_end ) ? 0
+                                   : compute_startup_costs( h , a.tail->h );
+   continue;
+   }
+  if( f_labelled ) {  // the shut-down at the tail, none into d
+   for( auto & a : nd.v_arcs )
+    a.cost1 = ( a.tail == &f_end ) ? 0
+                                   : compute_shutdown_costs( h , a.tail->h );
+   continue;
+   }
+  // and without labels the fixed costs of the on-run [ h , k ) too, summed
+  // in the order of build_graph(), the arcs being by increasing k
+  double fc = 0;
+  Index j = h;
+  for( auto & a : nd.v_arcs ) {
+   const bool end = ( a.tail == &f_end );
+   const Index k = end ? time_horizon : a.tail->h;
+   for( ; j < k ; ++j )
+    fc += const_term[ j ] + reactive_delta[ j ];
+   a.cost1 = end ? fc : fc + compute_shutdown_costs( h , k );
+   }
+  }
+
+ f_reprice = false;
+
+ }  // end( ThermalUnitDPSolver::price_arcs )
 
 /*--------------------------------------------------------------------------*/
 
@@ -1654,11 +1697,22 @@ void ThermalUnitDPSolver::load_parameters( void )
 
 void ThermalUnitDPSolver::invalidate( change_kind what )
 {
- // the costs of the power only enter the economic dispatches, everything
+ // the cost of building the unit only changes the value of the path, which
+ // is that of the unit built [see close_path()]
+ if( what == eDesign ) {
+  if( stage >= path_OK )
+   f_end.lab = design_value( f_raw_value );
+  return;
+  }
+
+ // the costs of the power only enter the economic dispatches, the fixed
+ // costs also the fixed part of the arcs [see price_arcs()], everything
  // else the graph [see build_graph()]
- if( what == eCosts ) {
+ if( ( what == eCosts ) || ( what == eFixedCosts ) ) {
   if( stage > graph_OK )
    stage = graph_OK;
+  if( ( what == eFixedCosts ) && ( stage != start ) )
+   f_reprice = true;
   }
  else
   stage = start;

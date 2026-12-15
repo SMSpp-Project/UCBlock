@@ -187,7 +187,19 @@
  * with different labels are never merged into their pointwise minimum, which
  * would not be convex. A state is only compared with the states whose label
  * dominates its own and whose domain meets its own, which are the only ones
- * that can remove a part of it. The surviving states are typically few, and
+ * that can remove a part of it, and not with those that keep the relation
+ * of their predecessors. A state reached by a move of window \f$ \{ 0 \}
+ * \f$ (e.g., the stable move of a nuclear unit whose output is constant
+ * between two modulations) out of a state at \f$ t - 1 \f$ whose domain it
+ * keeps has the function of the latter plus one that only depends on
+ * \f$ p \f$ and on the move. Hence, if two such states with the same move
+ * come from states that could be compared at \f$ t - 1 \f$ and that the
+ * domination did not trim there, then neither removes nor trims the other
+ * at \f$ t \f$, unless the one that may be dominated has been trimmed at
+ * \f$ t \f$ by a third state; the pair is not compared. Since a pair is
+ * only skipped when the comparison would find nothing, the states that
+ * survive are the same, up to the rounding. The surviving states are
+ * typically few, and
  * therefore the time usually grows much slower than in the worst case (as
  * about \f$ T^{1.7} \f$ on single units of 96 to 2976 periods, against
  * about \f$ T^2 \f$ for ThermalUnitDPSolver); however, in the worst case
@@ -562,7 +574,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   * Once the Modification queue is drained, compute() only re-runs the
   * stages that have been invalidated (i.e., only those strictly after
   * the current stage value). Modifications that change input data reset
-  * stage to start, forcing a full re-execution. */
+  * stage to start, forcing a full re-execution, except those of the cost
+  * of building the unit, which only change f_best_cost [see invalidate()].
+  */
  enum stage_value {
   start = 0 ,     ///< nothing computed (or parameters have changed)
   loaded_OK = 1 , ///< parameters loaded from ThermalUnitBlock (reserved)
@@ -741,6 +755,12 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   m_start_labs;   ///< scratch for on_moves()
  /// scratch of the domination [see prune_states()]
  PruneScratch m_prune;
+ /// whether each on-state of an instant keeps the order of its predecessor
+ /// with respect to the others that do [see run_DP()]
+ std::vector< char > m_carried;
+ /// whether each on-state of the instant being pruned, and of the one
+ /// before it, has been trimmed by the domination [see run_DP()]
+ std::vector< char > m_shrunk , m_shrunk_prev;
  /// whether a label dominates another one, by their codes, for all the runs
  /// until the parameters are loaded again (empty with too many labels)
  std::vector< signed char > m_ldom_g;

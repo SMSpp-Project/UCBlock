@@ -270,6 +270,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `build_band_rows()` and `build_deep_rows_f1()`, which the formulations of
   the rules share
 
+- after a change of the start-up, shut-down, constant or reactive costs
+  only, `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) prices the arcs
+  of its graph again instead of building it again; after a change of the
+  cost of the design `Variable` only, both DP solvers give the schedule
+  they have found its new value, instead of solving again. The values and
+  the schedules are the same
+
+- the upper bound that `ThermalUnitExtDPSolver` (hence
+  `NuclearUnitExtDPSolver`) takes from the schedule of its previous solve
+  comprises the optimal reserves of that schedule at the current prices,
+  when some of them are negative, so that it is lower and the bounding
+  removes more states; the values are the same
+
+- the domination of `ThermalUnitExtDPSolver` does not compare two on-states
+  that reach an instant by the same move of window { 0 } (the stable move
+  of a nuclear unit whose output is constant between two modulations) out
+  of states that keep their domains and could be compared at the previous
+  instant without being trimmed there, which compare as those did; the
+  states kept are the same up to the rounding, with about a third fewer
+  pairs compared on the nuclear units of 672 and 2976 periods of the study
+  (`prune_states()` of `ThermalUnitDPSolverBase` takes the pairs to skip)
+
 - the search of `intBoundPrune` 2 of `ThermalUnitDPSolver` is the
   best-first search of `strAStarScheme` on the graph, whose expansion of an
   on node solves its economic dispatches with the budget of the search, in
@@ -518,6 +540,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ThermalUnitExtDPSolver`, which wrote on `std::cerr`
 
 ### Fixed
+
+- `NuclearUnitExtDPSolver` with `intWCtg` 2 no longer misses the optimum
+  of a nuclear unit after some rounds of changes of its costs (by 2.4e-4
+  on a unit of 48 instants): the sliding minimum of the dynamic
+  programming Solvers of `ThermalUnitBlock` shifted whole a piece of the
+  value function that ends within 1e-12 of its minimiser, a sliver that
+  the rounding leaves where two pieces meet, which then overlapped the flat
+  part of the result, and on overlapping pieces the domination of the
+  states, which walks them in order, removed from a state a part of its
+  domain that holds the optimal schedule; the pieces are cut at the
+  minimiser exactly, which concerns `ThermalUnitExtDPSolver`, the economic
+  dispatches of `NuclearUnitDPSolver` and the cost-to-go of
+  `build_ramp_ctg()`, and the unit test has the case of a sliver on either
+  side of the minimiser
+
+- the DP solvers of a `ThermalUnitBlock` read the data that the
+  `Modification`s change under the read lock of the `Block`
 
 - `NuclearUnitDPSolver` (and the `NuclearUnitExtDPSolver` that uses the
   same bound) no longer prunes the optimal schedule with `intBoundPrune` 1
