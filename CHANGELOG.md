@@ -299,12 +299,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `build_band_rows()` and `build_deep_rows_f1()`, which the formulations of
   the rules share
 
+- `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) does not store the
+  arcs of the graph of a unit whose states carry labels, whose number grows
+  faster than the square of the horizon (71-84 million at 672 periods on
+  the nuclear units of the study, 1.8-2.1 billion at 2976): the arcs of an
+  on node are made when the node is expanded, out of the costs of its
+  economic dispatches, and those of an off node out of a table of the on
+  nodes of the start-ups, in every search (`intBoundPrune` 0, 1 and 2, every
+  `strAStarScheme` and `intMaxThread`); `build_graph()` makes the nodes
+  only, and an on node expanded again by a best-first search with a budget
+  not larger solves its economic dispatches again. The values and the
+  schedules are the same, to the last bit; the arcs of a thermal unit are
+  stored as before
+
 - after a change of the start-up, shut-down, constant or reactive costs
-  only, `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) prices the arcs
-  of its graph again instead of building it again; after a change of the
-  cost of the design `Variable` only, both DP solvers give the schedule
-  they have found its new value, instead of solving again. The values and
-  the schedules are the same
+  only, `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) keeps its graph
+  and prices its arcs again (a unit with labels, whose arcs are not stored,
+  prices them when they are made) instead of building it again; after a
+  change of the cost of the design `Variable` only, both DP solvers give
+  the schedule they have found its new value, instead of solving again.
+  The values and the schedules are the same
 
 - the upper bound that `ThermalUnitExtDPSolver` (hence
   `NuclearUnitExtDPSolver`) takes from the schedule of its previous solve
