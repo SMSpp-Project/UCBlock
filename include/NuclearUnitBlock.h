@@ -1743,6 +1743,30 @@ class NuclearUnitBlock : public ThermalUnitBlock
   return( f_day_length ? t / f_day_length : 0 );
   }
 
+ /// returns the maximum number of start-ups per week, -1 if unlimited
+ int get_start_ups_per_week( void ) const { return( f_start_ups_per_week ); }
+
+ /// returns the number of instants of a week, 0 if the horizon is one week
+ /** The WeekLength of the data or, if it is not given, seven days if the
+  * days are given, and otherwise 0, the whole horizon being one week. */
+ Index get_week_length( void ) const {
+  return( f_week_length ? f_week_length : 7 * f_day_length );
+  }
+
+ /// returns the week of the time instant t
+ Index get_week( Index t ) const {
+  const Index wl = get_week_length();
+  return( wl ? t / wl : 0 );
+  }
+
+ /// true if the deep decreases of a downward modulation are counted once
+ /** True if DeepDecreaseCount is 1, i.e., if a downward modulation counts
+  * (and pays) at most one deep decrease, at its first instant that meets
+  * the conditions, and false if every such instant is a deep decrease. */
+ bool deep_decrease_per_modulation( void ) const {
+  return( f_deep_decrease_count == 1 );
+  }
+
 /*--------------------------------------------------------------------------*/
  /// returns the cost of the downward modulation steps
  /** The returned vector is either empty, meaning that the cost is 0, or of
@@ -1771,18 +1795,35 @@ class NuclearUnitBlock : public ThermalUnitBlock
   return( v_deep_cost );
   }
 
+ /// returns the cost of a downward modulation, paid at its first step
+ /** The returned vector is either empty, meaning that the cost is 0, or of
+  * size get_time_horizon(). */
+ const std::vector< double > & get_down_modulation_start_cost( void ) const {
+  return( v_down_mod_start_cost );
+  }
+
+ /// true if a deep decrease is counted once per downward modulation and the
+ /// modulations may last more than one instant, which needs the Variable
+ /// \f$ h_t \f$ [see generate_abstract_variables()]
+ bool deep_once( void ) const {
+  return( has_deep_decrease() && deep_decrease_per_modulation() &&
+          ( f_max_modulation_length > 1 ) );
+  }
+
  /// true if the unit has deep decreases
  bool has_deep_decrease( void ) const { return( ! v_deep_threshold.empty() ); }
 
  /// true if the direction of a modulation step matters
  /** That is, if the modulations may last more than one instant, or the
-  * downward steps have a cost, or the unit has deep decreases, or the output
+  * downward steps or modulations have a cost, or the unit has deep
+  * decreases, or the output
   * is banded, a modulation moving the band in its own direction; the
   * variables d[ t ] exist exactly in this case. */
 
  bool has_modulation_direction( void ) const {
   return( ( f_max_modulation_length > 1 ) ||
-          ( ! v_down_modulation_cost.empty() ) || has_deep_decrease() ||
+          ( ! v_down_modulation_cost.empty() ) ||
+          ( ! v_down_mod_start_cost.empty() ) || has_deep_decrease() ||
           has_power_bands() );
   }
 
@@ -2049,6 +2090,25 @@ class NuclearUnitBlock : public ThermalUnitBlock
                                ModParam issueAMod = eNoBlck );
 
 /*--------------------------------------------------------------------------*/
+ /// changes the cost of a downward modulation
+ /** Changes the cost the unit pays once per downward modulation, at its
+  * first step, at each instant of \p subset, with the same proviso of
+  * set_down_modulation_costs(). */
+
+ void set_down_modulation_start_costs( MF_dbl_sp values ,
+                                       Subset && subset ,
+                                       const bool ordered = false ,
+                                       ModParam issuePMod = eNoBlck ,
+                                       ModParam issueAMod = eNoBlck );
+
+/*--------------------------------------------------------------------------*/
+
+ void set_down_modulation_start_costs( MF_dbl_sp values ,
+                                       Range rng = INFRange ,
+                                       ModParam issuePMod = eNoBlck ,
+                                       ModParam issueAMod = eNoBlck );
+
+/*--------------------------------------------------------------------------*/
  /// derive the auxiliary Variable of the operating rules
  /** Extends ThermalUnitBlock::set_solution(): once the active power, the
   * commitment, the modulation steps \f$ m_t \f$, their directions
@@ -2185,6 +2245,17 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  /// the days, as [ first , past-the-end ) intervals of instants
  std::vector< std::pair< Index , Index > > day_ranges( void ) const;
+
+ /// the weeks, as [ first , past-the-end ) intervals of instants
+ std::vector< std::pair< Index , Index > > week_ranges( void ) const;
+
+ /// the rows (68), (69) of the deep decrease done in a downward modulation
+ /// and, with the indicators of (29)-(31), the rows (70) [see deep_once()]
+ void build_deep_once_rows( void );
+
+ /// the weekly limits on the start-ups of the rules that have no labels
+ /// of them, as rows on \f$ v_t \f$ in StartUpsPerWeekConst
+ void build_week_rows( void );
 
  /// the variables of the formulations of the rules but the default one
  void generate_form_variables( void );
@@ -2356,6 +2427,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
                               Index pos , int type , ModParam issuePMod ,
                               ModParam issueAMod );
 
+ /// the position of the costs of the downward modulations in the tail of
+ /// the Objective, v_obj_tail.size() if the unit has no such term
+ Index start_cost_pos( void ) const;
+
  /// the power of the unit at instant -1: InitialPower if the unit is on
  /// before the horizon, 0 if it is off (InitialPower is then ignored)
  double power_before( void ) const {
@@ -2429,6 +2504,18 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  /// the number of instants of a day, 0 if the horizon is a single day
  Index f_day_length{ 0 };
+
+ /// the maximum number of start-ups per week, -1 if unlimited
+ int f_start_ups_per_week{ -1 };
+
+ /// the WeekLength of the data, 0 if not given [see get_week_length()]
+ Index f_week_length{ 0 };
+
+ /// DeepDecreaseCount: 0 every instant, 1 once per downward modulation
+ int f_deep_decrease_count{ 0 };
+
+ /// the cost of a downward modulation (empty if 0)
+ std::vector< double > v_down_mod_start_cost;
 
  /// the cost of the downward modulation steps (empty if 0)
  std::vector< double > v_down_modulation_cost;
@@ -2585,8 +2672,14 @@ class NuclearUnitBlock : public ThermalUnitBlock
  std::vector< ColVariable > v_deep_drop;
  std::vector< ColVariable > v_deep_low;
 
+ /// the variables \f$ h_t \in [ 0 , 1 ] \f$, 1 if the downward modulation
+ /// in progress at \f$ t \f$ has had its deep decrease before \f$ t \f$
+ /// [see deep_once()]
+ std::vector< ColVariable > v_deep_done;
+
  /// the starts \f$ s^+_t \f$, \f$ s^-_t \f$ of the upward and downward
- /// modulations (F0, F2, F3a)
+ /// modulations (F0, F2, F3a, F2A, JZ), and \f$ s^-_t \f$ alone in the
+ /// other formulations if the downward modulations have a cost
  std::vector< ColVariable > v_mod_start_up;
  std::vector< ColVariable > v_mod_start_dn;
 
@@ -2719,6 +2812,15 @@ class NuclearUnitBlock : public ThermalUnitBlock
  std::vector< FRowConstraint > StartUpsPerDayConst;
  std::vector< FRowConstraint > DeepDecreasesPerDayConst;
 
+ /// the weekly limits on the start-ups, one per week
+ std::vector< FRowConstraint > StartUpsPerWeekConst;
+
+ /// the start of a downward modulation, s^-_t >= d_t - d_{t-1} (F1)
+ std::vector< FRowConstraint > DownModStartLink;
+
+ /// the deep decrease done in the downward modulation, (68)-(70)
+ std::vector< FRowConstraint > DeepOnceConst;
+
  /// the definition of the deep decreases
  std::vector< FRowConstraint > DeepLowConst;
  std::vector< FRowConstraint > DeepDropConst;
@@ -2796,6 +2898,14 @@ private:
    "NuclearUnitBlock::set_deep_decrease_costs" ,
    & NuclearUnitBlock::set_deep_decrease_costs );
 
+  register_method< NuclearUnitBlock , MF_dbl_sp , Subset && , bool >(
+   "NuclearUnitBlock::set_down_modulation_start_costs" ,
+   & NuclearUnitBlock::set_down_modulation_start_costs );
+
+  register_method< NuclearUnitBlock , MF_dbl_sp , Range >(
+   "NuclearUnitBlock::set_down_modulation_start_costs" ,
+   & NuclearUnitBlock::set_down_modulation_start_costs );
+
   // k identical copies of this unit, as for ThermalUnitBlock [see
   // ThermalUnitBlock::static_initialization()], under a name of its own,
   // since a consumer looks the name up by the exact class of the Block
@@ -2846,6 +2956,7 @@ class NuclearUnitBlockMod : public ThermalUnitBlockMod {
   eSetModDM ,                     ///< set modulation delta ramp down
   eSetModCost ,                   ///< set the cost of a modulation step
   eSetDeepCost ,                  ///< set the cost of a deep decrease
+  eSetModStartCost ,              ///< set the cost of a downward modulation
   eNUBModLastParam  ///< first allowed parameter value for derived classes
   /**< Convenience value to easily allow derived classes to extend the set of
    * types of NuclearUnitBlockMod. */
@@ -2865,6 +2976,7 @@ class NuclearUnitBlockMod : public ThermalUnitBlockMod {
     return( ePhysCns );
    case( eSetModCost ):
    case( eSetDeepCost ):
+   case( eSetModStartCost ):
     return( ePhysObj );
    default:
     return( ThermalUnitBlockMod::changes_of( type ) );
@@ -2919,6 +3031,9 @@ class NuclearUnitBlockMod : public ThermalUnitBlockMod {
     break;
    case( eSetDeepCost ):
     output << "set the cost of a deep decrease";
+    break;
+   case( eSetModStartCost ):
+    output << "set the cost of a downward modulation";
     break;
    default:;
    }

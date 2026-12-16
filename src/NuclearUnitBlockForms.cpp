@@ -175,6 +175,22 @@ std::vector< std::pair< Index , Index > > NuclearUnitBlock::day_ranges(
 
 /*--------------------------------------------------------------------------*/
 
+std::vector< std::pair< Index , Index > > NuclearUnitBlock::week_ranges(
+                                                                void ) const
+{
+ const Index wl = get_week_length();
+ std::vector< std::pair< Index , Index > > weeks;
+ for( Index w0 = 0 ; w0 < f_time_horizon ; ) {
+  const Index w1 = wl ? std::min( w0 + wl , f_time_horizon )
+                      : f_time_horizon;
+  weeks.emplace_back( w0 , w1 );
+  w0 = w1;
+  }
+ return( weeks );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 NuclearRules NuclearUnitBlock::rules_of( bool counters ) const
 {
  NuclearRules r;
@@ -190,6 +206,12 @@ NuclearRules NuclearUnitBlock::rules_of( bool counters ) const
  r.deep_per_day = counters ? f_deep_decreases_per_day : -1;
  r.starts_per_day = counters ? f_start_ups_per_day : -1;
  r.day_length = f_day_length;
+ r.starts_per_week = counters ? f_start_ups_per_week : -1;
+ r.week_length = get_week_length();
+ r.min_up = f_MinUpTime;
+ r.min_down = f_MinDownTime;
+ r.down_start_cost = v_down_mod_start_cost;
+ r.deep_once = deep_decrease_per_modulation();
  r.direction = has_modulation_direction();
  r.down_cost = v_down_modulation_cost;
  r.deep_thr = v_deep_threshold;
@@ -275,6 +297,10 @@ void NuclearUnitBlock::generate_form_variables( void )
    make( v_arc_dep , nd , ColVariable::kNonNegative ,
          "arc_departure_nuclear" );
    }
+  // the starts of the downward modulations, if these have a cost
+  if( ! v_down_mod_start_cost.empty() )
+   make( v_mod_start_dn , T , ColVariable::kPosUnitary ,
+         "m_start_dn_nuclear" );
   return;
   }
 
@@ -325,6 +351,10 @@ void NuclearUnitBlock::generate_form_variables( void )
       v_runs.push_back( { dn , a , k , true } );
      }
   make( v_run , v_runs.size() , ColVariable::kBinary , "run_nuclear" );
+  // the starts of the downward modulations, if these have a cost
+  if( ! v_down_mod_start_cost.empty() )
+   make( v_mod_start_dn , T , ColVariable::kPosUnitary ,
+         "m_start_dn_nuclear" );
   }
 
  // the configurations of the mode and of the band of F3b, and the changes
@@ -544,6 +574,14 @@ void NuclearUnitBlock::build_compact_rows( void )
     row( go , std::move( e ) , -INF , 1 );
    }
   add_form_rows( std::move( go ) , "RunOccupation_Nuclear" );
+
+  // the start of a downward modulation, which has a cost
+  if( ! v_mod_start_dn.empty() ) {
+   StagedRows gs;
+   for( int t = 0 ; t < iT ; ++t )
+    row( gs , Ex( & v_mod_start_dn[ t ] ) - s( 1 , t ) , 0 , 0 );
+   add_form_rows( std::move( gs ) , "RunStartDown_Nuclear" );
+   }
   }
  else {
   if( ! f3a ) {
@@ -749,6 +787,7 @@ void NuclearUnitBlock::build_compact_rows( void )
    }
   add_form_rows( std::move( g ) , "StartUpsPerDay_Nuclear" );
   }
+ build_week_rows();
 
  // the move of the output - - - - - - - - - - - - - - - - - - - - - - - - -
  // the position of t among the instants of the deep split, if any
@@ -922,7 +961,16 @@ void NuclearUnitBlock::build_compact_rows( void )
     ColVariable * gl = & v_last_small[ k ];
     row( gs , Ex( phd ).add( phn ) - md( 1 , t ) + f( 1 , t + 1 ) , 0 , 0 );
     row( gs , Ex( gd ).add( gh ).add( gl ) - f( 1 , t + 1 ) , 0 , 0 );
-    row( gs , Ex( & v_deep[ t ] ).add( phd , -1 ).add( gd , -1 ) , 0 , 0 );
+    // counted once per downward modulation, the deep decrease of the split
+    // is not counted where the modulation has had it already
+    if( v_deep_done.empty() )
+     row( gs , Ex( & v_deep[ t ] ).add( phd , -1 ).add( gd , -1 ) , 0 , 0 );
+    else {
+     row( gs , Ex( & v_deep[ t ] ).add( phd , -1 ).add( gd , -1 ).add(
+               & v_deep_done[ t ] ) , 0 , INF );
+     row( gs , Ex( & v_deep[ t ] ).add( phd , -1 ).add( gd , -1 ) ,
+          -INF , 0 );
+     }
 
     row( gx , Ex( & v_last_dn[ t ] ).add( & v_xi_deep[ k ] , -1 ).add(
               & v_xi_high[ k ] , -1 ).add( & v_xi_small[ k ] , -1 ) , 0 , 0 );
@@ -943,6 +991,7 @@ void NuclearUnitBlock::build_compact_rows( void )
    add_form_rows( std::move( gs ) , "DeepSplit_Nuclear" );
    add_form_rows( std::move( gx ) , "DeepStep_Nuclear" );
    add_form_rows( std::move( gp ) , "DeepLanding_Nuclear" );
+   build_deep_once_rows();
 
    if( f_deep_decreases_per_day >= 0 ) {
     StagedRows g;
@@ -1047,11 +1096,12 @@ void NuclearUnitBlock::build_compact_rows( void )
 NuclearRules NuclearUnitBlock::automaton_rules( void ) const
 {
  auto R = rules_of( true );
- R.starts_per_day = R.deep_per_day = -1;
+ R.starts_per_day = R.deep_per_day = R.starts_per_week = -1;
  R.deep_thr.clear();
  R.deep_grad.clear();
  R.deep_cost.clear();
  R.down_cost.clear();
+ R.down_start_cost.clear();
  R.bands.clear();
  R.direction = true;
  R.stab_start = 0;
@@ -1400,6 +1450,7 @@ void NuclearUnitBlock::build_graph_rows( void )
                     edd( T ) , ee( T ) , ep( T );
   std::vector< std::array< Ex , 3 > > eb( T );
   std::vector< Ex > es( T );   // the starts of the modulations (F5)
+  std::vector< Ex > esd( T );  // the starts of the downward ones
   for( Index k = 0 ; k < arcs.size() ; ++k ) {
    const auto & a = arcs[ k ];
    ColVariable * y = & v_arc[ k ];
@@ -1428,6 +1479,8 @@ void NuclearUnitBlock::build_graph_rows( void )
      ee[ t ].add( y );
     if( a.start )
      es[ t ].add( y );
+    if( ( a.tag & 2 ) && ( a.tag & 8 ) )
+     esd[ t ].add( y );
     }
    }
 
@@ -1443,6 +1496,8 @@ void NuclearUnitBlock::build_graph_rows( void )
     row( g , Ex( & v_modulation_down[ t ] ) - ed[ t ] , 0 , 0 );
    if( ! v_deep.empty() )
     row( g , Ex( & v_deep[ t ] ) - edd[ t ] , 0 , 0 );
+   if( ! v_mod_start_dn.empty() )
+    row( g , Ex( & v_mod_start_dn[ t ] ) - esd[ t ] , 0 , 0 );
    if( has_power_bands() ) {
     for( Index b = 0 ; b < 3 ; ++b )
      row( g , Ex( & v_band[ b * T + t ] ) - eb[ t ][ b ] , 0 , 0 );
@@ -1491,6 +1546,7 @@ void NuclearUnitBlock::build_graph_rows( void )
      }
     add_form_rows( std::move( gd ) , "DeepDecreasesPerDay_Nuclear" );
     }
+   build_week_rows();
    }
   }
 
@@ -1874,7 +1930,15 @@ void NuclearUnitBlock::set_form_solution( void )
   const int k = split[ t ];
   if( k < 0 )
    continue;
-  const bool dd = v_deep[ t ].get_value() > 0.5;
+  // the deep case of the split is the one of the instant, which is not
+  // counted where the modulation has had its deep decrease already
+  const bool dd = ( v_deep[ t ].get_value() > 0.5 ) ||
+                  ( ( ! v_deep_done.empty() ) &&
+                    ( v_deep_done[ t ].get_value() > 0.5 ) &&
+                    ( - d > v_deep_gradient[ t ] +
+                            stol( v_deep_gradient[ t ] ) ) &&
+                    ( P( t ) < v_deep_threshold[ t ] -
+                               stol( v_deep_threshold[ t ] ) ) );
   const bool full = mx( 1 , t ) && ( ! fe[ t ][ 1 ] );
   const bool last = fe[ t ][ 1 ];
   // a last step that is not deep is a large decrease that lands above the

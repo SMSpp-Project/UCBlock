@@ -85,8 +85,9 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
   if( ( tmod->type() == NuclearUnitBlockMod::eSetModDP ) ||
       ( tmod->type() == NuclearUnitBlockMod::eSetModDM ) )
    return( true );
-  // the costs of the downward steps and of the deep decreases are costs of
-  // the moves, as those of the power are costs of the instants
+  // the costs of the downward steps, of the deep decreases and of the
+  // downward modulations are costs of the moves, as those of the power are
+  // costs of the instants
   auto b = static_cast< NuclearUnitBlock * >( f_Block );
   if( tmod->type() == NuclearUnitBlockMod::eSetModCost ) {
    f_rules.down_cost = b->get_down_modulation_cost();
@@ -95,6 +96,11 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
    }
   if( tmod->type() == NuclearUnitBlockMod::eSetDeepCost ) {
    f_rules.deep_cost = b->get_deep_decrease_cost();
+   this->invalidate( Algo::eCosts );
+   return( false );
+   }
+  if( tmod->type() == NuclearUnitBlockMod::eSetModStartCost ) {
+   f_rules.down_start_cost = b->get_down_modulation_start_cost();
    this->invalidate( Algo::eCosts );
    return( false );
    }
