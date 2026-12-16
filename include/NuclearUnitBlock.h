@@ -726,8 +726,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   are 1 if the downward modulation in progress at \f$ t \f$ has had its
  *   deep decrease before \f$ t \f$, and which exist if a deep decrease is
  *   counted once per downward modulation and \f$ L^M > 1 \f$ [see
- *   deep_once()], save in F5, F6 and F7, whose labels say it; \f$ h_0 \f$
- *   is fixed to 0;
+ *   deep_once()], save in F5, F6 and F7, whose labels say it; a row
+ *   (68) sets \f$ h_0 \f$ to 0;
  *
  * - the variables \f$ s^-_t \in [ 0 , 1 ] \f$ ("m_start_dn_nuclear"), the
  *   starts of the downward modulations, which carry their cost [see
@@ -1150,8 +1150,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * If a deep decrease is counted once per downward modulation [see
  * deep_once()], \f$ \delta_t \f$ is the counted one, and the row (31)
  * gets \f$ + h_t \f$ on its left-hand side, so that the instant need not
- * count where the modulation has had its deep decrease; for \f$ t \geq 1
- * \f$ ("DeepOnce_Nuclear")
+ * count where the modulation has had its deep decrease; \f$ h_0 \leq 0 \f$
+ * and, for \f$ t \geq 1 \f$ ("DeepOnce_Nuclear"),
  * \f[
  *   h_t \leq d_t , \quad h_t \leq d_{t-1} , \quad
  *   h_t \leq h_{t-1} + \delta_{t-1} , \tag{68}

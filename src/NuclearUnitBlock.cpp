@@ -615,13 +615,12 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
 
  // the deep decrease done in the downward modulation in progress, if it is
  // counted once per modulation and the labels of the flows do not say it:
- // no modulation is in progress at the beginning of the horizon
+ // no modulation is in progress at the beginning of the horizon, which a
+ // row says [see build_deep_once_rows()]
  if( deep_once() && ( ! graph_form( f_rules_form ) ) ) {
   v_deep_done.resize( f_time_horizon );
   for( auto & var : v_deep_done )
    var.set_type( ColVariable::kPosUnitary );
-  v_deep_done[ 0 ].set_value( 0.0 );
-  v_deep_done[ 0 ].is_fixed( true , eNoMod );
   add_static_variable( v_deep_done , "deep_done_nuclear" );
   }
 
@@ -1540,8 +1539,9 @@ void NuclearUnitBlock::build_deep_once_rows( void )
  // was a step of the same one (the stability forbids a step right after
  // the end of a modulation), and it has had its deep decrease if it had it
  // before t - 1 or at t - 1: h_t <= d_t , h_t <= d_{t-1} ,
- // h_t <= h_{t-1} + dd_{t-1}
- DeepOnceConst.reserve( 7 * T );
+ // h_t <= h_{t-1} + dd_{t-1}, and h_0 <= 0
+ DeepOnceConst.reserve( 7 * T + 1 );
+ row( { coeff_pair( & v_deep_done[ 0 ] , 1.0 ) } , -INF , 0 );
  for( Index t = 1 ; t < T ; ++t ) {
   ColVariable * h = & v_deep_done[ t ];
   row( { coeff_pair( h , 1.0 ) ,
