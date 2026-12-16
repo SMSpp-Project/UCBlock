@@ -151,13 +151,26 @@
  * third one to a decrease of at most \f$ \tilde\Delta_t \f$. At their common
  * boundary the cheaper move, which is not a deep decrease since
  * \f$ c^{dd}_t \geq 0 \f$, prevails, as the strict inequalities of the deep
- * decrease require. A shut-down is allowed only from mode
- * \f$ \mathrm{st} \f$, and it drops the band. An idle instant decreases
+ * decrease require. The split is not made when the window does not exceed
+ * a decrease of \f$ \tilde\Delta_t \f$ (the deep part would be a decrease
+ * of exactly \f$ \tilde\Delta_t \f$, which is not deep), unless a fixed
+ * Variable imposes the deep decrease. The moves (ii) and (iii) that start a
+ * modulation have the tag of a first step, and those of (iii), which start
+ * a downward one, cost \f$ c^{s-}_t \f$ more. If a deep decrease is counted
+ * once per downward modulation (and \f$ L^M > 1 \f$), the labels of mode
+ * \f$ \mathrm{dn} \f$ also say whether the modulation has had its deep
+ * decrease: the deep move sets it in the landing label, and from a label
+ * that has it the moves are not split, none of them being a deep decrease;
+ * the label of a modulation that ends drops it. A shut-down is allowed only
+ * from mode \f$ \mathrm{st} \f$, and it drops the band. An idle instant decreases
  * \f$ n^{lk} \f$ by one, and the counters are reset when a new day begins.
  * Finally, a start-up at \f$ t \f$ from the off-state
- * \f$ ( n^{lk} , n^M , n^{dd} , n^{su} ) \f$ needs \f$ n^{su} < N^{su} \f$
- * and lands in \f$ ( \mathrm{st} , \max\{ n^{lk-} , \tau^v - 1 \} , k ) \f$
- * with \f$ n^{su} + 1 \f$, one state for each band \f$ k \f$ with the range
+ * \f$ ( n^{lk} , n^M , n^{dd} , n^{su} , n^{sw} ) \f$ needs \f$ n^{su} <
+ * N^{su} \f$ and \f$ n^{sw} < N^{sw} \f$ and lands in \f$ ( \mathrm{st} ,
+ * \max\{ n^{lk-} , \tau^v - 1 \} , k ) \f$ with \f$ n^{su} + 1 \f$ and
+ * \f$ n^{sw} + 1 \f$, the counter \f$ n^{sw} \f$ of the start-ups of the
+ * week being reset when a new week begins, as those of the day are when a
+ * new day begins, one state for each band \f$ k \f$ with the range
  * \f$ \Pi_k \f$ of the start-up power. Initially, the label is \f$ (
  * \mathrm{st} , \max\{ \tau^M - \tau^M_0 , 0 \} , k_0 , 0 , 0 , 0 ) \f$, with
  * \f$ k_0 \f$ the lowest band that contains InitialPower. Note that the
@@ -185,13 +198,22 @@
  * middle of a modulation, in the same band, is also at least as good as the
  * latter, since it continues the modulation by the same move and ends it by
  * the move of a modulation of one step, with the same window, cost and
- * range. By (1), such a label allows any sequence of moves, start-ups and
+ * range; when the downward modulations have a cost \f$ c^{s-} \f$, or the
+ * label in the middle of a downward modulation has had its deep decrease,
+ * starting one again costs more than continuing it, and only a label in
+ * the middle of an upward modulation is dominated. A label of mode
+ * \f$ \mathrm{dn} \f$ that has had its deep decrease is at least as good
+ * as one that has not. By (1), such a label allows any sequence of moves,
+ * start-ups and
  * shut-downs of the other one, landing again in labels at least as good, as
  * the pruning of the dynamic programs requires. Furthermore, the labels are
  * kept in a canonical form [see canon()]: the counter \f$ n^M \f$ is set to
  * 0 when it can no longer bind in the day, two starts being at least
  * \f$ \tau^M \f$ instants apart, and the lockout is set to 0 when no
- * modulation can start any more in the day and it expires within it; and
+ * modulation can start any more in the day and it expires within it; the
+ * counters \f$ n^{su} \f$ and \f$ n^{sw} \f$ are set to 0 when they can no
+ * longer bind in the day and in the week, two start-ups being at least
+ * \f$ \tau^+ + \tau^- \f$ instants apart (each time taken at least 1); and
  * the steps of a modulation are not counted when \f$ L^M \f$ cannot bind,
  * i.e., when it is at least \f$ \lfloor W / \Delta \rfloor + 1 \f$, with
  * \f$ W \f$ the widest band (the range of the output without bands) and
@@ -199,8 +221,9 @@
  * continuations, and the states that differ only in them compare both ways.
  * The pruning by domination is applied with the trimming of the domains [see
  * trim_domination()]. For the bounding of ThermalUnitExtDPSolver, the
- * moves cost at least \f$ \min\{ 0 , c^-_t , c^{dd}_t , c^-_t + c^{dd}_t \}
- * \f$ [see min_move_cost()], and a state can keep its output to the end if
+ * moves cost at least the smallest of 0 and of the sums of \f$ c^-_t \f$
+ * with \f$ c^{dd}_t \f$ and \f$ c^{s-}_t \f$, or of \f$ c^{dd}_t \f$ alone
+ * [see min_move_cost()], and a state can keep its output to the end if
  * its mode is \f$ \mathrm{st} \f$, the window of the stable move contains 0
  * at all the instants and no Variable of the rules is fixed to 1 after it
  * [see can_hold()], the stable move keeping the output in its band.

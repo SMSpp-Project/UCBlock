@@ -116,8 +116,13 @@ namespace SMSpp_di_unipi_it
  * (DeepDecreasesPerDay) deep decreases can happen; a deep decrease is a
  * decrease of the output by more than \f$ \tilde\Delta_t \f$
  * (DeepDecreaseGradient) to an output below \f$ \tilde p_t \f$
- * (DeepDecreaseThreshold). A downward step costs \f$ c^-_t \f$
- * (DownModulationCost) and a deep decrease \f$ c^{dd}_t \f$
+ * (DeepDecreaseThreshold), counted at each instant at which it happens or,
+ * with DeepDecreaseCount, once per downward modulation, at the first of
+ * its instants at which it happens. In each week of \f$ T^{wk} \f$
+ * (WeekLength) instants at most \f$ N^{sw} \f$ (StartUpsPerWeek) start-ups
+ * can happen. A downward step costs \f$ c^-_t \f$ (DownModulationCost), a
+ * downward modulation \f$ c^{s-}_t \f$ (DownModulationStartCost) at its
+ * first step \f$ t \f$, and a deep decrease \f$ c^{dd}_t \f$
  * (DeepDecreaseCost). With the defaults (\f$ L^M = 1 \f$, no bands, no
  * stability after a start-up, no daily limit and no cost) every modulation is
  * a single instant in which the full ramp is allowed, and two of them are at
@@ -139,8 +144,7 @@ namespace SMSpp_di_unipi_it
  * \f$ \tau^M = B + 2 \f$. Furthermore, a cost paid at every instant of a
  * downward modulation state corresponds to the cost \f$ c^-_t \f$ of the
  * downward steps plus that of the stable instant that precedes the first of
- * them, which the unit does not charge (a data conversion may add it to the
- * cost of the first step). Similarly, a modulation is counted in the day of
+ * them, which is the cost \f$ c^{s-}_t \f$ of the modulation. Similarly, a modulation is counted in the day of
  * its first step rather than in that of the stable instant before it. The
  * longest modulation \f$ L^M \f$ is a datum, and any value not smaller than
  * \f$ \lfloor ( \max_t P^{mx}_t - \min_t P^{mn}_t ) / \min_t \min\{
@@ -285,9 +289,10 @@ namespace SMSpp_di_unipi_it
  *   other than the stability ramps and the two costs cannot be changed once
  *   the unit is loaded;
  *
- * - the costs of the downward modulation steps and of the deep decreases
- *   (DownModulationCost and DeepDecreaseCost) can be changed, from the
- *   physical representation [see set_down_modulation_costs()] or from the
+ * - the costs of the downward modulation steps, of the deep decreases and
+ *   of the downward modulations (DownModulationCost, DeepDecreaseCost and
+ *   DownModulationStartCost) can be changed, from the physical
+ *   representation [see set_down_modulation_costs()] or from the
  *   abstract one [see generate_objective()], only if the unit is loaded
  *   with a nonzero cost of that kind, a cost absent or all 0 giving no
  *   term in the Objective;
@@ -609,23 +614,53 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   \} \f$, \f$ k = 0 , 1 , \ldots \f$, the last one possibly shorter. If it
  *   is not provided (or it is 0), then the whole horizon is a single day.
  *
+ * - The scalar variable "StartUpsPerWeek" of type netCDF::NcUint, the
+ *   largest number \f$ N^{sw} \f$ of start-ups in each week, the start-ups
+ *   being those at \f$ t \geq t_0 \f$ and none being counted before the
+ *   horizon; if it is not provided, the number is not limited.
+ *
+ * - The scalar variable "WeekLength" of type netCDF::NcUint, the number
+ *   \f$ T^{wk} \f$ of instants of a week, the weeks being the disjoint
+ *   intervals \f$ \{ k T^{wk} , \ldots , \min\{ ( k + 1 ) T^{wk} , T \} - 1
+ *   \} \f$, the last one possibly shorter, whose limits are independent of
+ *   those of the days (\f$ T^{wk} \f$ need not be a multiple of \f$
+ *   T^{day} \f$). If it is not provided (or it is 0), then \f$ T^{wk} = 7
+ *   T^{day} \f$ if the days are given, and the whole horizon is a single
+ *   week otherwise.
+ *
  * - The variable "DownModulationCost" of type double, with the shape and
  *   the mapping of "ModulationDeltaRampUp", for the cost \f$ c^-_t \geq 0
  *   \f$ of a downward modulation step at \f$ t \f$. If it is not provided
  *   (or it is all 0), then there is no such cost.
  *
+ * - The variable "DownModulationStartCost", with the same shape and
+ *   mapping, for the cost \f$ c^{s-}_t \geq 0 \f$ of a downward modulation
+ *   whose first step is at \f$ t \f$, paid once whatever the length of the
+ *   modulation (also by one that the horizon cuts), on top of the costs
+ *   \f$ c^-_t \f$ of its steps. If it is not provided (or it is all 0),
+ *   then there is no such cost.
+ *
  * - The variables "DeepDecreaseThreshold", "DeepDecreaseGradient" and
  *   "DeepDecreaseCost", with the same shape and mapping, for the threshold
- *   \f$ \tilde p_t \f$, the gradient \f$ \tilde\Delta_t > 0 \f$ and the
+ *   \f$ \tilde p_t \f$, the gradient \f$ \tilde\Delta_t \geq 0 \f$ and the
  *   cost \f$ c^{dd}_t \geq 0 \f$ of a deep decrease, which happens at an
  *   instant \f$ t \f$ at which the unit is on, with \f$ u_{t-1} = 1 \f$,
  *   when \f$ p^{ac}_{t-1} - p^{ac}_t > \tilde\Delta_t \f$ and \f$ p^{ac}_t <
  *   \tilde p_t \f$ (strict inequalities: a decrease exactly equal to the
  *   gradient, or an output exactly equal to the threshold, is not a deep
- *   decrease). Consecutive instants that satisfy the conditions are each a
- *   deep decrease. The deep decreases exist if and only if both
+ *   decrease; with \f$ \tilde\Delta_t = 0 \f$ any decrease to below the
+ *   threshold is one). The deep decreases exist if and only if both
  *   "DeepDecreaseThreshold" and "DeepDecreaseGradient" are provided;
  *   "DeepDecreaseCost" is optional, the cost being 0 if it is not provided.
+ *
+ * - The scalar variable "DeepDecreaseCount" of type netCDF::NcUint, 0 or 1,
+ *   which says what a deep decrease is, i.e., what \f$ N^{dd} \f$ counts
+ *   and \f$ c^{dd}_t \f$ pays: with 0 (the default) every instant that
+ *   satisfies the conditions above is one, consecutive instants included;
+ *   with 1 a downward modulation has at most one, at the first of its
+ *   instants that satisfies them, while a stable instant that satisfies them
+ *   (possible only if \f$ \Delta^{M-}_t > \tilde\Delta_t \f$) is one by
+ *   itself. The two agree when \f$ L^M = 1 \f$.
  *
  * The ramps "DeltaRampUp" and "DeltaRampDown" of ThermalUnitBlock, which
  * are optional there, are mandatory for a NuclearUnitBlock, and an
@@ -685,7 +720,20 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   decrease of the output by more than the gradient and an output below
  *   the threshold, and which exist if the deep decreases exist; if the unit
  *   is off before the horizon the three are fixed to 0 at \f$ t = 0 \f$,
- *   where the unit has no on predecessor to decrease from.
+ *   where the unit has no on predecessor to decrease from;
+ *
+ * - the variables \f$ h_t \in [ 0 , 1 ] \f$ ("deep_done_nuclear"), which
+ *   are 1 if the downward modulation in progress at \f$ t \f$ has had its
+ *   deep decrease before \f$ t \f$, and which exist if a deep decrease is
+ *   counted once per downward modulation and \f$ L^M > 1 \f$ [see
+ *   deep_once()], save in F5, F6 and F7, whose labels say it; \f$ h_0 \f$
+ *   is fixed to 0;
+ *
+ * - the variables \f$ s^-_t \in [ 0 , 1 ] \f$ ("m_start_dn_nuclear"), the
+ *   starts of the downward modulations, which carry their cost [see
+ *   generate_objective()] and exist if DownModulationStartCost is nonzero
+ *   (and in the formulations F0, F2, F3a, F2A and JZ anyway, where they are
+ *   those listed below).
  *
  * The Configuration parameter is passed to the method of ThermalUnitBlock,
  * which is called first; the bits 0-4 of the same int Configuration select
@@ -1049,7 +1097,22 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   \quad \sum_{ t \in \mathcal{D} } \delta_t \leq N^{dd} , \tag{28}
  * \f]
  * the row of the start-ups being absent in a day that ends before
- * \f$ t_0 \f$.
+ * \f$ t_0 \f$. For each week \f$ \mathcal{W} \f$ (see "WeekLength" in
+ * deserialize()), if \f$ N^{sw} \f$ is given ("StartUpsPerWeek_Nuclear"),
+ * \f[
+ *   \sum_{ t \in \mathcal{W} , \, t \geq t_0 } v_t \leq N^{sw} ,
+ *   \tag{28'}
+ * \f]
+ * absent in a week that ends before \f$ t_0 \f$; it is written in every
+ * formulation of the rules but F6 and F7, whose labels count the start-ups
+ * of the week. If DownModulationStartCost is nonzero, the starts of the
+ * downward modulations are ("DownModulationStart_Nuclear")
+ * \f[
+ *   s^-_t \geq d_t - d_{t-1} , \tag{14'}
+ * \f]
+ * with \f$ d_{-1} = 0 \f$: since \f$ \tau^M \geq 2 \f$, a maximal sequence
+ * of consecutive downward steps is one modulation, and \f$ c^{s-}_t \geq 0
+ * \f$ makes \f$ s^-_t \f$ the start at an optimum.
  *
  * If the deep decreases exist, for \f$ t = t^\delta , \ldots , T - 1 \f$,
  * where \f$ t^\delta = 0 \f$ if the unit is on before the horizon and
@@ -1081,8 +1144,34 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   \delta_t \leq d_t \tag{32}
  * \f]
  * ("DeepDownLink_Nuclear") are added at the instants \f$ t \geq t^\delta \f$
- * with \f$ \tilde\Delta_t > \Delta^{M-}_t \f$, where a deep decrease is
+ * with \f$ \tilde\Delta_t \geq \Delta^{M-}_t \f$, where a deep decrease is
  * larger than what a stable instant allows, hence it is a downward step.
+ *
+ * If a deep decrease is counted once per downward modulation [see
+ * deep_once()], \f$ \delta_t \f$ is the counted one, and the row (31)
+ * gets \f$ + h_t \f$ on its left-hand side, so that the instant need not
+ * count where the modulation has had its deep decrease; for \f$ t \geq 1
+ * \f$ ("DeepOnce_Nuclear")
+ * \f[
+ *   h_t \leq d_t , \quad h_t \leq d_{t-1} , \quad
+ *   h_t \leq h_{t-1} + \delta_{t-1} , \tag{68}
+ * \f]
+ * i.e., the modulation in progress is downward at \f$ t \f$ and at \f$ t
+ * - 1 \f$, which is then a step of the same modulation (the stability
+ * forbids a step right after the end of one), and it has had its deep
+ * decrease before \f$ t - 1 \f$ or at \f$ t - 1 \f$. Since \f$ \delta_{t-1}
+ * \f$ enables \f$ h_t \f$, it is bounded from above by the conditions it
+ * stands for, at least at their boundary (in the same group)
+ * \f[
+ *   \delta_t \leq \delta'_t , \quad \delta_t \leq \delta''_t , \quad
+ *   p^{ac}_t \leq \tilde p_t \delta''_t + P^{mx}_t ( 1 - \delta''_t ) ,
+ *   \quad p^{ac}_{t-1} - p^{ac}_t \geq \tilde\Delta_t \delta'_t -
+ *   P^{mx}_t ( 1 - \delta'_t ) , \tag{70}
+ * \f]
+ * written with the rows (29)-(31). In the split of the downward cases of
+ * F2, F3a, F4 and F2A the row \f$ \delta_t = \phi^d_t + g^d_t \f$ of (43)
+ * becomes \f$ \phi^d_t + g^d_t - h_t \leq \delta_t \leq \phi^d_t + g^d_t
+ * \f$ (69), with the rows (68).
  *
  * The rows above are the default formulation F1 of the operating rules,
  * F1T with the bits TightRules, TightRamp and TightCuts, which concern it
@@ -1194,7 +1283,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * with \f$ s^\pm_t \f$ the sum of the \f$ z_r \f$ of the modulations in the
  * direction that start at \f$ t \f$ and \f$ f^\pm_{t+1} \f$ that of those
  * that are not cut and end at \f$ t \f$, in the rows (38)-(45) and in the
- * daily limits. With the bit ReachRows, F0, F2, F3a and F4 also have, for
+ * daily limits; the variable \f$ s^-_t \f$ that carries the cost of the
+ * downward modulations is that sum ("RunStartDown_Nuclear"). With the bit ReachRows, F0, F2, F3a and F4 also have, for
  * \f$ t \in \mathcal{T} \f$ ("ModulationReach_Nuclear"),
  * \f{align*}{
  *   p^{ac}_t & \leq P^{mx}_t u_t - \sum_{ h = \max\{ t_0 , t - \tau^+ + 1 \}
@@ -1222,7 +1312,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * minimum down time, one per band of the landing output), the shut-downs
  * (past the minimum up time, from a stable label) and the idle instants,
  * those that reach no node at \f$ T - 1 \f$ being pruned. The labels of F5
- * have no counter of the day, whose limits are then the rows (28) on the
+ * have no counter of the day and of the week, whose limits are then the
+ * rows (28') and (28) on the
  * flows of the arcs that start a modulation, on the start-ups and on the
  * deep decreases. With \f$ y_a \f$ the flow on the arc \f$ a \f$, F5 and F6
  * have one unit of flow out of the source, conserved at every node not at
@@ -1230,7 +1321,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * ("LabelIndicators_Nuclear": \f$ u_t \f$ the flow into the on-nodes at
  * \f$ t \f$, \f$ v_t \f$, \f$ w_t \f$ that on the restarts and shut-downs,
  * \f$ m_t \f$, \f$ d_t \f$, \f$ \delta_t \f$ that on the moves with a step,
- * a downward one, a deep decrease, \f$ b^k_t \f$ that into the on-nodes of
+ * a downward one, a deep decrease, \f$ s^-_t \f$ that on the moves that
+ * start a downward modulation, \f$ b^k_t \f$ that into the on-nodes of
  * band \f$ k \f$ and \f$ e_t \f$ that on the moves that end a modulation),
  * and the output carried by the arcs ("LabelPower_Nuclear",
  * "LabelArcPower_Nuclear", "LabelNodePower_Nuclear"):
@@ -1556,11 +1648,12 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * modulation steps and of the deep decreases, all of one copy of the unit
  * as the others (see UnitBlock::replicate()):
  * \f[
- *   \sum_{ t \in \mathcal{T} } ( c^-_t d_t + c^{dd}_t \delta_t ) ,
- *   \tag{33}
+ *   \sum_{ t \in \mathcal{T} } ( c^-_t d_t + c^{dd}_t \delta_t +
+ *   c^{s-}_t s^-_t ) , \tag{33}
  * \f]
- * each of the two sums being there only if the corresponding cost is
- * nonzero (and the variables exist). The corresponding Variable are
+ * each of the three sums being there only if the corresponding cost is
+ * nonzero (and the variables exist), \f$ s^-_t \f$ being the start of a
+ * downward modulation [see generate_abstract_variables()]. The corresponding Variable are
  * appended after all those of the ThermalUnitBlock [see
  * ThermalUnitBlock::objective_tail()], in this order. Their coefficients
  * are changed by set_down_modulation_costs() and set_deep_decrease_costs(),
@@ -2188,8 +2281,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
   *
   * - MaxModulationLength is at least 1;
   *
-  * - DownModulationCost and DeepDecreaseCost, if given, are nonnegative,
-  *   and DeepDecreaseGradient, if given, is positive.
+  * - DownModulationCost, DownModulationStartCost and DeepDecreaseCost, if
+  *   given, are nonnegative, DeepDecreaseGradient, if given, is
+  *   nonnegative, and DeepDecreaseCount is 0 or 1.
   *
   * If any of the above conditions is not met, an exception is thrown. The
   * two PowerBands, if given, are checked to be increasing (and to be two)

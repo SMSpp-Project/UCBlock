@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `NuclearUnitBlock` has two more operating rules and one more way of
+  counting the deep decreases, all optional in its netCDF group: a cost of
+  a downward modulation paid once, at its first step
+  (`DownModulationStartCost`, changed by `set_down_modulation_start_costs()`
+  and the `Modification` `NuclearUnitBlockMod::eSetModStartCost`); a limit
+  on the start-ups of each week (`StartUpsPerWeek`, the weeks being of
+  `WeekLength` instants, seven days by default); and the deep decreases
+  counted once per downward modulation (`DeepDecreaseCount` 1, the default
+  0 counting every instant). Both dynamic programming Solvers and every
+  formulation of the rules have them: the labels of `NuclearRules` carry
+  the counter of the week and whether a downward modulation has had its
+  deep decrease, and the formulations have the weekly rows, the start of
+  the downward modulations as a variable with its cost, and the rows of the
+  deep decrease done in the modulation.
+- `TUDPS_test` changes the costs of the operating rules of a nuclear unit
+  with the bit 8 of `-k`.
+
 - `NuclearUnitBlock` has seven more formulations of its operating rules,
   selected by the code in bits 8-11 of the int `Configuration` that selects
   the formulation of the thermal part (`NuclearUnitBlock::RulesFormMsk`,
@@ -267,6 +284,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The `DeepDecreaseGradient` of `NuclearUnitBlock` may be 0 (no condition
+  on the speed of the decrease), and the rows (32) of the tight rules are
+  written also where it equals the stability ramp; `NuclearRules` does not
+  split a move whose window does not exceed a decrease of the gradient, the
+  deep part being a decrease exactly equal to it, and sets to 0 the counters
+  of the start-ups of the day and of the week when they can no longer bind,
+  so that the dynamic programs have fewer labels with the same optimum.
+- A stable label of `NuclearRules` dominates a label in the middle of a
+  downward modulation only if the downward modulations have no cost of
+  their own and the modulation has not had its deep decrease.
 - the domination of the on-states of `ThermalUnitExtDPSolver` (hence
   `NuclearUnitExtDPSolver`, and of the graph of `ThermalUnitDPSolver`)
   first compares a state with the states whose domain contains its own,
@@ -617,6 +644,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The changes of the costs of the downward steps and of the deep decreases
+  of `NuclearUnitBlock` are issued as `NuclearUnitBlockMod`, which the
+  dynamic programming Solvers of the unit read, rather than as
+  `ThermalUnitBlockMod`, which they did not take as a change of the costs.
 - `NuclearUnitExtDPSolver` with `intWCtg` 2 no longer misses the optimum
   of a nuclear unit after some rounds of changes of its costs (by 2.4e-4
   on a unit of 48 instants): the sliding minimum of the dynamic
