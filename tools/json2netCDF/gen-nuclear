@@ -34,6 +34,16 @@
 #       days of 12 and the weeks of 36 periods, so that the last week of
 #       the horizon is shorter
 #
+# The nuclear unit of each of the 10 seeds of the 10-unit day fleets of
+# instances_singlebus_nuclear/ (unit 0, made by the nuclear technology of
+# the generator) is converted, with its 96 periods, the reserves of the data
+# and the same reactive box, into the family
+#
+#   x1  the values of EDF (json2nc4.jl --edf): ModulationTime 9, 4
+#       modulations and 1 deep decrease a day, the deep decreases below 45%
+#       of MaxPower counted once per modulation, 1 start-up a week, the
+#       cost of a downward modulation of the data
+#
 # The breakpoints of the bands and the deep decrease thresholds are moved,
 # if needed, to at least a tenth of a ramp from any whole number of ramps
 # from MinPower and from MaxPower (see off_ramp in json2nc4.jl).
@@ -42,15 +52,19 @@
 # conversion of json2nc4.jl.
 #
 # Usage:
-#     ./gen-nuclear [instances_dir] [out_dir]
+#     ./gen-nuclear [instances_dir] [out_dir] [nuclear_dir] [x1_dir]
 #       instances_dir  default: instances_singlebus
 #       out_dir        default: ../../data/nc4/1UC_Data/nuclear/48
+#       nuclear_dir    default: instances_singlebus_nuclear
+#       x1_dir         default: ../../data/nc4/1UC_Data/nuclear/96
 #
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR="${1:-$HERE/instances_singlebus}"
 OUTDIR="${2:-$HERE/../../data/nc4/1UC_Data/nuclear/48}"
+NUCDIR="${3:-$HERE/instances_singlebus_nuclear}"
+X1DIR="${4:-$HERE/../../data/nc4/1UC_Data/nuclear/96}"
 
 common=( --n-units 5 --periods 48 --reserve --reactive )
 rules=( --mod-frac 0 --mod-time 4 --mod-length 6 )
@@ -88,4 +102,15 @@ for s in 1 2 3 4 5; do
        --down-cost $dc --down-start-cost 30 --deep-count-mod --suffix _e8
   conv "${rules[@]}" "${daily[@]}" "${deep[@]}" "${costs[@]}" "${hard[@]}" \
        --day-length 12 --week-length 36 --starts-per-week $nw --suffix _e9
+done
+
+mkdir -p "$X1DIR"
+for s in 1 2 3 4 5 6 7 8 9 10; do
+  j="$NUCDIR/sb_10u_day_nores_noreac_seed$s.json"
+  if [ ! -f "$j" ]; then
+    echo "gen-nuclear: $j not found" >&2
+    exit 1
+  fi
+  julia --project="$HERE" "$HERE/json2nc4.jl" "$j" --nuclear-single "$X1DIR" \
+        --reserve --reactive --edf --suffix _x1
 done

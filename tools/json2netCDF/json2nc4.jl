@@ -983,7 +983,7 @@ function main()
 
     # the values of EDF, under the options given
     if edf
-        rules = merge(Dict{Symbol,Any}(EDF_RULES), rules)
+        rules = merge(Dict{Symbol,Any}(pairs(EDF_RULES)), rules)
         mod_time === nothing && (mod_time = 9)
         mod_frac === nothing && (mod_frac = 0.0)
     end
