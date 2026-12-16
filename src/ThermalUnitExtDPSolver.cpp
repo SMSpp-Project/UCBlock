@@ -351,6 +351,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   };
 
  const Index n = time_horizon;
+ f_stats.pieces_at.assign( n , 0 );
  const Index E = std::max( off_labels() , Index( 1 ) );  // off labels
  const Index NL = std::max( on_labels() , Index( 1 ) );  // on labels
  const Index l0 = init_label();
@@ -631,12 +632,13 @@ void ThermalUnitExtDPSolver::run_DP( void )
   }
  else
   m_ldom_g.clear();
- const auto count_kept = [ & ]( const std::vector< PQFun > & v_F ) {
+ const auto count_kept = [ & ]( Index t , const std::vector< PQFun > & v_F ) {
   f_stats.kept += v_F.size();
   f_stats.peak = std::max( f_stats.peak ,
                            static_cast< unsigned long long >( v_F.size() ) );
   for( const auto & F : v_F )
-   f_stats.pieces += F.size();
+   f_stats.pieces_at[ t ] += F.size();
+  f_stats.pieces += f_stats.pieces_at[ t ];
   };
  // the lists of instant t are kept until the backward pass, with the
  // capacity of all the states built there, most of which the pruning
@@ -1008,7 +1010,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   compute_v_shutdown( 0 );
 
  prune( 0 , f_F[ 0 ] , f_tau[ 0 ] , f_on[ 0 ] , f_link[ 0 ] );
- count_kept( f_F[ 0 ] );
+ count_kept( 0 , f_F[ 0 ] );
  hold_ub( 0 , f_F[ 0 ] , f_link[ 0 ] );
  fit( 0 );
 
@@ -1245,7 +1247,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
 
   // domination pruning of the new list
   prune( t , f_F[ t ] , f_tau[ t ] , f_on[ t ] , f_link[ t ] );
-  count_kept( f_F[ t ] );
+  count_kept( t , f_F[ t ] );
   hold_ub( t , f_F[ t ] , f_link[ t ] );
   fit( t );
   release( t - 1 );

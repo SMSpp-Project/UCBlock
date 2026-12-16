@@ -18061,19 +18061,6 @@ static void test_nuclear_is_feasible_tolerance( void )
  * an instant of this horizon (4085 if the slivers are kept), which the test
  * bounds by 2500, and the schedule has to satisfy the rows. */
 
-/// the NuclearUnitExtDPSolver that tells the largest number of on-states
-/// it keeps at an instant
-class PeakStatesNUDP : public NuclearUnitExtDPSolver
-{
- public:
- std::size_t peak_states( void ) const {
-  std::size_t m = 0;
-  for( const auto & ft : f_F )
-   m = std::max( m , ft.size() );
-  return( m );
-  }
- };
-
 static void test_nuclear_DP_sliver_states( void )
 {
  NURules d;
@@ -18113,7 +18100,7 @@ static void test_nuclear_DP_sliver_states( void )
 
  auto nub = new_rules_NU( d );
  generate_from_file( nub , "TUBCfg-T.txt" );
- auto slv = new PeakStatesNUDP();
+ auto slv = new NuclearUnitExtDPSolver();
  nub->register_Solver( slv );
  try {
   const auto st = slv->compute();
@@ -18125,8 +18112,9 @@ static void test_nuclear_DP_sliver_states( void )
    check( nub->is_feasible( true , & tol ) , "DP slivers: the schedule is "
           "not feasible, " + violated_row( nub , 1e-7 ) );
    }
-  check( slv->peak_states() <= 2500 , "DP slivers: "
-         + std::to_string( slv->peak_states() ) + " states at an instant" );
+  const auto peak = slv->get_dp_stats().peak;
+  check( peak <= 2500 , "DP slivers: " + std::to_string( peak )
+         + " states at an instant" );
   }
  catch( std::exception & e ) {
   check( false , std::string( "DP slivers: throws " ) + e.what() );

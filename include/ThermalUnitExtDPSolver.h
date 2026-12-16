@@ -380,6 +380,11 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   *
   * - pieces: the quadratic pieces of the value functions of the kept states;
   *
+  * - pieces_at: the same pieces, instant by instant (pieces_at[ t ] of the
+  *   states kept at t, whose number is the size of the lists at t), so that
+  *   they can be read after the solve, when the value functions are no
+  *   longer stored [see f_dom];
+  *
   * - peak: the largest number of on-states kept at an instant;
   *
   * - pairs: the pairs of states whose run-lengths and labels allow the
@@ -406,6 +411,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   unsigned long long dominated = 0;
   unsigned long long trimmed = 0;
   unsigned long long bounded = 0;
+  std::vector< unsigned long long > pieces_at;
   };
 
  /// the counters of the last run of the dynamic program

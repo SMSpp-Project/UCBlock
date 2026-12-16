@@ -286,7 +286,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the backward pass only reads their domains and first minimisers, which it
   keeps (`DomArgmin` of `ThermalUnitDPSolverBase`). The schedules are the
   same, and the peak memory of a solve of a nuclear unit of a month falls
-  from 528 to 157 MB
+  from 528 to 157 MB; `get_dp_stats()` gives the pieces of the states kept
+  at each instant (`pieces_at`), and the number of these states is the size
+  of their links, which are kept
 
 - the caps of the runs of `NuclearUnitBlock` (bit RunReach) carry every
   maximum power met along a run to its other instants, by the largest
