@@ -11745,7 +11745,7 @@ static void test_nuclear_modulation_ramps_change( void )
    }
 
  // the rows dd_t <= d_t of the tight rules exist where the deep gradient
- // (6) is larger than the down ramp, i.e., at every instant but 3
+ // (6) is not smaller than the down ramp, i.e., at every instant but 3
  std::vector< double > mrd = { 5 , 5 , 5 , 7 , 5 , 5 };
  for( int wf : { 1 + 32 , 1 } ) {
   const auto what = "modulation ramps change, deep decreases, wf " +
@@ -11771,8 +11771,8 @@ static void test_nuclear_modulation_ramps_change( void )
     check( ! thrown , what + ": " + which + " refused" );
    };
   refused( { 5 } , Range( 3 , 4 ) , "a row added at 3" );
-  refused( { 6 } , Range( 1 , 2 ) , "the row at 1 removed" );
-  refused( std::vector< double >( 6 , 6 ) , Range( 0 , 6 ) ,
+  refused( { 7 } , Range( 1 , 2 ) , "the row at 1 removed" );
+  refused( std::vector< double >( 6 , 7 ) , Range( 0 , 6 ) ,
            "every row removed" );
 
   // the same instants: done
