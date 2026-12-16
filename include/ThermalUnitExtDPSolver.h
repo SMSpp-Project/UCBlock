@@ -715,7 +715,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /** f_F[ t ], f_tau[ t ], f_on[ t ] and f_link[ t ] have the same length:
   * f_F[ t ][ i ] is the value function of the on-state at t with run-length
   * f_tau[ t ][ i ] and label f_link[ t ][ i ].lab. Only the states that are
-  * reachable and that the pruning keeps are stored. */
+  * reachable and that the pruning keeps are stored, and f_F[ t ] is empty
+  * once its functions have been released [see f_dom]. */
  std::vector< std::vector< PQFun > > f_F;
  std::vector< std::vector< Index > > f_tau;
 
@@ -724,6 +725,15 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 
  /// the label and the predecessor of each on-state, parallel to f_F[ t ]
  std::vector< std::vector< OnLink > > f_link;
+
+ /// what the backward pass reads of f_F[ t ] when it is released
+ /** When no reserve is rewarded at t + 1, the backward pass only reads the
+  * domain and the first minimiser of each function of f_F[ t ]
+  * [see reserve_corr_argmin()]: run_DP() keeps them in f_dom[ t ], parallel
+  * to f_tau[ t ], and gives the storage of f_F[ t ] back to the pool as soon
+  * as the instant t + 1 is done, f_F[ t ] being then empty. Otherwise
+  * f_dom[ t ] is empty. */
+ std::vector< std::vector< DomArgmin > > f_dom;
 
  // -- allocation pooling for run_DP() ---------------------------------- //
  // The per-step build buffers m_new_* are swapped into

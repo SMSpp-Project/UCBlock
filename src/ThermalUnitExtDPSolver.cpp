@@ -370,10 +370,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
  f_tau .resize( n );
  f_on  .resize( n );
  f_link.resize( n );
+ f_dom .resize( n );
  for( auto & v : f_F    ) v.clear();
  for( auto & v : f_tau  ) v.clear();
  for( auto & v : f_on   ) v.clear();
  for( auto & v : f_link ) v.clear();
+ for( auto & v : f_dom  ) v.clear();
  c_off_ready    .assign( n * E , TUEDPINF );
  c_off_any      .assign( n , TUEDPINF );
  v_shutdown     .assign( n * E , TUEDPINF );
@@ -635,6 +637,31 @@ void ThermalUnitExtDPSolver::run_DP( void )
                            static_cast< unsigned long long >( v_F.size() ) );
   for( const auto & F : v_F )
    f_stats.pieces += F.size();
+  };
+ // the lists of instant t are kept until the backward pass, with the
+ // capacity of all the states built there, most of which the pruning
+ // removes: they are given the size of the states kept
+ const auto fit = [ & ]( Index t ) {
+  f_F   [ t ].shrink_to_fit();
+  f_tau [ t ].shrink_to_fit();
+  f_on  [ t ].shrink_to_fit();
+  f_link[ t ].shrink_to_fit();
+  };
+ // once the instant t + 1 is done, the value functions of t are only read
+ // by the backward pass, which only needs their DomArgmin if no reserve is
+ // rewarded at t + 1 [see f_dom]
+ const auto release = [ & ]( Index t ) {
+  auto & Ft = f_F[ t ];
+  if( reserve_rewarded( t + 1 ) ||
+      std::any_of( Ft.begin() , Ft.end() ,
+                   []( const PQFun & F ) { return( F.empty() ); } ) )
+   return;
+  f_dom[ t ].resize( Ft.size() );
+  for( std::size_t i = 0 ; i < Ft.size() ; ++i ) {
+   f_dom[ t ][ i ] = dom_argmin( Ft[ i ] );
+   pool_give( f_scratch , Ft[ i ] );
+   }
+  std::vector< PQFun >().swap( Ft );
   };
  // j can do what i can if it reaches the minimum up time no later, the
  // run-length only gating the shut-down; with intDomination 0 only if it is
@@ -983,6 +1010,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
  prune( 0 , f_F[ 0 ] , f_tau[ 0 ] , f_on[ 0 ] , f_link[ 0 ] );
  count_kept( f_F[ 0 ] );
  hold_ub( 0 , f_F[ 0 ] , f_link[ 0 ] );
+ fit( 0 );
 
  // cheapest ready off-state of each on label a restart can land in, and the
  // off label it comes from
@@ -1219,6 +1247,8 @@ void ThermalUnitExtDPSolver::run_DP( void )
   prune( t , f_F[ t ] , f_tau[ t ] , f_on[ t ] , f_link[ t ] );
   count_kept( f_F[ t ] );
   hold_ub( t , f_F[ t ] , f_link[ t ] );
+  fit( t );
+  release( t - 1 );
 
   }  // end( for( t ) )
 
@@ -1343,10 +1373,13 @@ void ThermalUnitExtDPSolver::build_solution( void )
    // (reserve_corr_argmin subsumes both and clamps to F's own domain,
    // which already carries the tau-1==1 start-up cap).
    const std::size_t idx = lk.back;
-   const double p_prev =
-    reserve_corr_argmin( f_F[ t - 1 ][ idx ] , delta_ramp_up[ t ] ,
-                         delta_ramp_down[ t ] , t , p , acap ,
-                         lk.win_up , lk.win_down );
+   const double p_prev = f_dom[ t - 1 ].empty()
+    ? reserve_corr_argmin( f_F[ t - 1 ][ idx ] , delta_ramp_up[ t ] ,
+                           delta_ramp_down[ t ] , t , p , acap ,
+                           lk.win_up , lk.win_down )
+    : reserve_corr_argmin( f_dom[ t - 1 ][ idx ] , delta_ramp_up[ t ] ,
+                           delta_ramp_down[ t ] , p , lk.win_up ,
+                           lk.win_down );
    acap = -1.0;             // only the closing step carries the shut-down cap
    lk = f_link[ t - 1 ][ idx ];
    t   -= 1;

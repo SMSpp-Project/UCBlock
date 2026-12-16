@@ -173,6 +173,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the domination of the on-states of `ThermalUnitExtDPSolver` (hence
+  `NuclearUnitExtDPSolver`, and of the graph of `ThermalUnitDPSolver`)
+  first compares a state with the states whose domain contains its own,
+  the only ones that can remove it before it is trimmed, and trims it only
+  if it is kept; the label groups that dominate each other are listed once
+  per instant, the states removed are skipped, and a pair is not trimmed
+  when the minimum of the dominating state on the overlap exceeds the
+  values of the other one at the ends of the overlap (`prune_states()` of
+  `ThermalUnitDPSolverBase`). The values and the schedules are the same,
+  the states kept the same up to the rounding (at most 0.04% more), with
+  38% to 51% fewer instructions in the dynamic program on the nuclear units
+  of a week and of a month of the study
+
+- `ThermalUnitExtDPSolver` gives the lists of on-states of an instant the
+  size of the states kept, and the value functions of an instant back to
+  the pool once the next one is done, unless a reserve is rewarded there:
+  the backward pass only reads their domains and first minimisers, which it
+  keeps (`DomArgmin` of `ThermalUnitDPSolverBase`). The schedules are the
+  same, and the peak memory of a solve of a nuclear unit of a month falls
+  from 528 to 157 MB
+
 - after a change of the start-up, shut-down, constant or reactive costs
   only, `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) prices the arcs
   of its graph again instead of building it again; after a change of the

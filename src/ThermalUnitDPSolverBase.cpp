@@ -2295,6 +2295,16 @@ double ThermalUnitDPSolverBase::reserve_corr_argmin(
   }
 
  // g_t == 0: the projection of a minimiser of F onto the window
+ return( reserve_corr_argmin( dom_argmin( F ) , ramp_up , ramp_down , p ,
+                              win_up , win_down ) );
+
+ }  // end( ThermalUnitDPSolverBase::reserve_corr_argmin )
+
+/*--------------------------------------------------------------------------*/
+
+ThermalUnitDPSolverBase::DomArgmin ThermalUnitDPSolverBase::dom_argmin(
+ const PQFun & F )
+{
  double pstar = 0 , fstar = TUEDPINF;
  for( const auto & pc : F ) {
   const double q = argmin_piece( pc ) , v = eval_piece( pc , q );
@@ -2303,9 +2313,26 @@ double ThermalUnitDPSolverBase::reserve_corr_argmin(
    pstar = q;
    }
   }
- return( std::min( std::max( pstar , qL ) , qR ) );
+ return( DomArgmin{ F.front().left , F.back().right , pstar } );
+ }
 
- }  // end( ThermalUnitDPSolverBase::reserve_corr_argmin )
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::reserve_corr_argmin( const DomArgmin & d ,
+                                                     double ramp_up ,
+                                                     double ramp_down ,
+                                                     double p ,
+                                                     double win_up ,
+                                                     double win_down )
+{
+ const double wu = std::isnan( win_up ) ? ramp_up : win_up;
+ const double wd = std::isnan( win_down ) ? ramp_down : win_down;
+ const double qL = std::max( p - wu , d.left );
+ const double qR = std::min( p + wd , d.right );
+ if( qR - qL <= 1e-12 )
+  return( std::min( std::max( p - wu , d.left ) , d.right ) );
+ return( std::min( std::max( d.argmin , qL ) , qR ) );
+ }
 
 /*--------------------------------------------------------------------------*/
 
