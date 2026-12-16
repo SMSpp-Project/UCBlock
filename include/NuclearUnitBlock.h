@@ -1905,6 +1905,20 @@ class NuclearUnitBlock : public ThermalUnitBlock
   return( const_cast< NuclearUnitBlock * >( this )->get_modulation_start() );
   }
 
+ /// returns the vector of the starts of the downward modulations, if any
+ /** The Variable \f$ s^-_t \f$ that carry the cost of the downward
+  * modulations [see generate_objective()], or those of the formulation of
+  * the rules that has them [see generate_abstract_variables()]. */
+ ColVariable * get_modulation_start_down( void ) {
+  return( v_mod_start_dn.empty() ? nullptr : &( v_mod_start_dn.front() ) );
+  }
+
+ /// like get_modulation_start_down(), but const
+ const ColVariable * get_const_modulation_start_down( void ) const {
+  return( const_cast< NuclearUnitBlock * >( this
+                                          )->get_modulation_start_down() );
+  }
+
  /// returns the vector of the modulation end Variable, if any
  ColVariable * get_modulation_end( void ) {
   return( v_modulation_end.empty() ? nullptr
