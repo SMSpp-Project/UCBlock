@@ -278,15 +278,16 @@ namespace SMSpp_di_unipi_it
  * lowering a label) [see EDSolver::finite()], and those of an off node out
  * of a table of the on nodes of the start-ups at \f$ j \f$ out of the off
  * label \f$ e' \f$, for each \f$ ( j , e' ) \f$ that some off node reaches,
- * which build_graph() fills; build_graph() makes the nodes only, walking
- * the arcs as the expansions do, and the fixed part of the cost of an arc
- * is computed when the arc is made. As many on nodes may not be reached by
- * any path, the economic dispatches of an on node are solved when the
- * shortest path scans it, and only if it is reached and not dominated (see
- * below); the labels of the on nodes of an instant being final when the
- * first of them is scanned, those of an instant are solved by the workers
- * at once, if there are more than one, before they are scanned, which
- * gives the same path as one worker.
+ * which build_graph() fills; build_graph() makes the nodes only, by the
+ * on-states of the labels of all the runs at once rather than by the arcs
+ * of each node [see reach_by_labels()], and the fixed part of the cost of
+ * an arc is computed when the arc is made. As many on nodes may not be
+ * reached by any path, the economic dispatches of an on node are solved
+ * when the shortest path scans it, and only if it is reached and not
+ * dominated (see below); the labels of the on nodes of an instant being
+ * final when the first of them is scanned, those of an instant are solved
+ * by the workers at once, if there are more than one, before they are
+ * scanned, which gives the same path as one worker.
  *
  * Moreover, an on node \f$ v = ( h , \ell , [ p^{lo} , p^{hi} ] ) \f$ is
  * not expanded when another on node \f$ w = ( h , \ell' , [ q^{lo} ,
@@ -1306,6 +1307,37 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  template< class F >
  void off_heads( const node & nd , F && f );
 
+ /// the nodes of a unit with labels that the arcs reach, by the labels
+ /** Called by build_graph() after the arcs of the source, it makes the
+  * nodes that some path from the source reaches, in the order of the
+  * topological scan of the arcs, and sets whether each has arcs, by a
+  * pass forward and one backward over the instants on the on-states \f$ (
+  * t , \ell ) \f$ of the labels rather than by the arcs of each node. The
+  * pass forward carries, for each label \f$ \ell \f$ of an on-state at
+  * \f$ t \f$, the first instant \f$ h_t( \ell ) \f$ at which a run of an
+  * on node reaching it may have started up, i.e.,
+  * \f[
+  *   h_t( \ell ) = \min\bigl\{ \, h \, : \, ( h , \ell' , [ p^{lo} ,
+  *     p^{hi} ] ) \mbox{ an on node, } \ell \mbox{ reached at } t
+  *     \mbox{ from } \ell' \mbox{ by the moves, no instant of }
+  *     [ h , t ] \mbox{ fixed off } \bigr\} \, ,
+  * \f]
+  * and the off node \f$ ( t + 1 , e ) \f$, \f$ e \f$ = shut_label( \f$ t ,
+  * \ell \f$ ) \f$ \neq \f$ NO_LABEL, is reached if \f$ h_t( \ell ) +
+  * \tau^+ \leq t + 1 \f$, which is the union of the exits of
+  * label_exits() over the on nodes; the off nodes reached at \f$ t \f$
+  * make their on nodes [see off_heads()] as the scan of the arcs does. The
+  * pass backward computes, for each on-state reached, the last instant
+  * \f$ X_t( \ell ) \f$ at which a run through it may shut down (
+  * \f$ +\infty \f$ if it may reach \f$ T - 1 \f$, hence \f$ d \f$), and
+  * the on node \f$ ( h , \ell , [ p^{lo} , p^{hi} ] ) \f$ has arcs if
+  * \f$ X_h( \ell ) \geq h + \tau^+ - 1 \f$. Both cost \f$ O( \sum_t
+  * | L_t | m ) \f$, \f$ L_t \f$ being the labels of the on-states at
+  * \f$ t \f$ and \f$ m \f$ the moves of a label, rather than the sum over
+  * the on nodes of the labels of their runs. */
+
+ void reach_by_labels( void );
+
  /// the on nodes of the start-ups at \p j out of the off label \p e
  /** The pair of the first one in f_start_ids and of their number, which
   * the first call for ( \p j , \p e ) makes, the on nodes included [see
@@ -1445,7 +1477,15 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  std::vector< node * > v_topo;     ///< the nodes in the topological order
  Index f_kmin{ 0 };                ///< the first off instant of the source
                                    ///< of a unit on before the horizon
- unsigned long f_narcs{ 0 };       ///< the arcs of the graph
+ unsigned long f_narcs{ 0 };       ///< the arcs of a unit with labels that
+                                   ///< the last solve made
+
+ /// the scratch of reach_by_labels(): h_t( l ) of the instant and of the
+ /// previous one, the labels of the on-states of each instant t in
+ /// f_rl_lab[ f_rl_beg[ t ] , f_rl_beg[ t + 1 ] ), and X_t( l ) of the
+ /// instant and of the next one
+ std::vector< Index > f_rl_h , f_rl_hp , f_rl_lab , f_rl_beg;
+ std::vector< long > f_rl_x , f_rl_xn;
 
  /// the table of the start-ups of a unit with labels [see start_at()]:
  /// f_start_at[ j E + e ] is the first in f_start_ids of the on nodes of

@@ -51,6 +51,8 @@
 
 #include <cstdint>
 
+#include <limits>
+
 #include <mutex>
 
 #include <optional>
@@ -118,6 +120,8 @@ struct ThermalUnitDPSolver::SearchDomain {
  std::vector< double > * f_cost = nullptr;    // the scratch of the
  const std::vector< double > * f_budget = nullptr;  // sequential search
                                        // and the budgets [see Search]
+ std::vector< unsigned long > * f_made = nullptr;  // the arcs made by each
+                                                   // worker
 
  [[nodiscard]] Index initial_state( void ) const { return( 0 ); }
 
@@ -164,9 +168,11 @@ struct ThermalUnitDPSolver::SearchDomain {
  // and cost [see on_succ()]
  template< class F >
  void successors( Index k , const EDSolver & ed ,
-                  const std::vector< double > & cost , F && f ) const {
+                  const std::vector< double > & cost , F && f ,
+                  unsigned long & made ) const {
   node & nd = *f_s->v_topo[ k ];
   auto put = [ & ]( const node & w , double c1 , double c2 ) {
+   ++made;
    const double c = c1 + c2;
    if( ( ! ( c < TUDPINF ) ) || ( ( &w != &f_s->f_end ) && ( ! w.fs ) ) )
     return;
@@ -193,7 +199,8 @@ struct ThermalUnitDPSolver::SearchDomain {
   node & nd = *f_s->v_topo[ k ];
   if( f_s->f_labelled && nd.on )
    f_s->sweep_node( *f_s->f_ed , nd , ( *f_budget )[ k ] , *f_cost , false );
-  successors( k , *f_s->f_ed , *f_cost , std::forward< F >( f ) );
+  unsigned long made = 0;
+  successors( k , *f_s->f_ed , *f_cost , std::forward< F >( f ) , made );
   }
 
  // the expansion of k by the worker w with the budget b; the searches
@@ -208,7 +215,9 @@ struct ThermalUnitDPSolver::SearchDomain {
   f_s->expand_node( k , w.value , b.value , f_par );
   const EDSolver & ed = f_par ? *f_s->f_wed[ w.value ] : *f_s->f_ed;
   const auto & cost = f_par ? f_s->f_tcost[ w.value ] : *f_cost;
-  successors( k , ed , cost , std::forward< F >( f ) );
+  unsigned long made = 0;
+  successors( k , ed , cost , std::forward< F >( f ) , made );
+  ( *f_made )[ w.value ] += made;
   }
 
  };  // end( struct( ThermalUnitDPSolver::SearchDomain ) )
@@ -242,6 +251,7 @@ struct ThermalUnitDPSolver::Search {
  std::vector< double > budget;     // the budget of each node, if solved
  std::vector< double > cost;       // the scratch of the serial one
  std::vector< Count > count;       // those of each worker
+ std::vector< unsigned long > made;  // the arcs made by each worker
 
  };  // end( struct( ThermalUnitDPSolver::Search ) )
 
@@ -371,7 +381,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
    for( const auto & nd : v_off_nodes )
     noff += ( nd.lab != 0 ) || nd.fs;
    *f_log << " , on nodes " << f_non << " , off nodes " << noff
-	  << " , arcs " << f_narcs << " , states built " << f_st_built
+	  << " , arcs made " << f_narcs << " , states built " << f_st_built
 	  << " , kept " << f_st_kept << " , peak " << f_st_peak
 	  << " , dominated nodes " << f_ndom;
    }
@@ -438,26 +448,22 @@ void ThermalUnitDPSolver::build_graph( void )
  for( auto & v : v_on_at )
   v.clear();
  f_non = 0;
- f_narcs = 0;
  f_start_at.assign( f_labelled ? T * E : 0 , { NO_LABEL , 0 } );
  f_start_ids.clear();
 
- // with labels the arcs are not stored [see the class comment]: a node
- // reached marks the heads of its arcs reached, and has arcs if it has one
+ // with labels the arcs are not stored [see the class comment]: the source
+ // marks the heads of its arcs reached, and has arcs if it has one, and the
+ // other nodes are made by reach_by_labels()
  auto reach_on = [ & ]( node & nd ) {
-  unsigned long n = 0;
+  nd.fs = false;
   on_heads( nd , [ & ]( node & w , double ) {
    w.lab = 1;      // mark the tail node as reachable
-   ++n;
+   nd.fs = true;
    } );
-  nd.fs = ( n > 0 );
-  f_narcs += n;
   };
  auto reach_off = [ & ]( node & nd ) {
-  unsigned long n = 0;
-  off_heads( nd , [ & ]( node & , double ) { ++n; } );
-  nd.fs = ( n > 0 );
-  f_narcs += n;
+  nd.fs = false;
+  off_heads( nd , [ & ]( node & , double ) { nd.fs = true; } );
   };
 
  // now rebuild the graph: start from s- - - - - - - - - - - - - - - - - - -
@@ -619,18 +625,15 @@ void ThermalUnitDPSolver::build_graph( void )
  // min down-time of 0 does make sense, but OFF arcs always go forward by
  // at least one time instant, so we pretend that 1 is the minimum value
 
- for( Index i = 0 ; i < time_horizon ; ++i ) {
+ if( f_labelled )  // the nodes of the labels [see reach_by_labels()]
+  reach_by_labels();
+
+ for( Index i = 0 ; ( ! f_labelled ) && ( i < time_horizon ) ; ++i ) {
   // process the ON nodes at i- - - - - - - - - - - - - - - - - - - - - - - -
   // (they exist only if they are reachable, and those of the later instants
   // that their arcs reach are created at the end of v_on_at[ j > i ])
   for( std::size_t q = 0 ; q < v_on_at[ i ].size() ; ++q ) {
    node & nd = v_on_nodes[ v_on_at[ i ][ q ] ];
-   if( f_labelled ) {
-    // the arcs into the off labels the runs may close into, which last at
-    // least mut instants and do not reach an instant fixed off
-    reach_on( nd );
-    continue;
-    }
 
    // allocate the set of arcs, which are:
    //
@@ -704,12 +707,6 @@ void ThermalUnitDPSolver::build_graph( void )
    node & nd = v_off_nodes[ i * E + e ];
    if( ! nd.lab )  // ... but only if it is reachable
     continue;
-   if( f_labelled ) {
-    // the arcs into the on nodes of the start-ups after at least mdt
-    // instants off, which do not reach an instant fixed on
-    reach_off( nd );
-    continue;
-    }
 
    // allocate the set of arcs, which are:
    //
@@ -1088,6 +1085,117 @@ ThermalUnitDPSolver::start_at( Index j , Index e )
 
 /*--------------------------------------------------------------------------*/
 
+void ThermalUnitDPSolver::reach_by_labels( void )
+{
+ const Index T = time_horizon;
+ const Index E = f_E;
+ const Index L = std::max( on_labels() , Index( 1 ) );
+ const Index mut = std::max( min_up_time , Index( 1 ) );
+ auto fixed_off = [ & ]( Index t ) {
+  return( f_has_fixings && ( nxt_off[ t ] == t ) );
+  };
+ auto & hc = f_rl_h;    // h_t( l ), NO_LABEL if l is not reached at t
+ auto & hp = f_rl_hp;   // h_{t-1}( l )
+ auto & R = f_rl_lab;
+ auto & Rb = f_rl_beg;
+ hc.assign( L , NO_LABEL );
+ hp.assign( L , NO_LABEL );
+ R.clear();
+ Rb.assign( T + 1 , 0 );
+ auto & mv = f_xs.mv;
+
+ // forward: the on-states of each instant, by the moves out of those of
+ // the previous one and by the start-ups of the on nodes of the instant,
+ // the off nodes of the next instant that they shut down into, and the on
+ // nodes that the off nodes of the instant start up
+ for( Index t = 0 ; t < T ; ++t ) {
+  const std::size_t b = R.size();
+  Rb[ t ] = Index( b );
+  auto add = [ & ]( Index l , Index h ) {
+   if( hc[ l ] == NO_LABEL ) {
+    hc[ l ] = h;
+    R.push_back( l );
+    }
+   else
+    hc[ l ] = std::min( hc[ l ] , h );
+   };
+  if( ! fixed_off( t ) ) {
+   for( std::size_t i = ( t ? Rb[ t - 1 ] : 0 ) ; i < b ; ++i ) {
+    const Index l = R[ i ];
+    mv.clear();
+    on_moves( t , l , mv );
+    for( const auto & m : mv )
+     add( m.lab , hp[ l ] );
+    }
+   for( auto q : v_on_at[ t ] )
+    add( v_on_nodes[ q ].elab , t );
+   }
+  if( t + 1 < T )
+   for( std::size_t i = b ; i < R.size() ; ++i )
+    if( hc[ R[ i ] ] + mut <= t + 1 ) {
+     const Index e = shut_label( t , R[ i ] );
+     if( e != NO_LABEL )
+      v_off_nodes[ ( t + 1 ) * E + e ].lab = 1;
+     }
+  for( std::size_t i = ( t ? Rb[ t - 1 ] : 0 ) ; i < b ; ++i )
+   hp[ R[ i ] ] = NO_LABEL;
+  hp.swap( hc );
+
+  for( Index e = 0 ; e < E ; ++e ) {
+   node & nd = v_off_nodes[ t * E + e ];
+   if( ! nd.lab )
+    continue;
+   // all the start-ups made in their order, whether the node has arcs
+   Index jbeg , jend;
+   bool darc;
+   arc_range( nd , jbeg , jend , darc );
+   bool any = darc;
+   if( nd.elab != NO_LABEL )
+    for( Index j = jbeg ; j < jend ; ++j )
+     if( start_at( j , ( j > t ) ? idle_label( t , nd.elab , j - t )
+                                 : nd.elab ).second )
+      any = true;
+   nd.fs = any;
+   }
+  }
+ Rb[ T ] = Index( R.size() );
+
+ // backward: the last instant X_t( l ) at which a run through ( t , l )
+ // may shut down, the largest long if it may reach T - 1 (the arc into d
+ // having no minimum up time), and whether the on nodes have arcs
+ auto & xc = f_rl_x;
+ auto & xn = f_rl_xn;
+ xc.assign( L , -1 );
+ xn.assign( L , -1 );
+ for( Index t = T ; t-- > 0 ; ) {
+  for( std::size_t i = Rb[ t ] ; i < Rb[ t + 1 ] ; ++i ) {
+   const Index l = R[ i ];
+   long x = -1;
+   if( t + 1 == T )
+    x = std::numeric_limits< long >::max();
+   else {
+    if( shut_label( t , l ) != NO_LABEL )
+     x = long( t );
+    if( ! fixed_off( t + 1 ) ) {
+     mv.clear();
+     on_moves( t + 1 , l , mv );
+     for( const auto & m : mv )
+      x = std::max( x , xn[ m.lab ] );
+     }
+    }
+   xc[ l ] = x;
+   }
+  for( auto q : v_on_at[ t ] ) {
+   node & nd = v_on_nodes[ q ];
+   nd.fs = ( ! fixed_off( t ) ) && ( xc[ nd.elab ] >= long( t + mut ) - 1 );
+   }
+  xn.swap( xc );
+  }
+
+ }  // end( ThermalUnitDPSolver::reach_by_labels )
+
+/*--------------------------------------------------------------------------*/
+
 template< class F >
 void ThermalUnitDPSolver::off_heads( const node & nd , F && f )
 {
@@ -1122,6 +1230,7 @@ void ThermalUnitDPSolver::relax_on( node & nd , std::size_t n , G && get )
  // its economic dispatch
  on_succ( nd , n , std::forward< G >( get ) ,
           [ & ]( node & w , double c1 , double c2 ) {
+           ++f_narcs;
            const auto nl = nd.lab + c1 + c2;
            if( w.lab > nl ) {
             w.lab = nl;
@@ -1136,6 +1245,7 @@ void ThermalUnitDPSolver::relax_on( node & nd , std::size_t n , G && get )
 void ThermalUnitDPSolver::relax_off( node & nd )
 {
  off_heads( nd , [ & ]( node & w , double c1 ) {
+  ++f_narcs;
   const auto nl = nd.lab + c1 + 0.0;
   if( w.lab > nl ) {
    w.lab = nl;
@@ -1532,7 +1642,7 @@ void ThermalUnitDPSolver::bound_search( void )
   init_node( *v_topo[ k ] );
 
  f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
- f_st_built = f_st_kept = f_st_peak = f_ndom = f_selected = 0;
+ f_st_built = f_st_kept = f_st_peak = f_ndom = f_selected = f_narcs = 0;
 
  const Index T = time_horizon;
  std::vector< double > cost( T * f_E );
@@ -1639,6 +1749,8 @@ void ThermalUnitDPSolver::bound_search( void )
   ADS::ThreadPool * ex = par ? f_pool.get() : nullptr;
   S.dom.f_par = par;
   S.count.assign( std::size_t( nw ) , Search::Count() );
+  S.made.assign( std::size_t( nw ) , 0 );
+  S.dom.f_made = & S.made;
   S.budget.assign( NT , - TUDPINF );
   S.cost.resize( T * f_E );
 
@@ -1672,6 +1784,8 @@ void ThermalUnitDPSolver::bound_search( void )
    f_off_exp += c.off;
    f_ed_steps += c.steps;
    }
+  for( auto m : S.made )
+   f_narcs += m;
   const auto & st = sol.stats;
   f_reopen = st.reexpanded;
   f_ndom = st.dominated;
@@ -1763,7 +1877,7 @@ void ThermalUnitDPSolver::lazy_path( void )
   init_node( *v_topo[ k ] );
 
  f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
- f_st_built = f_st_kept = f_st_peak = f_ndom = 0;
+ f_st_built = f_st_kept = f_st_peak = f_ndom = f_narcs = 0;
 
  // the shortest path in the topological order, as in min_path(), where the
  // economic dispatches of an on node are solved when it is scanned, and

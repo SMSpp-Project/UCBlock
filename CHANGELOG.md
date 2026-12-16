@@ -312,6 +312,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schedules are the same, to the last bit; the arcs of a thermal unit are
   stored as before
 
+- `build_graph()` of `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`)
+  makes the nodes of a unit whose states carry labels by a pass forward
+  and one backward over the on-states of the labels of all the runs at
+  once (`reach_by_labels()`), instead of following the labels of the runs
+  of each on node, which at 2976 periods walked 1.3-1.5 billion exits of
+  the labels (the bounds of `intBoundPrune` 1 and 2 still follow them, once
+  per solve); the nodes, their order and the values and the schedules are
+  the same, to the last bit, and with a log a solve writes the arcs made
+  by its expansions (`arcs made`) in place of those of the graph
+
 - after a change of the start-up, shut-down, constant or reactive costs
   only, `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) keeps its graph
   and prices its arcs again (a unit with labels, whose arcs are not stored,
