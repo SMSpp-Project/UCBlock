@@ -6,9 +6,8 @@
  * of a NuclearUnitBlock [see NuclearUnitBlock.h] in the form that the
  * dynamic programming Solvers of the unit [see NuclearUnitRules.h]
  * and the formulations of the unit written on its label graph [see
- * NuclearUnitBlock::generate_abstract_constraints()] share: the codes of
- * the formulations of the rules, the data of the rules, the labels of the
- * states and the moves out of them.
+ * NuclearUnitBlock::generate_abstract_constraints()] share: the data of
+ * the rules, the labels of the states and the moves out of them.
  *
  * The rules are those of NuclearUnitBlock, in its notation: after the end
  * of a modulation no step happens for \f$ \tau^M - 1 \f$ instants, i.e.,
@@ -66,17 +65,16 @@ namespace SMSpp_di_unipi_it
 /*--------------------------------------------------------------------------*/
 /*-------------------------- CLASS NuclearRules ----------------------------*/
 /*--------------------------------------------------------------------------*/
-/// the operating rules of a nuclear unit: formulations, data, labels, moves
+/// the operating rules of a nuclear unit: data, labels, moves
 /** The NuclearRules class gathers what the dynamic programming Solver of a
- * NuclearUnitBlock and the formulations of its operating rules have in
- * common. Its constants are the codes, in the int Configuration that
- * selects the formulation of the unit, of the formulations of the rules
- * [see NuclearUnitBlock::generate_abstract_variables()]. Its fields are the
- * data of the rules, which whoever uses it fills from the unit, and its
- * methods give the labels of the states and the moves out of them, as in
- * table (1) of NuclearUnitRules.h; the ramps of the unit and its
- * initial power are given to the methods that need them, so that a user
- * that keeps them up to date by itself needs no reload of the rules. */
+ * NuclearUnitBlock and the formulations of its operating rules on the label
+ * graph have in common. Its public fields are the data of the rules, which
+ * whoever uses it fills from the unit and then completes by finalize(),
+ * which computes the sizes of the labels; its methods give the labels of
+ * the states and the moves out of them, as in table (1) of
+ * NuclearUnitRules.h. The ramps of the unit and its initial power are given
+ * to the methods that need them, so that a user that keeps them up to date
+ * by itself needs no reload of the rules. */
 
 class NuclearRules
 {
@@ -91,116 +89,10 @@ class NuclearRules
  using Index = unsigned int;  ///< the index type, that of Block::Index
 
 /*----------------------------- CONSTANTS ----------------------------------*/
-/** @name The codes of the formulations of the operating rules
- *  The bits of the int Configuration that selects the formulation of a
- *  NuclearUnitBlock which concern its operating rules [see
- *  NuclearUnitBlock::generate_abstract_variables() and
- *  NuclearUnitBlock::generate_abstract_constraints()]; the bits 0 - 4
- *  select the formulation of the thermal part [see ThermalUnitBlock].
- *  @{ */
-
- /// bit 5: the tight rows of the default formulation
- static constexpr int TightRules = 32;
-
- /// bit 6: the full ramp of the default formulation with one coefficient
- /// per case
- static constexpr int TightRamp = 64;
-
- /// bit 7: the tight rows on the start Variable separated rather than
- /// written; with F2, F3a, F3b and F2A, the rows on the stability and on
- /// the longest modulation, as lazy constraints since they are needed to
- /// describe the schedules
- static constexpr int TightCuts = 128;
-
- /// the mask of the code of the formulation of the rules: bits 8 - 10
- /// for the codes 0 - 7, and bit 19 for the codes 8 and 9 (bit 18 being
- /// ThermalUnitBlock::TRes)
- static constexpr int FormMsk = ( 7 << 8 ) | ( 1 << 19 );
-
- /// the default formulation of the rules ("F1", with the bits above "F1T")
- static constexpr int F1Form = 0;
-
- /// the formulation by the state indicators of the modulations ("F0")
- static constexpr int F0Form = 1 << 8;
-
- /// the modulation-commitment formulation ("F2")
- static constexpr int F2Form = 2 << 8;
-
- /// F2 with the ends of the modulations projected out ("F3a")
- static constexpr int F3aForm = 3 << 8;
-
- /// the formulation by the runs of the modulations ("F4")
- static constexpr int F4Form = 4 << 8;
-
- /// the flow on the label graph without the counters of the day ("F5")
- static constexpr int F5Form = 5 << 8;
-
- /// the flow on the label graph ("F6")
- static constexpr int F6Form = 6 << 8;
-
- /// the flow on the label graph with the output discretized ("F7")
- static constexpr int F7Form = 7 << 8;
-
- /// F2 with the flow on the automaton of the modulations with the
- /// counters of the day ("F2A")
- static constexpr int F2AForm = 1 << 19;
-
- /// the formulation of the rules of Jenkins et al. ("JZ")
- static constexpr int JZForm = ( 1 << 19 ) | ( 1 << 8 );
-
- /// true if \p form is a flow on the label graph (F5, F6, F7)
- static constexpr bool graph_form( int form ) {
-  return( ( form == F5Form ) || ( form == F6Form ) || ( form == F7Form ) );
-  }
-
- /// bit 11: the stability after a start-up by the rows of single
- /// instants also where the aggregated row would do (F2, F3a, F4)
- static constexpr int StartUpStabSingle = 2048;
-
- /// bit 12: the deep decreases by the rows of the default formulation
- /// rather than by the split of the downward cases (F2, F3a, F4)
- static constexpr int DeepByF1Rows = 4096;
-
- /// bit 13: the rows that bound the output by what the rules let it reach
- /// from a start-up and towards a shut-down (F0, F2, F3a, F4)
- static constexpr int ReachRows = 8192;
-
- /// bit 14: the caps of the output of every run of the network formulations
- /// of the thermal part (pt, DP, SU, SD, SUSD) by what the rules let it
- /// reach from the start-up of the run and towards its shut-down
- static constexpr int RunReach = 16384;
-
- /// bit 15: the rows of F2 written once more on each private output of the
- /// network formulations of the thermal part: on each run in DP, on the
- /// runs of each start-up in SU, on those of each shut-down in SD, on both
- /// in SUSD (F2 only)
- static constexpr int RunRules = 32768;
-
- /// bit 16: the perspective cuts of the quadratic cost written on the bands
- /// of the output (with PCuts and the bands)
- static constexpr int BandPersp = 65536;
-
- /// bit 17: the bands of the output by the configurations of the mode of
- /// each instant and of the band of its output, in place of the rows that
- /// keep and move the band ("F3b", with F2 only)
- static constexpr int BandConfig = 131072;
-
- /// bit 20: the coupled rows of the stability after a modulation, on the
- /// commitment and the shut-downs (F0, F2, F3a, F2A)
- static constexpr int CoupledStab = 1048576;
-
- /// bit 21: the perspective cuts of the quadratic cost written on the
- /// ranges of the output of the cases of the move (with PCuts)
- static constexpr int CasePersp = 2097152;
-
- /// bit 22: the starts and the ends of the modulations continuous, save
- /// the ends at the horizon (F0, F2, F3a, F2A)
- static constexpr int ContStartEnd = 4194304;
 
  /// the label that forbids a shut-down or a restart
  static constexpr Index NO_LABEL = Index( -1 );
 
-/** @} ---------------------------------------------------------------------*/
 /*-------------------------------- TYPES -----------------------------------*/
 
  /// a label, decoded: the mode \f$ \varpi \f$ (0 stable, 1 up, 2 down),
@@ -217,65 +109,37 @@ class NuclearRules
 /** @name The sizes and the encoding of the labels
  *  @{ */
 
- /// computes the sizes of the parts of the labels from the data
- /** To be called once the data are filled (and again whenever they
-  * change), after set_len_binds(): the (mode, lockout or steps) pairs,
-  * and the ranges of the counters that are limited. */
+ /// computes the sizes of the labels out of the data of the rules
+ /** To be called once the data are filled, and again whenever they change.
+  * \p pmin and \p pmax are the operational bounds of the output and \p ru
+  * and \p rd the ramps of the steps, out of which it decides whether
+  * \f$ L^M \f$ may bind [see len_binds()]; with no ramps (\p ru or \p rd
+  * empty) \f$ L^M \f$ is taken as binding. */
 
- void set_sizes( void ) {
-  ncore = lockout_max() + 1 + 2 * ( max_mod_length - 1 );
-  nc = ( mod_per_day >= 0 ) ? Index( mod_per_day ) + 1 : 1;
-  na = ( ( ! deep_thr.empty() ) && ( deep_per_day >= 0 ) )
-       ? Index( deep_per_day ) + 1 : 1;
-  nv = ( starts_per_day >= 0 ) ? Index( starts_per_day ) + 1 : 1;
-  nband = bands.empty() ? 1 : 3;
-  ncount = nband * nc * na * nv;
+ template< class V1 , class V2 , class V3 , class V4 >
+ void finalize( const V1 & pmin , const V2 & pmax , const V3 & ru ,
+                const V4 & rd ) {
+  set_len_binds( pmin , pmax , ru , rd );
+  set_sizes();
   }
 
- /// whether \f$ L^M \f$ may bind, given the bounds and the ramps
+ /// computes the sizes of the labels with \f$ L^M \f$ binding
+ void finalize( void ) {
+  const std::vector< double > none;
+  finalize( none , none , none , none );
+  }
+
+ /// whether \f$ L^M \f$ may bind
  /** The steps of a modulation before the last one move the output by the
   * full ramp within a band (within the range of the output without
   * bands), hence a modulation has at most \f$ \lfloor W / r \rfloor + 1
   * \f$ steps, \f$ W \f$ being the widest band and \f$ r \f$ the
   * smallest ramp: a longer \f$ L^M \f$ cannot bind, and the labels need
-  * not count the steps, which then stay at 1 (len_binds is false). Sets
-  * max_mod_length, the \f$ L^M \f$ of the labels, out of mod_length,
-  * which it is unless it cannot bind, and 2 then. \p pmin and \p pmax
-  * are the operational bounds of the output, \p ru and \p rd the ramps
-  * of the steps; to be called after the data are filled, and before
-  * set_sizes(). */
+  * not count the steps, which then stay at 1. */
+ bool len_binds( void ) const { return( f_len_binds ); }
 
- template< class V1 , class V2 , class V3 , class V4 >
- void set_len_binds( const V1 & pmin , const V2 & pmax , const V3 & ru ,
-                     const V4 & rd ) {
-  len_binds = true;
-  max_mod_length = std::max( mod_length , Index( 1 ) );
-  if( ( max_mod_length <= 1 ) || ru.empty() || rd.empty() )
-   return;
-  double W = 0 , r = inf;
-  // without bands a monotone sequence of full ramps may go from the highest
-  // maximum power to the lowest minimum power, whatever instants they are of
-  double hmax = 0 , lmin = inf;
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   hmax = std::max( hmax , double( pmax[ t ] ) );
-   lmin = std::min( lmin , double( pmin[ t ] ) );
-   }
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   const double lo = pmin[ t ] , hi = pmax[ t ];
-   if( bands.size() < 2 )
-    W = std::max( W , hmax - lmin );
-   else
-    W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
-                    hi - bands[ 1 ] } );
-   r = std::min( { r , double( ru[ t ] ) , double( rd[ t ] ) } );
-   }
-  if( ( r > 0 ) && ( r < inf ) &&
-      ( double( max_mod_length ) >=
-        std::floor( W / r * ( 1 + 1e-9 ) ) + 1 ) ) {
-   len_binds = false;
-   max_mod_length = 2;
-   }
-  }
+ /// the \f$ L^M \f$ of the labels: mod_length, or 2 if it cannot bind
+ Index max_mod_length( void ) const { return( f_max_mod_length ); }
 
  /// number of distinct labels of the on-states
  Index on_labels( void ) const { return( ncore * ncount ); }
@@ -317,7 +181,7 @@ class NuclearRules
  /// encode an on-label
  Index on_code( const Label & l ) const {
   const Index core = ( l.mode == 0 ) ? l.lk :
-   lockout_max() + l.lk + ( l.mode == 2 ? max_mod_length - 1 : 0 );
+   lockout_max() + l.lk + ( l.mode == 2 ? f_max_mod_length - 1 : 0 );
   return( core + ncore * count_code( l ) );
   }
 
@@ -345,8 +209,8 @@ class NuclearRules
    }
   else {
    core -= B;                               // 1 .. 2 ( L^M - 1 )
-   l.mode = ( core < max_mod_length ) ? 1 : 2;
-   l.lk = ( l.mode == 1 ) ? core : core - ( max_mod_length - 1 );
+   l.mode = ( core < f_max_mod_length ) ? 1 : 2;
+   l.lk = ( l.mode == 1 ) ? core : core - ( f_max_mod_length - 1 );
    }
   l.b = cnt % nband;
   cnt /= nband;
@@ -658,7 +522,7 @@ class NuclearRules
      if( can_dn )                                         // down, ends
       emit( ed , 0.0 , wd , cdn , 3 , band_lo( ed.b ) , band_hi( ed.b ) );
      }
-    if( max_mod_length > 1 ) {                  // up / down, continues
+    if( f_max_mod_length > 1 ) {                  // up / down, continues
      // a step that is not the last one keeps the output in the band the
      // modulation starts from, which the label carries until it lands
      Label go = counted;
@@ -687,15 +551,15 @@ class NuclearRules
   if( banded )
    end.b = ( from.mode == 1 ) ? from.b + 1 : ( from.b ? from.b - 1 : 0 );
   Label go = from;
-  if( len_binds )
+  if( f_len_binds )
    ++go.lk;
   if( from.mode == 1 ) {                          // upward
-   if( go.lk < max_mod_length )
+   if( go.lk < f_max_mod_length )
     emit( go , fu , - fu , 0.0 , 1 , band_lo( from.b ) , band_hi( from.b ) );
    emit( end , wu , 0.0 , 0.0 , 1 , band_lo( end.b ) , band_hi( end.b ) );
    }
   else {                                          // downward
-   if( go.lk < max_mod_length )
+   if( go.lk < f_max_mod_length )
     emit( go , - fd , fd , cdn , 3 , band_lo( from.b ) , band_hi( from.b ) );
    emit( end , 0.0 , wd , cdn , 3 , band_lo( end.b ) , band_hi( end.b ) );
    }
@@ -715,8 +579,7 @@ class NuclearRules
 /*------------------------------- FIELDS -----------------------------------*/
 /** @name The data of the rules
  *  Filled by whoever uses the rules from the NuclearUnitBlock [see its
- *  methods of the same name], after which set_len_binds() and
- *  set_sizes() are called.
+ *  methods of the same name], after which finalize() is called.
  *  @{ */
 
  Index time_horizon{};                 ///< the time horizon
@@ -754,7 +617,64 @@ class NuclearRules
  std::vector< signed char > fix_deep;  ///< the same, for \f$ \delta_t \f$
 
 /** @} ---------------------------------------------------------------------*/
-/** @name The sizes of the labels [see set_len_binds() and set_sizes()]
+/*--------------------- PRIVATE PART OF THE CLASS --------------------------*/
+/*--------------------------------------------------------------------------*/
+
+ private:
+
+/*-------------------------- PRIVATE METHODS -------------------------------*/
+
+ /// the sizes of the parts of the labels from the data, after
+ /// set_len_binds(): the (mode, lockout or steps) pairs, and the ranges of
+ /// the counters that are limited
+
+ void set_sizes( void ) {
+  ncore = lockout_max() + 1 + 2 * ( f_max_mod_length - 1 );
+  nc = ( mod_per_day >= 0 ) ? Index( mod_per_day ) + 1 : 1;
+  na = ( ( ! deep_thr.empty() ) && ( deep_per_day >= 0 ) )
+       ? Index( deep_per_day ) + 1 : 1;
+  nv = ( starts_per_day >= 0 ) ? Index( starts_per_day ) + 1 : 1;
+  nband = bands.empty() ? 1 : 3;
+  ncount = nband * nc * na * nv;
+  }
+
+ /// whether \f$ L^M \f$ may bind [see len_binds()], out of the bounds
+ /// \p pmin, \p pmax and the ramps \p ru, \p rd, hence f_max_mod_length:
+ /// mod_length, or 2 if it cannot bind
+ template< class V1 , class V2 , class V3 , class V4 >
+ void set_len_binds( const V1 & pmin , const V2 & pmax , const V3 & ru ,
+                     const V4 & rd ) {
+  f_len_binds = true;
+  f_max_mod_length = std::max( mod_length , Index( 1 ) );
+  if( ( f_max_mod_length <= 1 ) || ru.empty() || rd.empty() )
+   return;
+  double W = 0 , r = inf;
+  // without bands a monotone sequence of full ramps may go from the highest
+  // maximum power to the lowest minimum power, whatever instants they are of
+  double hmax = 0 , lmin = inf;
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   hmax = std::max( hmax , double( pmax[ t ] ) );
+   lmin = std::min( lmin , double( pmin[ t ] ) );
+   }
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   const double lo = pmin[ t ] , hi = pmax[ t ];
+   if( bands.size() < 2 )
+    W = std::max( W , hmax - lmin );
+   else
+    W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
+                    hi - bands[ 1 ] } );
+   r = std::min( { r , double( ru[ t ] ) , double( rd[ t ] ) } );
+   }
+  if( ( r > 0 ) && ( r < inf ) &&
+      ( double( f_max_mod_length ) >=
+        std::floor( W / r * ( 1 + 1e-9 ) ) + 1 ) ) {
+   f_len_binds = false;
+   f_max_mod_length = 2;
+   }
+  }
+
+/*-------------------------- PRIVATE FIELDS --------------------------------*/
+/** @name The sizes of the labels [see finalize()]
  *  @{ */
 
  Index ncore{ 2 };   ///< number of (mode, lockout or steps) pairs
@@ -762,8 +682,8 @@ class NuclearRules
  Index na{ 1 };      ///< range of the counter of the deep decreases
  Index nv{ 1 };      ///< range of the counter of the start-ups
  /// the \f$ L^M \f$ of the labels: mod_length, or 2 if it cannot bind
- Index max_mod_length{ 1 };
- bool len_binds{ true };  ///< whether \f$ L^M \f$ may bind
+ Index f_max_mod_length{ 1 };
+ bool f_len_binds{ true };  ///< whether \f$ L^M \f$ may bind
  Index nband{ 1 };   ///< the number of bands: 3 with the breakpoints, 1 not
  Index ncount{ 1 };  ///< nband * nc * na * nv
 

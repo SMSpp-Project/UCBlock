@@ -10,40 +10,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `NuclearUnitBlock` has seven more formulations of its operating rules,
-  selected by bits 8-10 of the int `Configuration` that selects the
-  formulation of the thermal part (`NuclearRules::FormMsk`): the one by the
+  selected by the code in bits 8-11 of the int `Configuration` that selects
+  the formulation of the thermal part (`NuclearUnitBlock::RulesFormMsk`,
+  256 k for the code k): the one by the
   indicators of the states of the modulations (F0), the
   modulation-commitment one with the exact move of the output (F2) and its
   variant with the ends projected out (F3a), the one by the runs of the
   modulations (F4), and the flows on the label graph of the dynamic program
   without (F5) and with (F6) the counters of the day and with the output
-  restricted to a finite set (F7); for F0, F2, F3a and F4 the bits
-  `StartUpStabSingle`, `DeepByF1Rows` and `ReachRows` select the stability
+  restricted to a finite set (F7); for F0, F2, F3a, F4, F2A and JZ the bits
+  `StartUpStabSingle` (4096), `DeepByF1Rows` (8192) and `ReachRows` (16384)
+  select the stability
   after a start-up by single instants, the deep decreases by the rows of the
   default formulation and the rows of the reach of the output from a
   start-up and towards a shut-down; every formulation is written on top of
   any formulation of `ThermalUnitBlock` and is kept up to date by its
-  setters, or refuses the change
+  setters, or refuses the change; the constants of the codes and of the
+  bits are those of `NuclearUnitBlock`, and a code above 9, or a bit with a
+  formulation it does not apply to (`TightRules` and `TightRamp` but with
+  F1, for instance), makes `generate_abstract_variables()` throw
+  `std::logic_error`
 
-- `NuclearUnitBlock` has three more bits of the formulation of its operating
-  rules: `RunReach`, the caps of the output of every run of the pt, DP, SU,
-  SD and SUSD formulations of the thermal part by what the rules let it
-  reach from the start-up of the run and towards its shut-down, with any
-  formulation of the rules; `RunRules`, the rows of F2 written once more on
-  the private outputs of the DP (each run), SU (the runs of each start-up),
-  SD (the runs of each shut-down) and SUSD (both) formulations; and
-  `BandPersp`, the perspective cuts of the quadratic cost written on the
-  bands of the output, with the Perspective Cuts
+- `NuclearUnitBlock` has three more bits of the formulation of its
+  operating rules: `RunReach` (32768), the caps of the output of every run
+  of the pt, DP, SU, SD and SUSD formulations of the thermal part by what
+  the rules let it reach from the start-up of the run and towards its
+  shut-down, with any formulation of the rules; `RunRules` (65536), the
+  rows of F2 written once more on the private outputs of the DP (each run),
+  SU (the runs of each start-up), SD (the runs of each shut-down) and SUSD
+  (both) formulations; and `BandPersp` (131072), the perspective cuts of
+  the quadratic cost written on the bands of the output, with the
+  Perspective Cuts
 
 - the formulation F3b of the operating rules of `NuclearUnitBlock`, the bit
-  `BandConfig` of its formulation together with F2: the bands of the output
-  by the binary configurations of the mode of each instant (stable, upward
-  or downward step) and of the band of its output, and by the changes of
-  band at the last steps, at the start-ups and at the shut-downs, which are
-  continuous and integer at every integer point, in place of the rows that
-  keep and move the band (`NUBCfg-T-F3b.txt` in the unit test)
+  `BandConfig` (524288) of its formulation together with F2: the bands of
+  the output by the binary configurations of the mode of each instant
+  (stable, upward or downward step) and of the band of its output, and by
+  the changes of band at the last steps, at the start-ups and at the
+  shut-downs, which are continuous and integer at every integer point, in
+  place of the rows that keep and move the band (`NUBCfg-T-F3b.txt` in the
+  unit test)
 
-- with F2, F3a and F3b the bit `TightCuts` of `NuclearUnitBlock` alone
+- with F2, F3a, F3b and F2A the bit `TightCuts` of `NuclearUnitBlock` alone
   separates the rows of the stability and of the longest modulation rather
   than writing them, as lazy constraints, since they describe the schedules
   (`NUBCfg-T-F2-WC.txt` and `LPCmpBSCfg-nuc-cuts.txt` in the unit test)
@@ -58,11 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tests of the formulations of the rules
 
 - `NuclearUnitBlock` has two more formulations of its operating rules,
-  selected by the bit 19 of the code of the formulation together with the
-  bits 8-10: F2A (524288), F2 with the flow on the automaton of the
+  the codes 8 and 9 of its formulation: F2A (2048), F2 with the flow on the
+  automaton of the
   modulations built on the labels of `NuclearRules`, whose counters of the
   day make the sequences of the steps by direction the convex hull of
-  those with the daily limits at a fixed commitment, and JZ (524544), the
+  those with the daily limits at a fixed commitment, and JZ (2304), the
   formulation of Jenkins et al. (Applied Energy 222, 2018) by big-M rows,
   with the rules it does not express written by the rows of F0
   (`NUBCfg-T-F2A.txt`, `NUBCfg-T-JZ.txt` in the unit test)
@@ -80,10 +88,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every point with the steps integer (`NUBCfg-T-F2-CS.txt`,
   `NUBCfg-T-PC-F2-CP.txt`, `NUBCfg-T-F2-CB.txt` in the unit test)
 
-- `NuclearRules.h`: the codes of the formulations of the operating rules,
-  their data, the labels of the states and the moves out of them, which
-  the dynamic programs of `NuclearUnitRules` and the flows on the label
-  graph share, filled by `NuclearUnitBlock::rules_of()`
+- `NuclearRules.h`: the data of the operating rules, the labels of the
+  states and the moves out of them, which the dynamic programs of
+  `NuclearUnitRules` and the flows on the label graph share, filled by
+  `NuclearUnitBlock::rules_of()` and completed by `finalize()`, which
+  computes the sizes of the labels
+
+- the bit `PairHull` (8388608, with F2, F3a, F4 and F2A) of the formulation
+  of the operating rules of `NuclearUnitBlock`: the four rows (68) that
+  bound the outputs at t - 1 and at t by the steps of t that move the output
+  by the full ramp, valid with the bounds of the output varying in time,
+  which with them constant and the stability ramps 0 give, with F2, the
+  convex hull of the cases of the move on the pair of outputs
+  (`NUBCfg-T-F2-PH.txt` in the unit test)
+
+- `NuclearUnitBlockSolution::set_deep_decrease()`, by which the Solution of
+  a DP Solver of a `NuclearUnitBlock` carries the deep decreases of its
+  schedule
 
 - the unit test checks every formulation of the operating rules against
   `NuclearUnitExtDPSolver` (the edge cases of the rules and random data),
@@ -262,6 +283,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   increase that the rules allow from an on-state with any label and by the
   largest decrease towards the instant, as the caps (27) of
   `ThermalUnitBlock` do with the full ramps
+
+- `NuclearUnitBlock::set_solution()` takes the deep decreases as they are,
+  a decision with a cost, and derives from them and from the output only
+  the two indicators of a large drop and of a low output; the DP Solvers of
+  the unit write the modulation steps, their direction and the deep
+  decreases from the moves of their schedule, and
+  `NuclearUnitBlockSolution::write()` writes the three before deriving the
+  rest, so that the deep decreases in the Variable are those the DP paid
+  for
+
+- the parameter `intBoundPrune` of `ThermalUnitDPSolver` (the order of the
+  search by bounds, default 0) and that of `ThermalUnitExtDPSolver` (whether
+  the states are removed by bounds, default 1) are documented as the two
+  different things they are; the field of `intTrimDomination` is in
+  `ThermalUnitExtDPSolver`, the only Solver that has it
+
+- the unit test reads the variants of `NuclearUnitDPSolver` from the
+  `ComputeConfig` of `NUDPCfg-*.txt` and `TUDPCfg-b1.txt` instead of setting
+  their parameters in the code
 
 - `NuclearUnitRules` takes the labels of the states and the moves out of
   them from `NuclearRules`, filled by `NuclearUnitBlock::rules_of()` (the

@@ -150,38 +150,55 @@ static std::mt19937 rg( 20260926 );  // fixed seed
 static const std::vector< std::string > THERMAL_DP = {
  "ThermalUnitDPSolver" , "ThermalUnitExtDPSolver" };
 
-// the DP Solvers of a NuclearUnitBlock: "Name/k" is Name with intMaxThread
-// k and intParMinN 0, i.e., with its economic dispatches run by k threads,
-// "Name/bk" is Name with intBoundPrune k, and "Name/bk/j" that with
-// intMaxThread j and intParMinN 0, i.e., with the batch A* on j threads
-// when k is 2 [see new_DP()]
+// the DP Solvers of a NuclearUnitBlock, each as the name of the Solver
+// followed, after a space, by the file of its ComputeConfig, if any [see
+// new_DP()]: NUDPCfg-k.txt has the economic dispatches run by k threads on
+// every horizon, TUDPCfg-b1.txt and NUDPCfg-b2.txt the search of the graph
+// by the bounds in topological order and best first, NUDPCfg-b2-8.txt the
+// latter by the batch A* on 8 threads
 static const std::vector< std::string > NUCLEAR_DP = {
- "NuclearUnitExtDPSolver" , "NuclearUnitDPSolver" , "NuclearUnitDPSolver/1" ,
- "NuclearUnitDPSolver/2" , "NuclearUnitDPSolver/8" , "NuclearUnitDPSolver/b1" ,
- "NuclearUnitDPSolver/b2" , "NuclearUnitDPSolver/b2/8" };
+ "NuclearUnitExtDPSolver" , "NuclearUnitDPSolver" ,
+ "NuclearUnitDPSolver NUDPCfg-1.txt" , "NuclearUnitDPSolver NUDPCfg-2.txt" ,
+ "NuclearUnitDPSolver NUDPCfg-8.txt" , "NuclearUnitDPSolver TUDPCfg-b1.txt" ,
+ "NuclearUnitDPSolver NUDPCfg-b2.txt" ,
+ "NuclearUnitDPSolver NUDPCfg-b2-8.txt" };
 
 /*--------------------------------------------------------------------------*/
-/// a new DP Solver by its name in THERMAL_DP or in NUCLEAR_DP
+/// the Configuration in the file name of the directory of the test files
+/// (UCBLOCK_TEST_DIR), nullptr if it cannot be read
+
+static Configuration * read_test_cfg( const std::string & name )
+{
+ auto prefix = Configuration::get_filename_prefix();
+ Configuration::set_filename_prefix( std::string( UCBLOCK_TEST_DIR ) + "/" );
+ Configuration * c = nullptr;
+ try {
+  c = Configuration::deserialize( name );
+  }
+ catch( std::exception & e ) {
+  std::cout << "cannot read " << name << ": " << e.what() << std::endl;
+  }
+ Configuration::set_filename_prefix( std::move( prefix ) );
+ return( c );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a new DP Solver by its name in THERMAL_DP or in NUCLEAR_DP: the Solver
+/// of the factory, with the ComputeConfig of the file after the space
 
 static Solver * new_DP( const std::string & name )
 {
- const auto cut = name.find( '/' );
+ const auto cut = name.find( ' ' );
  auto slv = Solver::new_Solver( name.substr( 0 , cut ) );
  if( slv && ( cut != std::string::npos ) ) {
-  const auto cut2 = name.find( '/' , cut + 1 );
-  if( name[ cut + 1 ] == 'b' ) {
-   slv->set_par( slv->int_par_str2idx( "intBoundPrune" ) ,
-                 std::stoi( name.substr( cut + 2 ) ) );
-   if( cut2 != std::string::npos ) {
-    slv->set_par( Solver::intMaxThread ,
-                  std::stoi( name.substr( cut2 + 1 ) ) );
-    slv->set_par( slv->int_par_str2idx( "intParMinN" ) , 0 );
-    }
+  const auto file = name.substr( cut + 1 );
+  auto cc = dynamic_cast< ComputeConfig * >( read_test_cfg( file ) );
+  if( ! cc ) {
+   delete slv;
+   throw( std::logic_error( "new_DP: " + file + " is not a ComputeConfig" ) );
    }
-  else {
-   slv->set_par( Solver::intMaxThread , std::stoi( name.substr( cut + 1 ) ) );
-   slv->set_par( slv->int_par_str2idx( "intParMinN" ) , 0 );
-   }
+  slv->set_ComputeConfig( cc );
+  delete cc;
   }
  return( slv );
  }
@@ -14077,25 +14094,6 @@ static void test_thermal_psi_initial_run( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/// the Configuration in the file name of the directory of the test files
-/// (UCBLOCK_TEST_DIR), nullptr if it cannot be read
-
-static Configuration * read_test_cfg( const std::string & name )
-{
- auto prefix = Configuration::get_filename_prefix();
- Configuration::set_filename_prefix( std::string( UCBLOCK_TEST_DIR ) + "/" );
- Configuration * c = nullptr;
- try {
-  c = Configuration::deserialize( name );
-  }
- catch( std::exception & e ) {
-  std::cout << "cannot read " << name << ": " << e.what() << std::endl;
-  }
- Configuration::set_filename_prefix( std::move( prefix ) );
- return( c );
- }
-
-/*--------------------------------------------------------------------------*/
 /// the unit generated in the formulation that the BlockConfig in the file
 /// form selects [see TUBCfg-*.txt]; false if the file cannot be read
 
@@ -16851,11 +16849,11 @@ static std::string schedule( NuclearUnitBlock * nub )
  }
 
 /*--------------------------------------------------------------------------*/
-/// writes the schedule ( p , u , m , d ) of the Variable of from in those of
-/// to, the indicators rounded and the output of an off instant 0 (a Solver
-/// satisfies the rows to its own tolerance), and derives the others [see
-/// NuclearUnitBlock::set_solution()]; the direction is not copied if one of
-/// the two units has no Variable for it
+/// writes the schedule ( p , u , m , d , \delta ) of the Variable of from in
+/// those of to, the indicators rounded and the output of an off instant 0 (a
+/// Solver satisfies the rows to its own tolerance), and derives the others
+/// [see NuclearUnitBlock::set_solution()]; the direction is not copied if
+/// one of the two units has no Variable for it
 
 static void copy_schedule( NuclearUnitBlock * from , NuclearUnitBlock * to )
 {
@@ -16870,6 +16868,9 @@ static void copy_schedule( NuclearUnitBlock * from , NuclearUnitBlock * to )
   if( from->get_modulation_down() && to->get_modulation_down() )
    to->get_modulation_down()[ t ].set_value(
                        rnd01( from->get_modulation_down()[ t ].get_value() ) );
+  if( from->get_deep_decrease() && to->get_deep_decrease() )
+   to->get_deep_decrease()[ t ].set_value(
+                       rnd01( from->get_deep_decrease()[ t ].get_value() ) );
   }
  to->set_solution();
  }
@@ -16881,8 +16882,9 @@ static void copy_schedule( NuclearUnitBlock * from , NuclearUnitBlock * to )
 /// BandPersp, which writes nothing without the bands, and F3b is F2 with
 /// the bit BandConfig, which is F2 without the bands; WC the bit TightCuts,
 /// whose rows the :MILPSolver separates as lazy constraints; CS the bit
-/// CoupledStab, CB the bit ContStartEnd and CP the bit CasePersp; F2A and
-/// JZ the formulations of the bit 19); F7 is apart
+/// CoupledStab, CB the bit ContStartEnd, CP the bit CasePersp and PH the
+/// bit PairHull; F2A and JZ the formulations of codes 8 and 9); F7 is
+/// apart
 
 static const std::vector< std::pair< std::string , std::string > >
  NU_FORMS = { { "F1" , "TUBCfg-T.txt" } ,
@@ -16912,6 +16914,7 @@ static const std::vector< std::pair< std::string , std::string > >
               { "F2-CS" , "NUBCfg-T-F2-CS.txt" } ,
               { "F2-CB" , "NUBCfg-T-F2-CB.txt" } ,
               { "F2-CP" , "NUBCfg-T-PC-F2-CP.txt" } ,
+              { "F2-PH" , "NUBCfg-T-F2-PH.txt" } ,
               { "F2A" , "NUBCfg-T-F2A.txt" } ,
               { "JZ" , "NUBCfg-T-JZ.txt" } };
 
@@ -17264,7 +17267,7 @@ static void test_nuclear_forms_LP_chain( void )
                                       "F2-DP-RU" , "F2-SU-RU" , "F2-SD-RU" ,
                                       "F2-SUSD-RU" , "F2-DP-RC" ,
                                       "F2-SUSD-RC" , "F2-CS" , "F2-CB" ,
-                                      "F2A" , "JZ" , "F0" };
+                                      "F2-PH" , "F2A" , "JZ" , "F0" };
  // the cases compared, those in which F7 is built, and those in which a
  // relaxation is strictly tighter than the one it is compared with (printed
  // with --stats)
@@ -17340,12 +17343,16 @@ static void test_nuclear_forms_LP_chain( void )
   le( "F2-SUSD-RU" , "F2-DP-RU" );
   le( "F2-DP" , "F2-DP-RC" );
   le( "F2-SUSD" , "F2-SUSD-RC" );
-  // the coupled rows of the stability and the automaton of the modulations
-  // tighten F2, the continuous starts and ends do not change it, and JZ is
-  // compared with F0 and F2 by counting only
+  // the coupled rows of the stability, the automaton of the modulations and
+  // the hull of the pair tighten F2, the continuous starts and ends do not
+  // change it, and JZ is compared with F0 and F2 by counting only
   le( "F2" , "F2-CS" );
   le( "F2" , "F2A" );
+  le( "F2" , "F2-PH" );
   eq( "F2-CB" , "F2" );
+  // the hull of the pair against the flows on the label graph, counted
+  if( lp[ "F2-PH" ] > lp[ "F5" ] + tol )
+   ++strict[ "F2-PH > F5" ];
   for( const std::string x : { "F0" , "F2" } ) {
    if( lp[ "JZ" ] > lp[ x ] + tol )
     ++strict[ "JZ > " + x ];
@@ -17389,6 +17396,7 @@ static void test_nuclear_forms_LP_chain( void )
                                 "CS" } )
     closed[ x ] += ( lp[ "F2-" + x ] - lp[ "F2" ] ) / ( opt - lp[ "F2" ] );
    closed[ "A" ] += ( lp[ "F2A" ] - lp[ "F2" ] ) / ( opt - lp[ "F2" ] );
+   closed[ "PH" ] += ( lp[ "F2-PH" ] - lp[ "F2" ] ) / ( opt - lp[ "F2" ] );
    }
 
   // Theorem F8: the relaxation of the copies on the runs of the DP
@@ -18404,20 +18412,24 @@ static void test_nuclear_base_DP( void )
   if( v < INF ) {
    // the parallel variants against the serial ones: the economic
    // dispatches on threads, and the batch A* on 8 threads against A*
-   const auto x0 = nuclear_DP_schedule( nub , "NuclearUnitDPSolver" );
-   const auto x2 = nuclear_DP_schedule( nub , "NuclearUnitDPSolver/b2" );
-   for( const auto & sn : NUCLEAR_DP ) {
-    // "Name/k" against Name, "Name/b2/j" against "Name/b2"
-    const bool b = ( sn.find( "/b" ) != std::string::npos );
-    if( std::count( sn.begin() , sn.end() , '/' ) == ( b ? 2 : 1 ) ) {
-     const auto & xr = b ? x2 : x0;
-     const auto x = nuclear_DP_schedule( nub , sn );
-     bool same = ( x.size() == xr.size() );
-     for( std::size_t k = 0 ; same && ( k < x.size() ) ; ++k )
-      same = std::abs( x[ k ] - xr[ k ] ) <= 1e-9;
-     check( same , what + ", " + sn + ": the schedule is not that of the "
-            "serial NuclearUnitDPSolver" + ( b ? "/b2" : "" ) );
-     }
+   // each variant on threads against the serial one it parallelizes
+   const std::string serial = "NuclearUnitDPSolver";
+   const std::string serial2 = "NuclearUnitDPSolver NUDPCfg-b2.txt";
+   const auto x0 = nuclear_DP_schedule( nub , serial );
+   const auto x2 = nuclear_DP_schedule( nub , serial2 );
+   for( const auto & [ sn , ref ] :
+         std::vector< std::pair< std::string , std::string > >{
+          { "NuclearUnitDPSolver NUDPCfg-1.txt" , serial } ,
+          { "NuclearUnitDPSolver NUDPCfg-2.txt" , serial } ,
+          { "NuclearUnitDPSolver NUDPCfg-8.txt" , serial } ,
+          { "NuclearUnitDPSolver NUDPCfg-b2-8.txt" , serial2 } } ) {
+    const auto & xr = ( ref == serial ) ? x0 : x2;
+    const auto x = nuclear_DP_schedule( nub , sn );
+    bool same = ( x.size() == xr.size() );
+    for( std::size_t k = 0 ; same && ( k < x.size() ) ; ++k )
+     same = std::abs( x[ k ] - xr[ k ] ) <= 1e-9;
+    check( same , what + ", " + sn + ": the schedule is not that of " +
+           ref );
     }
    }
   delete nub;

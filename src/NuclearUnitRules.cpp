@@ -70,9 +70,7 @@ void NuclearUnitRules< Algo >::load_parameters( void )
 
  // whether L^M can bind, and hence the sizes of the labels, on the bounds
  // and the ramps of the dynamic program
- f_rules.set_len_binds( min_power , max_power , delta_ramp_up ,
-                        delta_ramp_down );
- f_rules.set_sizes();
+ f_rules.finalize( min_power , max_power , delta_ramp_up , delta_ramp_down );
 
  }  // end( NuclearUnitRules::load_parameters )
 
@@ -255,6 +253,14 @@ Solution * NuclearUnitRules< Algo >::get_Solution( Configuration * solc )
   sol->set_modulation_down( std::move( d ) );
   }
 
+ if( ! f_rules.deep_thr.empty() ) {
+  std::vector< double > dd( time_horizon );
+  for( Index i = 0 ; i < time_horizon ; ++i )
+   dd[ i ] = ( built && U[ i ] && ( U_move[ i ] >= 0 ) &&
+               ( U_move[ i ] & 4 ) ) ? 1 : 0;
+  sol->set_deep_decrease( std::move( dd ) );
+  }
+
  return( sol );
 
  }  // end( NuclearUnitRules::get_Solution )
@@ -292,52 +298,12 @@ void NuclearUnitRules< Algo >::get_var_solution( Configuration * solc )
   for( Index i = 0 ; i < time_horizon ; ++i )
    ( mod_it++ )->set_value( tag( i , 2 ) );
 
- // the start of the modulations
- if( auto s_it = b->get_modulation_start() )
+ // the deep decreases, which are the moves with tag 4; the Variable that
+ // follow from the schedule are derived by NuclearUnitBlock::set_solution(),
+ // which Algo::get_var_solution() calls
+ if( auto dd = b->get_deep_decrease() )
   for( Index i = 0 ; i < time_horizon ; ++i )
-   ( s_it++ )->set_value( std::max( tag( i , 1 ) -
-                                    ( i ? tag( i - 1 , 1 ) : 0.0 ) , 0.0 ) );
-
- // the deep decrease and its two auxiliaries (a decrease by more than the
- // gradient, an output below the threshold) out of the recovered schedule,
- // at the instants that have their rows, i.e., all but the first one of an
- // initially off unit (the auxiliaries exist in some formulations of the
- // rules only). The rows ask each auxiliary to be 1 when its
- // condition holds, and the deep decrease to be 1 when both do at an on
- // instant: hence both are 1 at a deep decrease, and otherwise each is 1 as
- // soon as its condition holds, except that when both hold at an on instant
- // (which the dynamic program only allows up to its precision, the move
- // being at the threshold or at the gradient) the nearer to its boundary is
- // taken as not holding
- if( auto dd = b->get_deep_decrease() ) {
-  auto ddrop = b->get_deep_drop();
-  auto dlow = b->get_deep_low();
-  for( Index i = 0 ; i < time_horizon ; ++i ) {
-   const bool rows = i || ( init_up_down_time > 0 );
-   const bool on = built && U[ i ];
-   const double p = on ? P[ i ] : 0.0;
-   const double prev = i ? ( ( built && U[ i - 1 ] ) ? P[ i - 1 ] : 0.0 )
-                         : initial_power;
-   const double deep = tag( i , 4 );
-   const double over = ( prev - p - f_rules.deep_grad[ i ] ) /
-                       std::max( 1.0 , f_rules.deep_grad[ i ] );
-   const double under = ( f_rules.deep_thr[ i ] - p ) /
-                        std::max( 1.0 , f_rules.deep_thr[ i ] );
-   bool drop = rows && ( deep || ( over > 0 ) );
-   bool low = rows && ( deep || ( under > 0 ) );
-   if( on && drop && low && ( ! deep ) ) {
-    if( over <= under )
-     drop = false;
-    else
-     low = false;
-    }
-   dd[ i ].set_value( deep );
-   if( ddrop && dlow ) {
-    ddrop[ i ].set_value( drop ? 1 : 0 );
-    dlow[ i ].set_value( low ? 1 : 0 );
-    }
-   }
-  }
+   ( dd++ )->set_value( tag( i , 4 ) );
 
  // all the rest, the Block being already locked by this Solver
  Algo::get_var_solution( solc );

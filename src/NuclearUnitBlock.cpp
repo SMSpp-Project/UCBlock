@@ -407,75 +407,85 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
  if( ( ! stvv ) && f_BlockConfig )
   stvv = f_BlockConfig->f_static_variables_Configuration;
  if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) ) {
-  f_tight_rules = sci->f_value & TightRules;
-  f_tight_ramp = sci->f_value & TightRamp;
-  f_tight_cuts = f_tight_rules && ( sci->f_value & TightCuts );
-  f_window_cuts = sci->f_value & TightCuts;
-  f_rules_form = sci->f_value & NuclearRules::FormMsk;
-  f_stab_single = sci->f_value & NuclearRules::StartUpStabSingle;
-  f_deep_f1 = sci->f_value & NuclearRules::DeepByF1Rows;
-  f_reach = sci->f_value & NuclearRules::ReachRows;
-  f_run_reach = sci->f_value & NuclearRules::RunReach;
-  f_run_rules = sci->f_value & NuclearRules::RunRules;
-  f_band_persp = sci->f_value & NuclearRules::BandPersp;
-  f_band_config = sci->f_value & NuclearRules::BandConfig;
-  f_coupled_stab = sci->f_value & NuclearRules::CoupledStab;
-  f_case_persp = sci->f_value & NuclearRules::CasePersp;
-  f_cont_se = sci->f_value & NuclearRules::ContStartEnd;
+  const int wf = sci->f_value;
+  f_tight_rules = wf & TightRules;
+  f_tight_ramp = wf & TightRamp;
+  f_window_cuts = wf & TightCuts;
+  f_rules_form = wf & RulesFormMsk;
+  f_stab_single = wf & StartUpStabSingle;
+  f_deep_f1 = wf & DeepByF1Rows;
+  f_reach = wf & ReachRows;
+  f_run_reach = wf & RunReach;
+  f_run_rules = wf & RunRules;
+  f_band_persp = wf & BandPersp;
+  f_band_config = wf & BandConfig;
+  f_coupled_stab = wf & CoupledStab;
+  f_case_persp = wf & CasePersp;
+  f_cont_se = wf & ContStartEnd;
+  f_pair_hull = wf & PairHull;
   }
 
- // the bits of the tight rows only concern the default formulation of the
- // rules, the graph ones have no use for the two alternatives of the
- // compact ones
- const bool graph = NuclearRules::graph_form( f_rules_form );
- const bool compact = ( f_rules_form != NuclearRules::F1Form ) && ( ! graph );
- // F2A is F2 with a flow added, and so it is for the bits of F2
- const bool f2 = ( f_rules_form == NuclearRules::F2Form ) ||
-                 ( f_rules_form == NuclearRules::F2AForm );
- // the formulations with the starts, the ends and the turn-off row
- const bool layer = f2 || ( f_rules_form == NuclearRules::F0Form ) ||
-                    ( f_rules_form == NuclearRules::F3aForm );
- if( f_rules_form != NuclearRules::F1Form )
-  f_tight_rules = f_tight_ramp = f_tight_cuts = false;
- // TightCuts alone separates the window rows of F2 and F3a (F3b included)
- if( ( ! f2 ) && ( f_rules_form != NuclearRules::F3aForm ) )
-  f_window_cuts = false;
- if( ! compact )
-  f_stab_single = f_deep_f1 = f_reach = false;
- if( ( f_rules_form == NuclearRules::F0Form ) ||
-     ( f_rules_form == NuclearRules::JZForm ) )
-  f_deep_f1 = true;
-
- // the bits on the runs of the network formulations of the thermal part,
- // and the perspective cuts on the bands, need what they are written on
- {
-  static const std::string fn =
+ // each bit of the rules needs a formulation that has what it is written on
+ // [see generate_abstract_constraints()]
+ static const std::string fn =
                        "NuclearUnitBlock::generate_abstract_variables: ";
-  const auto base = get_formulation();
-  const bool net = ( base == ptForm ) || ( base == DPForm ) ||
-                   ( base == SUForm ) || ( base == SDForm ) ||
-                   ( base == SUSDForm );
-  if( f_run_reach && ( ! net ) )
-   throw( std::logic_error( fn + "RunReach needs the pt, DP, SU, SD or SUSD "
-                                 "formulation of the thermal part" ) );
-  if( f_run_rules && ( ( f_rules_form != NuclearRules::F2Form ) ||
-                       ( ! net ) || ( base == ptForm ) ) )
-   throw( std::logic_error( fn + "RunRules needs F2 and the DP, SU, SD or "
-                                 "SUSD formulation of the thermal part" ) );
-  if( f_band_persp && ( ! has_perspective_cuts() ) )
-   throw( std::logic_error( fn + "BandPersp needs the Perspective Cuts" ) );
-  if( f_case_persp && ( ! has_perspective_cuts() ) )
-   throw( std::logic_error( fn + "CasePersp needs the Perspective Cuts" ) );
-  if( f_band_config && ( f_rules_form != NuclearRules::F2Form ) )
-   throw( std::logic_error( fn + "BandConfig needs F2" ) );
-  if( f_coupled_stab && ( ! layer ) )
-   throw( std::logic_error( fn + "CoupledStab needs F0, F2, F3a or F2A" ) );
-  // the starts and the ends are integer at the integer points by the
-  // turn-off row, which the lazy constraints only give to the integer ones
-  if( f_cont_se && ( ( ! layer ) || f_window_cuts ) )
-   throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
-                                 "and the rows of the stability written" ) );
-  }
+ if( f_rules_form > JZForm )
+  throw( std::logic_error( fn + "unknown formulation of the operating rules " +
+                           std::to_string( f_rules_form >> 8 ) ) );
+ const bool f1 = ( f_rules_form == F1Form );
+ const bool compact = ( ! f1 ) && ( ! graph_form( f_rules_form ) );
+ // F2A is F2 with a flow added, and so it is for the bits of F2
+ const bool f2 = ( f_rules_form == F2Form ) || ( f_rules_form == F2AForm );
+ // the formulations with the starts, the ends and the turn-off row
+ const bool layer = f2 || ( f_rules_form == F0Form ) ||
+                    ( f_rules_form == F3aForm );
+ // the formulations with the cases of the move
+ const bool cases = f2 || ( f_rules_form == F3aForm ) ||
+                    ( f_rules_form == F4Form );
+ const auto base = get_formulation();
+ const bool net = ( base == ptForm ) || ( base == DPForm ) ||
+                  ( base == SUForm ) || ( base == SDForm ) ||
+                  ( base == SUSDForm );
+
+ if( ( f_tight_rules || f_tight_ramp ) && ( ! f1 ) )
+  throw( std::logic_error( fn + "TightRules and TightRamp need F1" ) );
+ // TightCuts separates the tight rows of F1, and the window rows of F2, F3a
+ // and F2A
+ if( f_window_cuts && ( f1 ? ( ! f_tight_rules )
+                           : ( ! ( f2 || ( f_rules_form == F3aForm ) ) ) ) )
+  throw( std::logic_error( fn + "TightCuts needs F1 with TightRules, or "
+                                "F2, F3a or F2A" ) );
+ f_tight_cuts = f1 && f_window_cuts;
+ if( f1 )
+  f_window_cuts = false;
+ if( ( f_stab_single || f_deep_f1 || f_reach ) && ( ! compact ) )
+  throw( std::logic_error( fn + "StartUpStabSingle, DeepByF1Rows and "
+                                "ReachRows need F0, F2, F3a, F4, F2A or JZ" ) );
+ // F0 and JZ write the deep decreases by the rows of F1 only
+ if( ( f_rules_form == F0Form ) || ( f_rules_form == JZForm ) )
+  f_deep_f1 = true;
+ if( f_run_reach && ( ! net ) )
+  throw( std::logic_error( fn + "RunReach needs the pt, DP, SU, SD or SUSD "
+                                "formulation of the thermal part" ) );
+ if( f_run_rules && ( ( f_rules_form != F2Form ) || ( ! net ) ||
+                      ( base == ptForm ) ) )
+  throw( std::logic_error( fn + "RunRules needs F2 and the DP, SU, SD or "
+                                "SUSD formulation of the thermal part" ) );
+ if( f_band_persp && ( ! has_perspective_cuts() ) )
+  throw( std::logic_error( fn + "BandPersp needs the Perspective Cuts" ) );
+ if( f_case_persp && ( ! has_perspective_cuts() ) )
+  throw( std::logic_error( fn + "CasePersp needs the Perspective Cuts" ) );
+ if( f_band_config && ( f_rules_form != F2Form ) )
+  throw( std::logic_error( fn + "BandConfig needs F2" ) );
+ if( f_coupled_stab && ( ! layer ) )
+  throw( std::logic_error( fn + "CoupledStab needs F0, F2, F3a or F2A" ) );
+ // the starts and the ends are integer at the integer points by the
+ // turn-off row, which the lazy constraints only give to the integer ones
+ if( f_cont_se && ( ( ! layer ) || f_window_cuts ) )
+  throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
+                                "and the rows of the stability written" ) );
+ if( f_pair_hull && ( ! cases ) )
+  throw( std::logic_error( fn + "PairHull needs F2, F3a, F4 or F2A" ) );
 
  // Modulation Variable- - - - - - - - - - - - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -528,7 +538,7 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
  // the modulation start Variable, if a modulation may last more than one
  // instant and either the modulations per day are limited or the tight rows
  // are used, which are written on it
- if( ( f_rules_form == NuclearRules::F1Form ) &&
+ if( ( f_rules_form == F1Form ) &&
      ( f_max_modulation_length > 1 ) &&
      ( f_tight_rules || f_tight_cuts || ( f_modulations_per_day >= 0 ) ) ) {
   v_modulation_start.resize( f_time_horizon );
@@ -556,7 +566,7 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
  // the unit is on at the beginning; the two auxiliary ones only exist if
  // the rows (29)-(31) are written
  if( has_deep_decrease() ) {
-  const bool aux = ( f_rules_form == NuclearRules::F1Form ) || f_deep_f1;
+  const bool aux = ( f_rules_form == F1Form ) || f_deep_f1;
   v_deep.resize( f_time_horizon );
   if( aux ) {
    v_deep_drop.resize( f_time_horizon );
@@ -583,7 +593,7 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   }
 
  // the Variable of the formulations of the rules other than the default one
- if( f_rules_form != NuclearRules::F1Form )
+ if( f_rules_form != F1Form )
   generate_form_variables();
 
  // the copies of the rules on the runs of the thermal part
@@ -604,7 +614,7 @@ void NuclearUnitBlock::build_rows( bool generate_ZOConstraints )
 
  // the formulations of the rules other than the default one have rows of
  // their own, the move of the output included
- if( f_rules_form != NuclearRules::F1Form ) {
+ if( f_rules_form != F1Form ) {
   build_form_rows();
   build_run_rows();
   return;
@@ -1566,51 +1576,42 @@ void NuclearUnitBlock::set_solution( void )
    v_modulation_start[ t ].set_value( std::max( m - mp , 0.0 ) );
    }
 
- // the deep decreases: the output is low, the drop is at least the deep
- // gradient, and the unit is on; the instant before the first one is the
- // initial power, and an initially off unit has no predecessor to drop from
- if( ! v_deep.empty() ) {
+ // the two indicators of the deep decreases, \delta_t being given (by the
+ // Solver that wrote the schedule, which paid for it): the rows force each
+ // to 1 as soon as its condition holds (the output below the threshold, the
+ // drop above the gradient), and \delta_t to 1 when both do at an on
+ // instant; at a deep decrease both are 1, and otherwise each is 1 when its
+ // condition holds, save that when both hold at an on instant without a
+ // deep decrease (which a Solver only allows within its tolerance) the one
+ // nearer to its boundary, relative to the quantity compared, is taken as
+ // not holding. The instant before the first one is the initial power, and
+ // an initially off unit has no predecessor to drop from
+ if( ( ! v_deep.empty() ) && ( ! v_deep_drop.empty() ) ) {
   const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
    if( t < t0 ) {
-    v_deep[ t ].set_value( 0 );
-    if( ! v_deep_drop.empty() ) {
-     v_deep_drop[ t ].set_value( 0 );
-     v_deep_low[ t ].set_value( 0 );
-     }
+    v_deep_drop[ t ].set_value( 0 );
+    v_deep_low[ t ].set_value( 0 );
     continue;
     }
    const double p = Pi[ t ].get_value();
    const double pp = t ? Pi[ t - 1 ].get_value() : f_InitialPower;
    const bool on = Ci[ t ].get_value() > 0.5;
-   // the rows force each indicator to 1 as soon as its condition holds (the
-   // output below the threshold, the drop above the gradient), and the deep
-   // decrease to 1 when both do. A Solver satisfies the rows to its own
-   // tolerance, hence its output may sit that little below the threshold, or
-   // its drop that little above the gradient, without a deep decrease being
-   // paid for: the deep decrease is marked only when both conditions hold by
-   // more than a margin relative to the quantity compared, and otherwise,
-   // when both hold at an on instant, the nearer to its boundary is taken as
-   // not holding, so that the rows are satisfied in any case (at an off
-   // instant they are with both indicators at 1)
-   const double ptol = 1e-6 * std::max( 1.0 , v_deep_threshold[ t ] );
-   const double dtol = 1e-6 * std::max( 1.0 , v_deep_gradient[ t ] );
-   const double under = v_deep_threshold[ t ] - p;
-   const double over = pp - p - v_deep_gradient[ t ];
-   const bool deep = on && ( under > ptol ) && ( over > dtol );
-   bool low = under > 0;
-   bool drop = over > 0;
+   const bool deep = v_deep[ t ].get_value() > 0.5;
+   const double under = ( v_deep_threshold[ t ] - p ) /
+                        std::max( 1.0 , v_deep_threshold[ t ] );
+   const double over = ( pp - p - v_deep_gradient[ t ] ) /
+                       std::max( 1.0 , v_deep_gradient[ t ] );
+   bool low = deep || ( under > 0 );
+   bool drop = deep || ( over > 0 );
    if( on && low && drop && ( ! deep ) ) {
-    if( over / dtol <= under / ptol )
+    if( over <= under )
      drop = false;
     else
      low = false;
     }
-   if( ! v_deep_drop.empty() ) {
-    v_deep_low[ t ].set_value( low ? 1 : 0 );
-    v_deep_drop[ t ].set_value( drop ? 1 : 0 );
-    }
-   v_deep[ t ].set_value( deep ? 1 : 0 );
+   v_deep_low[ t ].set_value( low ? 1 : 0 );
+   v_deep_drop[ t ].set_value( drop ? 1 : 0 );
    }
   }
 
@@ -2646,7 +2647,7 @@ void NuclearUnitBlockSolution::write( Block * block )
  // call the method of the base class
  ThermalUnitBlockSolution::write( NUB );
 
- // write the modulation - - - - - - - - - - - - - - - - - - - - - - - - - -
+ // write the modulation and the deep decreases- - - - - - - - - - - - - - -
  if( ! v_modulation.empty() )
   if( auto mi = NUB->get_modulation() )
    for( Index t = 0 ; t < f_time_horizon ; ++t )
@@ -2657,14 +2658,6 @@ void NuclearUnitBlockSolution::write( Block * block )
    for( Index t = 0 ; t < f_time_horizon ; ++t )
     ( mi++ )->set_value( v_modulation_down[ t ] );
 
- // the start of the modulations and the deep decreases follow from what has
- // just been written, which the base class could not know when it derived
- // the thermal auxiliaries
- NUB->set_solution();
-
- // ... unless the deep decreases were saved, in which case they are the
- // ones to use: the rows only force them where the output really falls,
- // hence a Solver may have left one at 1 where deriving it gives 0
  auto wr = [ & ]( const std::vector< double > & v , ColVariable * x ) {
   if( v.empty() || ( ! x ) )
    return;
@@ -2672,13 +2665,16 @@ void NuclearUnitBlockSolution::write( Block * block )
    ( x++ )->set_value( v[ t ] );
   };
  wr( v_deep , NUB->get_deep_decrease() );
+
+ // the Variable that follow from what has just been written, which the
+ // base class could not know when it derived the thermal auxiliaries
+ NUB->set_solution();
+
+ // the two indicators of the deep decreases, if saved, are the ones to use:
+ // the rows only force them where their condition holds, hence a Solver may
+ // have left one at 1 where deriving it gives 0
  wr( v_deep_drop , NUB->get_deep_drop() );
  wr( v_deep_low , NUB->get_deep_low() );
-
- // the Variable of a formulation of the rules other than the default one
- // follow the deep decreases just written
- if( ! v_deep.empty() )
-  NUB->set_form_solution();
 
  }  // end( NuclearUnitBlockSolution::write )
 

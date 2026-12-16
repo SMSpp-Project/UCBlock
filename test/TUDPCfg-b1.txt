@@ -1,8 +1,9 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - TUDPCfg-b1.txt  - - - - - - - - - - - - - - -
 #
-# The ComputeConfig of the ThermalUnitDPSolver of TUDPBSCfg.txt that
-# searches its graph by the bounds in topological order (intBoundPrune 1).
+# The ComputeConfig of the ThermalUnitDPSolver of TUDPBSCfg.txt, and of
+# one of the NuclearUnitDPSolver of the unit test, that searches its graph
+# by the bounds in topological order (intBoundPrune 1).
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

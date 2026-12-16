@@ -229,8 +229,10 @@
  * reserve band are those of the ramps of the step also at a stable instant,
  * since a change of the output due to the reserve is not a modulation.
  * Finally, the schedule is recovered with \f$ m_t = 1 \f$ exactly at the
- * on instants reached by a move with modulation and \f$ d_t = 1 \f$ at
- * those reached by a downward one.
+ * on instants reached by a move with modulation, \f$ d_t = 1 \f$ at
+ * those reached by a downward one and \f$ \delta_t = 1 \f$ at those
+ * reached by a deep decrease; the other Variable of the rules follow from
+ * them [see NuclearUnitBlock::set_solution()].
  *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
@@ -264,6 +266,8 @@
 
 #include <algorithm>
 
+#include <type_traits>
+
 /*--------------------------------------------------------------------------*/
 /*----------------------------- NAMESPACE ----------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -296,6 +300,9 @@ class NuclearUnitRules : public Algo
 
  using Index = Block::Index;
 
+ static_assert( std::is_same_v< NuclearRules::Index , Index > ,
+                "the Index of NuclearRules is not Block::Index" );
+
 /*--------------------------------------------------------------------------*/
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -314,8 +321,8 @@ class NuclearUnitRules : public Algo
 /*--------------------------------------------------------------------------*/
  /// packs the schedule, the modulation included, into a Solution
  /** Returns a NuclearUnitBlockSolution, i.e., what Algo::get_Solution()
-  * returns plus the modulation and downward indicators of the optimal
-  * schedule. */
+  * returns plus the modulation, downward and deep-decrease indicators of
+  * the optimal schedule. */
 
  [[nodiscard]] Solution * get_Solution( Configuration * solc = nullptr )
   override;

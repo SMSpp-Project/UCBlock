@@ -153,8 +153,8 @@ namespace SMSpp_di_unipi_it
  * that is not nuclear (e.g., with DayLength = 0, a limit on the start-ups
  * over the whole horizon), which is then a NuclearUnitBlock as well.
  *
- * The operating rules have several formulations, which the bits 8-10 and
- * 19 of the int Configuration that selects the formulation of
+ * The operating rules have several formulations, which the bits 8-11 of
+ * the int Configuration that selects the formulation of
  * ThermalUnitBlock select [see generate_abstract_variables()]: the default
  * one (F1, which the bits TightRules, TightRamp and TightCuts strengthen
  * into F1T), the one by the indicators of the states of the modulations
@@ -223,7 +223,7 @@ namespace SMSpp_di_unipi_it
  *  Formulations for Unit Commitment Problems" IISE Transactions 50(8), 735 -
  *  751, 2018
  *
- * Finally, the reach rows [see NuclearRules::ReachRows] carry to the rules
+ * Finally, the reach rows [see ReachRows] carry to the rules
  * the caps of the output of a run by the ramps from its start-up and to its
  * shut-down of the SU and SD formulations of ThermalUnitBlock, i.e., of
  *
@@ -300,7 +300,7 @@ namespace SMSpp_di_unipi_it
  * - the formulations F2, F3a and F4 need \f$ \Delta^{M-}_t \leq
  *   \tilde\Delta_t \f$ at every instant when the deep decreases exist (a
  *   stable instant is then never a deep decrease), unless the deep decreases
- *   are written by the rows of F1 [see NuclearRules::DeepByF1Rows], and they
+ *   are written by the rows of F1 [see DeepByF1Rows], and they
  *   throw std::logic_error otherwise; the flows F5 and F6 cannot follow a
  *   change of the data that changes the label graph (a stability ramp down
  *   that crosses the deep gradient, an initial power that moves to another
@@ -338,7 +338,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * Variable and of \f$ O( n \tau^M ) \f$ rows. Both describe the same set of
   * schedules, hence the specialised Solver is indifferent to the choice. */
 
- static constexpr unsigned char TightRules = NuclearRules::TightRules;
+ static constexpr unsigned char TightRules = 32;
 
  /// mask for the 7th bit of the formulation code, == 1 if the tight big-M
  /** With this bit the rows of the full ramp of a modulation use one
@@ -347,7 +347,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * that
   * the two families can be used, and measured, separately. */
 
- static constexpr unsigned char TightRamp = NuclearRules::TightRamp;
+ static constexpr unsigned char TightRamp = 64;
 
  /// mask for the 8th bit of the formulation code, == 1 if the tight rows of
  /// TightRules are separated rather than written
@@ -367,7 +367,98 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * :MILPSolver has to separate them also at its integer solutions, as lazy
   * constraints, and the continuous relaxation does not have them. */
 
- static constexpr unsigned char TightCuts = NuclearRules::TightCuts;
+ static constexpr unsigned char TightCuts = 128;
+
+ /// the mask of the code of the formulation of the operating rules, the
+ /// bits 8 - 11 (the codes 0 - 9 below, 256 k for the code k)
+ static constexpr int RulesFormMsk = 15 << 8;
+
+ /// the default formulation of the rules ("F1", with the bits above "F1T")
+ static constexpr int F1Form = 0;
+
+ /// the formulation by the state indicators of the modulations ("F0")
+ static constexpr int F0Form = 1 << 8;
+
+ /// the modulation-commitment formulation ("F2")
+ static constexpr int F2Form = 2 << 8;
+
+ /// F2 with the ends of the modulations projected out ("F3a")
+ static constexpr int F3aForm = 3 << 8;
+
+ /// the formulation by the runs of the modulations ("F4")
+ static constexpr int F4Form = 4 << 8;
+
+ /// the flow on the label graph without the counters of the day ("F5")
+ static constexpr int F5Form = 5 << 8;
+
+ /// the flow on the label graph ("F6")
+ static constexpr int F6Form = 6 << 8;
+
+ /// the flow on the label graph with the output discretized ("F7")
+ static constexpr int F7Form = 7 << 8;
+
+ /// F2 with the flow on the automaton of the modulations with the
+ /// counters of the day ("F2A")
+ static constexpr int F2AForm = 8 << 8;
+
+ /// the formulation of the rules of Jenkins et al. ("JZ")
+ static constexpr int JZForm = 9 << 8;
+
+ /// true if \p form is a flow on the label graph (F5, F6, F7)
+ static constexpr bool graph_form( int form ) {
+  return( ( form == F5Form ) || ( form == F6Form ) || ( form == F7Form ) );
+  }
+
+ /// bit 12: the stability after a start-up by the rows of single instants
+ /// also where the aggregated row would do (F0, F2, F3a, F4, F2A, JZ)
+ static constexpr int StartUpStabSingle = 1 << 12;
+
+ /// bit 13: the deep decreases by the rows of the default formulation
+ /// rather than by the split of the downward cases (F2, F3a, F4, F2A; F0
+ /// and JZ have no other)
+ static constexpr int DeepByF1Rows = 1 << 13;
+
+ /// bit 14: the rows that bound the output by what the rules let it reach
+ /// from a start-up and towards a shut-down (F0, F2, F3a, F4, F2A, JZ)
+ static constexpr int ReachRows = 1 << 14;
+
+ /// bit 15: the caps of the output of every run of the network formulations
+ /// of the thermal part (pt, DP, SU, SD, SUSD) by what the rules let it
+ /// reach from the start-up of the run and towards its shut-down
+ static constexpr int RunReach = 1 << 15;
+
+ /// bit 16: the rows of F2 written once more on each private output of the
+ /// network formulations of the thermal part: on each run in DP, on the
+ /// runs of each start-up in SU, on those of each shut-down in SD, on both
+ /// in SUSD (F2 only)
+ static constexpr int RunRules = 1 << 16;
+
+ /// bit 17: the perspective cuts of the quadratic cost written on the bands
+ /// of the output (with PCuts and the bands)
+ static constexpr int BandPersp = 1 << 17;
+
+ /// bit 19 (bit 18 being ThermalUnitBlock::TRes): the bands of the output
+ /// by the configurations of the mode of each instant and of the band of
+ /// its output, in place of the rows that keep and move the band ("F3b",
+ /// with F2 only)
+ static constexpr int BandConfig = 1 << 19;
+
+ /// bit 20: the coupled rows of the stability after a modulation, on the
+ /// commitment and the shut-downs (F0, F2, F3a, F2A)
+ static constexpr int CoupledStab = 1 << 20;
+
+ /// bit 21: the perspective cuts of the quadratic cost written on the
+ /// ranges of the output of the cases of the move (with PCuts)
+ static constexpr int CasePersp = 1 << 21;
+
+ /// bit 22: the starts and the ends of the modulations continuous, save
+ /// the ends at the horizon (F0, F2, F3a, F2A)
+ static constexpr int ContStartEnd = 1 << 22;
+
+ /// bit 23: the four rows of the convex hull of the cases of the move on
+ /// the pair of outputs \f$ ( p^{ac}_{t-1} , p^{ac}_t ) \f$ (F2, F3a, F4,
+ /// F2A) [see generate_abstract_constraints()]
+ static constexpr int PairHull = 1 << 23;
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
@@ -604,24 +695,26 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * The Configuration parameter is passed to the method of ThermalUnitBlock,
  * which is called first; the bits 0-4 of the same int Configuration select
  * the formulation of the thermal part [see ThermalUnitBlock], and the
- * others that of the operating rules [see NuclearRules and
- * generate_abstract_constraints()]: the bits TightRules (32), TightRamp
- * (64) and TightCuts (128) the tight rows of the default formulation
- * (TightCuts alone, with F2, F3a, F3b and F2A, the rows of the stability
- * and of the longest modulation separated rather than written), the bits
- * 8-10 (\f$ 256 k \f$) the formulation, \f$ k = 0 \f$ the default one
- * F1, 1 F0, 2 F2, 3 F3a, 4 F4, 5 F5, 6 F6 and 7 F7, and with the bit 19
- * (524288) \f$ k = 0 \f$ F2A and 1 JZ, and, for F0, F2, F3a, F4 and F2A,
- * the bits StartUpStabSingle (2048), DeepByF1Rows (4096) and ReachRows (8192);
- * with every formulation of the rules, the bit RunReach (16384) on the pt, DP,
- * SU, SD and SUSD formulations of the thermal part, the bit RunRules (32768)
- * with F2 on the DP, SU, SD and SUSD ones, the bits BandPersp (65536) and
- * CasePersp (2097152) with the Perspective Cuts, the bit BandConfig (131072,
- * "F3b") with F2, the bit CoupledStab (1048576) with F0, F2, F3a and F2A and
- * the bit ContStartEnd (4194304) with the same ones and the rows of the
- * stability written (not TightCuts), each of which throws std::logic_error on
- * any other formulation (BandPersp and BandConfig write nothing if the output
- * is not banded) [see generate_abstract_constraints()]. In the
+ * others that of the operating rules [see generate_abstract_constraints()]:
+ * the bits 8-11 (RulesFormMsk, \f$ 256 k \f$) the formulation, \f$ k = 0
+ * \f$ the default one F1, 1 F0, 2 F2, 3 F3a, 4 F4, 5 F5, 6 F6, 7 F7, 8 F2A
+ * and 9 JZ; with F1 the bits TightRules (32) and TightRamp (64) its tight
+ * rows and, with TightRules, the bit TightCuts (128) their separation; with
+ * F2, F3a and F2A the bit TightCuts the rows of the stability and of the
+ * longest modulation separated rather than written; with F0, F2, F3a, F4,
+ * F2A and JZ the bits StartUpStabSingle (4096), DeepByF1Rows (8192) and
+ * ReachRows (16384); with every formulation of the rules, the bit RunReach
+ * (32768) on the pt, DP, SU, SD and SUSD formulations of the thermal part;
+ * the bit RunRules (65536) with F2 on the DP, SU, SD and SUSD ones; the bits
+ * BandPersp (131072) and CasePersp (2097152) with the Perspective Cuts; the
+ * bit BandConfig (524288, "F3b") with F2; the bit CoupledStab (1048576) with
+ * F0, F2, F3a and F2A, and the bit ContStartEnd (4194304) with the same ones
+ * and the rows of the stability written (not TightCuts); and the bit
+ * PairHull (8388608) with F2, F3a, F4 and F2A. A code above 9, or a bit set
+ * with a formulation it is not listed with here, throws std::logic_error
+ * (BandPersp and BandConfig write nothing if the output is not banded, and
+ * DeepByF1Rows changes nothing in F0 and JZ, which have no other rows of the
+ * deep decreases). In the
  * formulations other than the default one the variables \f$ d_t \f$ exist
  * also when the direction does not matter in F0, F2, F3a, F4, F2A and
  * JZ, whose rows are written by direction (\f$ m^+_t = m_t
@@ -1452,6 +1545,44 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * describe the convex hull of the disjunction of the epigraphs of the
  * square over the ranges of the cases.
  *
+ * With the bit PairHull (F2, F3a, F4, F2A), for \f$ t \in \mathcal{T} \f$,
+ * with \f$ a^\pm_t = m^\pm_t - f^\pm_{t+1} \f$ the full steps and
+ * \f$ ( x )^+ = \max\{ x , 0 \} \f$ ("ModulationPairHull_Nuclear"),
+ * \f{align*}{
+ *   p^{ac}_t & \geq P^{mn}_t u_t + ( \Delta^+_t + P^{mn}_{t-1} -
+ *     P^{mn}_t )^+ a^+_t , \\
+ *   p^{ac}_t & \leq P^{mx}_t u_t - ( \Delta^-_t + P^{mx}_t -
+ *     P^{mx}_{t-1} )^+ a^-_t - ( P^{mx}_t - \min\{ P^{mx}_t , P^{su}_t \}
+ *     ) v_t , \\
+ *   p^{ac}_{t-1} & \geq P^{mn}_{t-1} u_{t-1} + ( \Delta^-_t + P^{mn}_t -
+ *     P^{mn}_{t-1} )^+ a^-_t , \\
+ *   p^{ac}_{t-1} & \leq P^{mx}_{t-1} u_{t-1} - ( \Delta^+_t +
+ *     P^{mx}_{t-1} - P^{mx}_t )^+ a^+_t - ( P^{mx}_{t-1} - \min\{
+ *     P^{mx}_{t-1} , P^{sd}_t \} ) w_t , \tag{68}
+ * \f}
+ * the last two for \f$ t \geq 1 \f$ only, \f$ P^{mn}_{-1} = P^{mx}_{-1}
+ * \f$ being the initial power in the first two, the terms in \f$ v_t \f$
+ * and \f$ w_t \f$ for \f$ t \geq t_0 \f$, and \f$ P^{mn} \f$,
+ * \f$ P^{mx} \f$ the operational bounds of the output. They are valid with
+ * any data: the full step \f$ a^+_t = 1 \f$ is the only case in which the
+ * move is fixed, \f$ p^{ac}_t = p^{ac}_{t-1} + \Delta^+_t \f$, with the
+ * unit on at \f$ t - 1 \f$ and \f$ t \f$, whence \f$ p^{ac}_t \geq
+ * P^{mn}_{t-1} + \Delta^+_t \f$ and \f$ p^{ac}_{t-1} \leq P^{mx}_t -
+ * \Delta^+_t \f$ (the same downwards); in every other case, the stable
+ * one with any stability ramp, the last step of a modulation, a start-up
+ * and a shut-down included, the rows reduce to the bounds of the output,
+ * those of the start-up and of the shut-down limits, which exclude a full
+ * step at \f$ t \f$ (\f$ m_t \leq u_t - v_t \f$); a full step at \f$ T - 1
+ * \f$ that the horizon cuts is a full ramp as well, and \f$ L^M \f$, the
+ * daily limits, the deep decreases and the bands do not enter. With the
+ * bounds of the output constant in time the coefficients are \f$
+ * \Delta^\pm_t \f$; if, moreover, the stability ramps are 0, these rows and
+ * those of F2 describe the convex hull of the disjunction of the cases of
+ * the move of \f$ t \f$ with the unit on at \f$ t - 1 \f$ and at \f$ t
+ * \f$ on \f$ ( p^{ac}_{t-1} , p^{ac}_t ) \f$, while F2
+ * alone has it on \f$ p^{ac}_t - p^{ac}_{t-1} \f$ and on \f$ p^{ac}_t \f$
+ * separately.
+ *
  * The rows are written by build_rows(), after those of ThermalUnitBlock,
  * and the Configuration parameter is that of
  * ThermalUnitBlock::generate_abstract_constraints(). */
@@ -1569,7 +1700,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /** Returns the data of the operating rules, with the counters of the day
   * only if \p counters, the sizes of the labels being set on the
   * operational bounds of the output and on the ramps of the unit [see
-  * NuclearRules::set_len_binds()]. It is the one source of the rules for
+  * NuclearRules::finalize()]. It is the one source of the rules for
   * the formulations on the label graph and for the dynamic programming
   * Solvers of the unit [see NuclearUnitRules], which set the sizes again
   * on their own bounds and ramps. */
@@ -1963,13 +2094,19 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /*--------------------------------------------------------------------------*/
  /// derive the auxiliary Variable of the operating rules
  /** Extends ThermalUnitBlock::set_solution(): once the active power, the
-  * commitment, the modulation steps \f$ m_t \f$ and their directions
-  * \f$ d_t \f$ are set, computes the Variable that follow from them: the
-  * starts \f$ s^M_t \f$ of the modulations, the three indicators of the
-  * deep decreases and, with the bands, the ends \f$ e_t \f$ and the bands
-  * \f$ b^k_t \f$, so that a Solution that carries \f$ ( p^{ac} , u , m ,
-  * d ) \f$ restores a consistent state of the whole abstract
-  * representation [see NuclearUnitBlockSolution::write()]. Inside the
+  * commitment, the modulation steps \f$ m_t \f$, their directions
+  * \f$ d_t \f$ and the deep decreases \f$ \delta_t \f$ are set,
+  * computes the Variable that follow from them: the starts \f$ s^M_t \f$
+  * of the modulations, the two indicators \f$ \delta'_t \f$ and
+  * \f$ \delta''_t \f$ of the deep decreases (both 1 where
+  * \f$ \delta_t = 1 \f$, each 1 where its condition holds otherwise,
+  * save the one nearer to its boundary where both hold at an on instant)
+  * and, with the bands, the ends \f$ e_t \f$ and the bands \f$ b^k_t
+  * \f$, so that a Solution that carries \f$ ( p^{ac} , u , m , d , \delta
+  * ) \f$ restores a consistent state of the whole abstract representation
+  * [see NuclearUnitBlockSolution::write()]. \f$ \delta_t \f$ is taken as
+  * it is, being a decision (it has a cost) rather than a function of the
+  * output. Inside the
   * horizon \f$ e_t = m_t ( 1 - m_{t+1} ) \f$, while \f$ e_{T-1} \f$ is 1
   * if the step at \f$ T - 1 \f$ is not a full ramp (or the last
   * \f$ L^M \f$ instants are all steps) and is otherwise decided together
@@ -2081,7 +2218,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * the default one define \f$ e_t \f$ by the ends of their modulations
   * instead. If not \p keep_move only the rows (20) and (21) are written,
   * the band being kept and moved by the configurations of F3b [see
-  * NuclearRules::BandConfig]. */
+  * BandConfig]. */
 
  void build_band_rows( bool end_link , bool keep_move = true );
 
@@ -2374,49 +2511,53 @@ class NuclearUnitBlock : public ThermalUnitBlock
                                                           v_window_rows;
  std::vector< char > v_window_done;
 
- /// the formulation of the operating rules [see NuclearRules::FormMsk]
- int f_rules_form = NuclearRules::F1Form;
+ /// the formulation of the operating rules [see RulesFormMsk]
+ int f_rules_form = F1Form;
 
  /// true if the stability after a start-up is written by the rows of single
- /// instants [see NuclearRules::StartUpStabSingle]
+ /// instants [see StartUpStabSingle]
  bool f_stab_single = false;
 
  /// true if the deep decreases are written by the rows of the default
- /// formulation [see NuclearRules::DeepByF1Rows]
+ /// formulation [see DeepByF1Rows]
  bool f_deep_f1 = false;
 
- /// true if the reach rows are written [see NuclearRules::ReachRows]
+ /// true if the reach rows are written [see ReachRows]
  bool f_reach = false;
 
  /// true if the runs of the network formulations are capped by the reach
- /// of the rules [see NuclearRules::RunReach]
+ /// of the rules [see RunReach]
  bool f_run_reach = false;
 
  /// true if the rows of F2 are copied on the private outputs of the network
- /// formulations [see NuclearRules::RunRules]
+ /// formulations [see RunRules]
  bool f_run_rules = false;
 
  /// true if the perspective cuts are written on the bands [see
- /// NuclearRules::BandPersp]
+ /// BandPersp]
  bool f_band_persp = false;
 
  /// true if the bands are written by configurations [see
- /// NuclearRules::BandConfig]
+ /// BandConfig]
  bool f_band_config = false;
 
  /// true if the coupled rows of the stability are written [see
- /// NuclearRules::CoupledStab]
+ /// CoupledStab]
  bool f_coupled_stab = false;
 
  /// true if the perspective cuts are written on the cases of the move [see
- /// NuclearRules::CasePersp]
+ /// CasePersp]
  bool f_case_persp = false;
 
  /// true if the starts and the ends are continuous [see
- /// NuclearRules::ContStartEnd]
+ /// ContStartEnd]
  bool f_cont_se = false;
 
- /// a copy of the rules [see NuclearRules::RunRules]: the positions in
+ /// true if the rows of the convex hull of the pair of outputs are written
+ /// [see PairHull]
+ bool f_pair_hull = false;
+
+ /// a copy of the rules [see RunRules]: the positions in
  /// v_Y_plus of its runs, its first and last instant \p a and \p b (the
  /// first instant on and the last instant on of its runs), its family
  /// (0 the runs, or the start-ups, 1 the shut-downs) and the position
@@ -2430,7 +2571,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
   Index v0;
   };
 
- /// the copies of the rules [see NuclearRules::RunRules]
+ /// the copies of the rules [see RunRules]
  std::vector< RunCopy > v_copies;
 
  /// the instants at which F2, F3a and F4 split the downward cases for the
@@ -2534,14 +2675,14 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// and downwards from the band \f$ k = 1 , 2 \f$ (position \f$ ( k - 1 )
  /// T + t \f$), and the band of a start-up and of a shut-down at \f$ t
  /// \geq t_0 \f$ (position \f$ k ( T - t_0 ) + t - t_0 \f$) [see
- /// NuclearRules::BandConfig]
+ /// BandConfig]
  std::vector< ColVariable > v_band_cfg;
  std::vector< ColVariable > v_band_up;
  std::vector< ColVariable > v_band_dn;
  std::vector< ColVariable > v_band_su;
  std::vector< ColVariable > v_band_sd;
 
- /// the Variable of the copies of the rules [see NuclearRules::RunRules],
+ /// the Variable of the copies of the rules [see RunRules],
  /// one per instant of each copy [see RunCopy]: the steps, the starts and
  /// the ends (in position t the end \f$ f_{t+1} \f$) upwards and
  /// downwards, the move of a stable instant, the last steps, the output at
@@ -2978,6 +3119,17 @@ class NuclearUnitBlockSolution : public ThermalUnitBlockSolution
 
  [[nodiscard]] const std::vector< double > & get_deep_decrease( void ) const {
   return( v_deep );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+ /// sets the deep-decrease indicators saved in this Solution
+ /** Sets the deep-decrease indicators \f$ \delta_t \f$ saved in this
+  * Solution, as set_modulation() does for \f$ m_t \f$; the two
+  * indicators \f$ \delta'_t \f$ and \f$ \delta''_t \f$ are then
+  * derived by write() [see NuclearUnitBlock::set_solution()]. */
+
+ void set_deep_decrease( std::vector< double > && dd ) {
+  v_deep = std::move( dd );
   }
 
 /*--------------------------------------------------------------------------*/
