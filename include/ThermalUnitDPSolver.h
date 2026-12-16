@@ -271,13 +271,23 @@ namespace SMSpp_di_unipi_it
  * function [see LabelledEDSolver]; the moves being sliding minima over
  * their windows, these are convex piecewise quadratic, and the cost is
  * exact. Hence the shortest path is the optimum of the rows of the derived
- * unit, which the labels encode. As many on nodes may not be reached by
- * any path, the economic dispatches of an on node are solved when the
- * shortest path scans it, and only if it is reached and not dominated (see
- * below); the labels of the on nodes of an instant being final when the
- * first of them is scanned, those of an instant are solved by the workers
- * at once, if there are more than one, before they are scanned, which
- * gives the same path as one worker.
+ * unit, which the labels encode. The arcs of a unit with labels are not
+ * stored, as their number grows faster than \f$ T^2 \f$ with the exits of
+ * the labels: those of an on node are made when the node is expanded, out
+ * of the costs of its sweep (one arc per finite cost, the others never
+ * lowering a label) [see EDSolver::finite()], and those of an off node out
+ * of a table of the on nodes of the start-ups at \f$ j \f$ out of the off
+ * label \f$ e' \f$, for each \f$ ( j , e' ) \f$ that some off node reaches,
+ * which build_graph() fills; build_graph() makes the nodes only, by the
+ * on-states of the labels of all the runs at once rather than by the arcs
+ * of each node [see reach_by_labels()], and the fixed part of the cost of
+ * an arc is computed when the arc is made. As many on nodes may not be
+ * reached by any path, the economic dispatches of an on node are solved
+ * when the shortest path scans it, and only if it is reached and not
+ * dominated (see below); the labels of the on nodes of an instant being
+ * final when the first of them is scanned, those of an instant are solved
+ * by the workers at once, if there are more than one, before they are
+ * scanned, which gives the same path as one worker.
  *
  * Moreover, an on node \f$ v = ( h , \ell , [ p^{lo} , p^{hi} ] ) \f$ is
  * not expanded when another on node \f$ w = ( h , \ell' , [ q^{lo} ,
@@ -343,7 +353,9 @@ namespace SMSpp_di_unipi_it
  * change the worst case; the best-first search of intBoundPrune = 2 adds
  * a priority queue of the nodes, i.e., \f$ O( \log T ) \f$ per node
  * taken, which is small with respect to the sweeps. As for the memory,
- * the arcs take \f$ O( T^2 ) \f$, while the sweeps, which are
+ * the arcs take \f$ O( T^2 ) \f$ (nothing with labels, whose nodes take
+ * \f$ O( T E ) \f$ plus the on nodes, and the table of the start-ups
+ * \f$ O( T E ) \f$ plus its on nodes), while the sweeps, which are
  * independent, are done one at a time by a single solver of the economic
  * dispatches (one per worker when they run in parallel) whose buffers take
  * \f$ O( T ) \f$; the sweeps of the
@@ -445,7 +457,9 @@ namespace SMSpp_di_unipi_it
  * dispatches of an on node are solved when the node is expanded, stopped
  * by the budget \f$ U + \epsilon - \Lambda( v ) \f$ of the moment, and
  * those of a node expanded again with a budget not larger are not solved
- * again. A* ("astar") expands one node at a time; the batch A* ("batch",
+ * again (with labels, whose arcs are not stored, they are solved again
+ * with the budget of the previous expansion, which gives the same costs).
+ * A* ("astar") expands one node at a time; the batch A* ("batch",
  * the default) takes at each step the 8 nodes of least bound and expands
  * them at once on the pool of threads of the Solver, with as many threads
  * as intMaxThread asks for, the caller included, when the time horizon is
@@ -473,7 +487,9 @@ namespace SMSpp_di_unipi_it
  * keeps. The label of a node already expanded may still decrease by the
  * rounding (\f$ h \f$ is consistent in exact arithmetic only), and the
  * node is then expanded again. The labels of the path are then summed
- * again along it, as in min_path(). With intBoundPrune = 1 the economic
+ * again along it, as in min_path() (with labels, out of the sweep of each
+ * on node of the path again, with the budget of its last expansion). With
+ * intBoundPrune = 1 the economic
  * dispatches are solved one at a time, as their order depends on the
  * labels, and intMaxThread is not used. */
 
@@ -546,7 +562,12 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * value) does the same in the order of the bound, i.e., by the best-first
    * search of strAStarScheme. The value and the schedule are those of 0
    * (with labels, the value, the dominated on nodes making ties go
-   * otherwise; see the class comment). */
+   * otherwise; see the class comment). The parameter of the same name of
+   * ThermalUnitExtDPSolver means another thing: there it is whether the
+   * states are removed by bounds at all, 1 (yes) by default, there being no
+   * order of search to choose [see ThermalUnitExtDPSolver::intBoundPrune];
+   * hence the same value in a BlockSolverConfig that attaches both Solvers
+   * does not do the same in the two, and the default differs (0 here). */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 
@@ -679,7 +700,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /** After a change of the start-up, shut-down, constant or reactive costs
   * only [see invalidate()], the graph is the same, and so are the arcs, but
   * not their fixed costs; they are given the costs that build_graph() would
-  * give them. */
+  * give them. Only the arcs of a unit without labels are stored, those of
+  * a unit with labels being priced when they are made. */
  void price_arcs( void );
 
  /// computes the EDPs
@@ -830,6 +852,15 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
   [[nodiscard]] Index steps( void ) const { return( f_steps ); }
 
+  /// the entries of the costs that the last compute_costs() made finite
+  /** The indices \f$ k E + e \f$ of the costs of the last compute_costs()
+   * that are finite, by increasing index; only LabelledEDSolver records
+   * them [see the class comment], the others leave this empty. */
+
+  [[nodiscard]] const std::vector< Index > & finite( void ) const {
+   return( f_fin );
+   }
+
   /// the states that the last compute_costs() built and kept, summed over
   /// its instants, and the most it kept at an instant (0 for the solvers
   /// that carry no list of states)
@@ -866,6 +897,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   unsigned long f_built{ 0 };         ///< the states of compute_costs()
   unsigned long f_kept{ 0 };          ///< [see states()]
   unsigned long f_peak{ 0 };
+  std::vector< Index > f_fin;         ///< the entries of finite()
 
  };  // end( class( EDSolver ) )
 
@@ -1097,6 +1129,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   node * pred;                ///< the predecessor of the node in the path
   bool on;                    ///< true for an on node, and for the source
                               ///< of a unit on before the horizon
+  bool fs{ false };           ///< whether the node has arcs (with labels,
+                              ///< those made when it is expanded)
   Index h{ 0 };               ///< the instant of the node (T for d)
   Index elab{ 0 };            ///< the label of the on-state the runs of an
                               ///< on node start in, or of the off-state of
@@ -1105,7 +1139,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   double hi{ 0 };             ///< of an on node [see start_labels()]
   Index id{ 0 };              ///< the index in v_on_nodes or v_off_nodes
   Index topo{ 0 };            ///< the index in the topological order
-  std::vector< arc > v_arcs;  ///< the Forward Star of the node
+  std::vector< arc > v_arcs;  ///< the Forward Star of the node (empty with
+                              ///< labels, whose arcs are not stored)
 
  };  // end( class( node ) )
 
@@ -1135,6 +1170,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  static void reset_node( node & nde ) {
   nde.lab = 0;
   nde.pred = nullptr;
+  nde.fs = false;
   nde.v_arcs.clear();  // keeps the allocated capacity
  }
 
@@ -1165,11 +1201,12 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// \p n - 1, on \p nw > 1 threads of the pool [see make_workers()]
  /** Each of the \p nw calls of the pool is a worker w, with its solver
   * f_wed[ w ] and its scratch f_tcost[ w ], that takes the indices one at a
-  * time from a counter until there is none left, and skips those whose
-  * \p nd( i ) is nullptr; each node writes only its own arcs, hence the
-  * arcs are those of the serial sweep whatever the threads. */
- template< class F >
- void parallel_eds( std::size_t n , long nw , F && nd );
+  * time from a counter until there is none left, skips those whose
+  * \p nd( i ) is nullptr and calls \p after( i , w ) once it has solved
+  * \p nd( i ); each node writes only its own arcs, hence the arcs are
+  * those of the serial sweep whatever the threads. */
+ template< class F , class A >
+ void parallel_eds( std::size_t n , long nw , F && nd , A && after );
 
 /*--------------------------------------------------------------------------*/
 
@@ -1187,51 +1224,158 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
- /// the off labels the runs from an on node may close into, by labels
- /** Writes in f_exit, for each instant \f$ k \f$ from \p h to \p last,
-  * the off labels that the runs from the on node at \p h with label
-  * \p lab (from the initial state at 0 if \p src) may shut down into at
-  * \f$ k \f$, following the labels of the moves regardless of the power
-  * (f_exit_beg[ k - h ] is the first of those at k in f_exit), and in
-  * f_exit_end whether some label reaches \p last. */
+ /// the scratch of label_exits(), and what it writes
+ /** exit holds, for each instant \f$ k \f$ from h to last, the off labels
+  * that the runs may shut down into at \f$ k \f$ (beg[ k - h ] is the
+  * first of those at k in exit), and end whether some label reaches
+  * last; the others are the scratch of the labels. */
 
- void label_exits( Index h , Index lab , bool src , Index last );
+ struct ExitScratch {
+  std::vector< Index > exit , beg , cur , next;
+  std::vector< char > lmark , emark;
+  std::vector< OnMove > mv;
+  bool end{ false };
+  };
+
+ /// the off labels the runs from an on node may close into, by labels
+ /** Writes in \p x, for each instant \f$ k \f$ from \p h to \p last, the
+  * off labels that the runs from the on node at \p h with label \p lab
+  * (from the initial state at 0 if \p src) may shut down into at \f$ k
+  * \f$, following the labels of the moves regardless of the power, and
+  * whether some label reaches \p last [see ExitScratch]. */
+
+ void label_exits( Index h , Index lab , bool src , Index last ,
+                   ExitScratch & x );
 
 /*--------------------------------------------------------------------------*/
 
- /// the arcs of an on node of a unit with labels
- /** Builds the arcs of the on node \p nd (or of the source of a unit on
-  * before the horizon) into the off nodes \f$ ( j , e ) \f$ for \f$ j \f$
-  * from \p jbeg to \p jend - 1 and the off labels \f$ e \f$ that the runs
-  * may close into at \f$ j - 1 \f$ [see label_exits()], the empty run of
-  * the source into \f$ ( 0 , e_0 ) \f$ if \p jbeg is 0, and into \f$ d
-  * \f$ if \p darc and some label reaches \f$ T - 1 \f$; the cost of each
-  * arc is the shut-down cost, the economic dispatch comprising the fixed
-  * costs. */
+ /// the instants of the heads of the arcs of a node of a unit with labels
+ /** The arcs of the on node \p nd (or of the source of a unit on before
+  * the horizon) go into the off nodes \f$ ( j , e ) \f$ for \f$ j \f$
+  * from \p jbeg to \p jend - 1, those of the off node \p nd (or of the
+  * source of a unit off before the horizon) into the on nodes of the
+  * start-ups at \f$ j \f$ from \p jbeg to \p jend - 1, and into \f$ d
+  * \f$ if \p darc: the runs last at least the minimum up or down time and
+  * do not reach an instant fixed to the opposite state. */
 
- void on_arcs( node & nd , Index jbeg , Index jend , bool darc );
+ void arc_range( const node & nd , Index & jbeg , Index & jend ,
+                 bool & darc ) const;
+
+ /// the arcs of an on node of a unit with labels, out of the labels
+ /** Calls \p f( w , c1 ) for each arc of the on node \p nd (or of the
+  * source of a unit on before the horizon), w being its head and c1 its
+  * fixed cost: those into the off nodes \f$ ( j , e ) \f$ of
+  * arc_range() and the off labels \f$ e \f$ that the runs may close into
+  * at \f$ j - 1 \f$ [see label_exits()], the empty run of the source into
+  * \f$ ( 0 , e_0 ) \f$ if the range starts at 0, and into \f$ d \f$ if
+  * some label reaches \f$ T - 1 \f$; c1 is the shut-down cost, the
+  * economic dispatch comprising the fixed costs. The arcs are those whose
+  * costs the sweep of \p nd may make finite [see on_succ()], in the same
+  * order. */
+
+ template< class F >
+ void on_heads( node & nd , F && f );
+
+ /// the arcs of an on node of a unit with labels, out of its sweep
+ /** Calls \p f( w , c1 , c2 ) for each arc of on_heads() whose cost c2,
+  * the economic dispatch of its run, is finite, in the same order: the
+  * \p n finite costs of the sweep of \p nd are given by \p get( p ) for
+  * p = 0 , ... , \p n - 1, each as the pair of its index \f$ k E + e \f$
+  * (that of the arc into \f$ ( k + 1 , e ) \f$, or \f$ ( T - 1 ) E \f$
+  * that of the arc into \f$ d \f$) and its value, by increasing index
+  * [see EDSolver::finite()]. As the labels of the sweep are among those
+  * of label_exits(), these are all the arcs whose cost is finite, and the
+  * others never lower a label. */
+
+ template< class G , class F >
+ void on_succ( const node & nd , std::size_t n , G && get , F && f );
+
+ /// on_succ() out of the sweep of \p ed into \p cost
+ template< class F >
+ void on_succ( const node & nd , const EDSolver & ed ,
+               const std::vector< double > & cost , F && f );
 
  /// the arcs of an off node of a unit with labels
- /** Builds the arcs of the off node \p nd (or of the source of a unit off
-  * before the horizon) into the on nodes of the start-ups at \f$ j \f$ from
-  * \p jbeg to \p jend - 1, one per label and range of start_labels() out
-  * of the off label after the idle instants [see idle_label()], at the
-  * start-up cost, and into \f$ d \f$ if \p darc. */
+ /** Calls \p f( w , c1 ) for each arc of the off node \p nd (or of the
+  * source of a unit off before the horizon): those into the on nodes of
+  * the start-ups at \f$ j \f$ of arc_range(), one per label and range of
+  * start_labels() out of the off label after the idle instants [see
+  * idle_label()], in their order, at the start-up cost c1, and into \f$ d
+  * \f$; their power-dependent cost is 0. The on nodes are read from the
+  * table of the start-ups [see start_at()]. */
 
- void off_arcs( node & nd , Index jbeg , Index jend , bool darc );
+ template< class F >
+ void off_heads( const node & nd , F && f );
+
+ /// the nodes of a unit with labels that the arcs reach, by the labels
+ /** Called by build_graph() after the arcs of the source, it makes the
+  * nodes that some path from the source reaches, in the order of the
+  * topological scan of the arcs, and sets whether each has arcs, by a
+  * pass forward and one backward over the instants on the on-states \f$ (
+  * t , \ell ) \f$ of the labels rather than by the arcs of each node. The
+  * pass forward carries, for each label \f$ \ell \f$ of an on-state at
+  * \f$ t \f$, the first instant \f$ h_t( \ell ) \f$ at which a run of an
+  * on node reaching it may have started up, i.e.,
+  * \f[
+  *   h_t( \ell ) = \min\bigl\{ \, h \, : \, ( h , \ell' , [ p^{lo} ,
+  *     p^{hi} ] ) \mbox{ an on node, } \ell \mbox{ reached at } t
+  *     \mbox{ from } \ell' \mbox{ by the moves, no instant of }
+  *     [ h , t ] \mbox{ fixed off } \bigr\} \, ,
+  * \f]
+  * and the off node \f$ ( t + 1 , e ) \f$, \f$ e \f$ = shut_label( \f$ t ,
+  * \ell \f$ ) \f$ \neq \f$ NO_LABEL, is reached if \f$ h_t( \ell ) +
+  * \tau^+ \leq t + 1 \f$, which is the union of the exits of
+  * label_exits() over the on nodes; the off nodes reached at \f$ t \f$
+  * make their on nodes [see off_heads()] as the scan of the arcs does. The
+  * pass backward computes, for each on-state reached, the last instant
+  * \f$ X_t( \ell ) \f$ at which a run through it may shut down (
+  * \f$ +\infty \f$ if it may reach \f$ T - 1 \f$, hence \f$ d \f$), and
+  * the on node \f$ ( h , \ell , [ p^{lo} , p^{hi} ] ) \f$ has arcs if
+  * \f$ X_h( \ell ) \geq h + \tau^+ - 1 \f$. Both cost \f$ O( \sum_t
+  * | L_t | m ) \f$, \f$ L_t \f$ being the labels of the on-states at
+  * \f$ t \f$ and \f$ m \f$ the moves of a label, rather than the sum over
+  * the on nodes of the labels of their runs. */
+
+ void reach_by_labels( void );
+
+ /// the on nodes of the start-ups at \p j out of the off label \p e
+ /** The pair of the first one in f_start_ids and of their number, which
+  * the first call for ( \p j , \p e ) makes, the on nodes included [see
+  * on_node()]; build_graph() makes all those that the off nodes reached
+  * need, hence the table is only read afterwards. */
+
+ std::pair< Index , Index > start_at( Index j , Index e );
 
 /*--------------------------------------------------------------------------*/
 
  /// the economic dispatches of the runs from the on node \p nd by \p ed
  /** Computes by \p ed the economic dispatches of the runs that start at the
   * on node \p nd, writes them in the arcs of \p nd with \p cost as the
-  * scratch, and returns the instants that the sweep went through. */
+  * scratch (with labels, they stay in \p cost [see EDSolver::finite()]),
+  * and returns the instants that the sweep went through; the states of
+  * the sweep are added to the counters of the solve if \p count. */
 
- Index solve_node( EDSolver & ed , node & nd , std::vector< double > & cost );
+ Index solve_node( EDSolver & ed , node & nd , std::vector< double > & cost ,
+                   bool count = true );
+
+ /// solve_node() stopped by the budget \p b [see EDSolver::set_bound()]
+ Index sweep_node( EDSolver & ed , node & nd , double b ,
+                   std::vector< double > & cost , bool count = true );
 
 /*--------------------------------------------------------------------------*/
 
- // do the scanning of the forward star of a node
+ /// the labels of the heads of the arcs of an on node of a unit with
+ /// labels, out of the costs of its sweep \p n , \p get [see on_succ()]
+ template< class G >
+ void relax_on( node & nd , std::size_t n , G && get );
+
+ /// the labels of the heads of the arcs of an off node of a unit with
+ /// labels
+ void relax_off( node & nd );
+
+/*--------------------------------------------------------------------------*/
+
+ // do the scanning of the forward star of a node of a unit without labels
 
  static void process_node( node & nde ) {
   for( auto a : nde.v_arcs ) {
@@ -1270,7 +1414,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
- double compute_startup_costs( Index h , Index k ) {
+ double compute_startup_costs( Index h , Index k ) const {
   // the cost of the off-run [ h , k ), which starts up at k: it depends on
   // the instant of the start-up only
   if( startup_costs.empty() )
@@ -1280,7 +1424,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
- double compute_shutdown_costs( Index h , Index k ) {
+ double compute_shutdown_costs( Index h , Index k ) const {
   // the cost of the ON-run [ h , k ), which shuts down at k; a run that
   // reaches the end of the horizon never shuts down and pays nothing
   if( shutdown_costs.empty() )
@@ -1331,12 +1475,33 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  bool f_lazy{ false };             ///< whether the last path is lazy_path()
  bool f_reprice{ false };          ///< the arcs need price_arcs()
  std::vector< node * > v_topo;     ///< the nodes in the topological order
+ Index f_kmin{ 0 };                ///< the first off instant of the source
+                                   ///< of a unit on before the horizon
+ unsigned long f_narcs{ 0 };       ///< the arcs of a unit with labels that
+                                   ///< the last solve made
 
- /// scratch of label_exits()
- std::vector< Index > f_exit , f_exit_beg , f_lcur , f_lnext;
- std::vector< char > f_lmark , f_emark;
- bool f_exit_end{ false };
+ /// the scratch of reach_by_labels(): h_t( l ) of the instant and of the
+ /// previous one, the labels of the on-states of each instant t in
+ /// f_rl_lab[ f_rl_beg[ t ] , f_rl_beg[ t + 1 ] ), and X_t( l ) of the
+ /// instant and of the next one
+ std::vector< Index > f_rl_h , f_rl_hp , f_rl_lab , f_rl_beg;
+ std::vector< long > f_rl_x , f_rl_xn;
+
+ /// the table of the start-ups of a unit with labels [see start_at()]:
+ /// f_start_at[ j E + e ] is the first in f_start_ids of the on nodes of
+ /// the start-ups at j out of the off label e and their number, the first
+ /// being NO_LABEL if they are not made yet
+ std::vector< std::pair< Index , Index > > f_start_at;
+ std::vector< Index > f_start_ids;
+
+ /// the scratch of label_exits() of the serial callers, and that of
+ /// start_labels()
+ ExitScratch f_xs;
  std::vector< std::pair< Index , std::pair< double , double > > > f_ls;
+
+ /// the finite costs of the sweeps of the on nodes of an instant that the
+ /// workers of lazy_path() solve, one per node [see EDSolver::finite()]
+ std::vector< std::vector< std::pair< Index , double > > > f_slot;
 
  /// the economic dispatch solver of the sweeps done one at a time: those of
  /// the serial compute_EDPs(), of bound_search() and of the recovery of the

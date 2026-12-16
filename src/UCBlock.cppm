@@ -112,6 +112,9 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::NetworkBlockSolution;
  using SMSpp_di_unipi_it::deserialize_local_dim;
 
+ // NuclearRules.h
+ using SMSpp_di_unipi_it::NuclearRules;
+
  // NuclearUnitBlock.h
  using SMSpp_di_unipi_it::NuclearUnitBlock;
  using SMSpp_di_unipi_it::NuclearUnitBlockMod;

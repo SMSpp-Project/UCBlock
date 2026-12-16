@@ -9,6 +9,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `NuclearUnitBlock` has seven more formulations of its operating rules,
+  selected by the code in bits 8-11 of the int `Configuration` that selects
+  the formulation of the thermal part (`NuclearUnitBlock::RulesFormMsk`,
+  256 k for the code k): the one by the
+  indicators of the states of the modulations (F0), the
+  modulation-commitment one with the exact move of the output (F2) and its
+  variant with the ends projected out (F3a), the one by the runs of the
+  modulations (F4), and the flows on the label graph of the dynamic program
+  without (F5) and with (F6) the counters of the day and with the output
+  restricted to a finite set (F7); for F0, F2, F3a, F4, F2A and JZ the bits
+  `StartUpStabSingle` (4096), `DeepByF1Rows` (8192) and `ReachRows` (16384)
+  select the stability
+  after a start-up by single instants, the deep decreases by the rows of the
+  default formulation and the rows of the reach of the output from a
+  start-up and towards a shut-down; every formulation is written on top of
+  any formulation of `ThermalUnitBlock` and is kept up to date by its
+  setters, or refuses the change; the constants of the codes and of the
+  bits are those of `NuclearUnitBlock`, and a code above 9, or a bit with a
+  formulation it does not apply to (`TightRules` and `TightRamp` but with
+  F1, for instance), makes `generate_abstract_variables()` throw
+  `std::logic_error`
+
+- `NuclearUnitBlock` has six more bits of the formulation of its
+  operating rules: `RunReach` (32768), the caps of the output of every run
+  of the pt, DP, SU, SD and SUSD formulations of the thermal part by what
+  the rules let it reach from the start-up of the run and towards its
+  shut-down, with any formulation of the rules; `RunRules` (65536), the
+  rows of F2 written once more on the private outputs of the DP (each run),
+  SU (the runs of each start-up), SD (the runs of each shut-down) and SUSD
+  (both) formulations; `BandPersp` (131072), the perspective cuts of the
+  quadratic cost written on the bands of the output, with the Perspective
+  Cuts; `CoupledStab` (1048576, with F0, F2, F3a and F2A), the rows of the
+  stability after a modulation coupled with the commitment of the previous
+  instant and the shut-downs, and, if the stability is not longer than the
+  minimum down time, with the start-ups; `CasePersp` (2097152, with the
+  Perspective Cuts), the perspective cuts of the quadratic cost on the
+  ranges of the output of the start-ups, of the deep decreases and of the
+  large decreases that are not deep; and `ContStartEnd` (4194304, with F0,
+  F2, F3a and F2A), the starts and the ends of the modulations continuous
+  but at the horizon, since they are integer at every point with the steps
+  integer (`NUBCfg-T-F2-CS.txt`, `NUBCfg-T-PC-F2-CP.txt`,
+  `NUBCfg-T-F2-CB.txt` in the unit test)
+
+- the formulation F3b of the operating rules of `NuclearUnitBlock`, the bit
+  `BandConfig` (524288) of its formulation together with F2: the bands of
+  the output by the binary configurations of the mode of each instant
+  (stable, upward or downward step) and of the band of its output, and by
+  the changes of band at the last steps, at the start-ups and at the
+  shut-downs, which are continuous and integer at every integer point, in
+  place of the rows that keep and move the band (`NUBCfg-T-F3b.txt` in the
+  unit test)
+
+- with F2, F3a, F3b and F2A the bit `TightCuts` of `NuclearUnitBlock` alone
+  separates the rows of the stability and of the longest modulation rather
+  than writing them, as lazy constraints, since they describe the schedules
+  (`NUBCfg-T-F2-WC.txt` and `LPCmpBSCfg-nuc-cuts.txt` in the unit test)
+
+- the unit test checks Theorem F8 on the small random units, the relaxation
+  of F2 with the copies on the runs of the DP formulation being the minimum
+  over all the commitments of that of F2 at a fixed commitment, measures the
+  perspective cuts on the bands against the Perspective Cuts separated until
+  none is violated (`LPRelaxBSCfg-cuts.txt`), and with the option `--stats`
+  prints how often the relaxations differ, how much of the gap they close
+  and the mean gap of each from the optimum; `--nuclear-forms` runs only
+  the tests of the formulations of the rules
+
+- `NuclearUnitBlock` has two more formulations of its operating rules,
+  the codes 8 and 9 of its formulation: F2A (2048), F2 with the flow on the
+  automaton of the
+  modulations built on the labels of `NuclearRules`, whose counters of the
+  day make the sequences of the steps by direction the convex hull of
+  those with the daily limits at a fixed commitment, and JZ (2304), the
+  formulation of Jenkins et al. (Applied Energy 222, 2018) by big-M rows,
+  with the rules it does not express written by the rows of F0
+  (`NUBCfg-T-F2A.txt`, `NUBCfg-T-JZ.txt` in the unit test)
+
+- `NuclearRules.h`: the data of the operating rules, the labels of the
+  states and the moves out of them, which the dynamic programs of
+  `NuclearUnitRules` and the flows on the label graph share, filled by
+  `NuclearUnitBlock::rules_of()` and completed by `finalize()`, which
+  computes the sizes of the labels
+
+- `NuclearUnitBlockSolution::set_deep_decrease()`, by which the Solution of
+  a DP Solver of a `NuclearUnitBlock` carries the deep decreases of its
+  schedule
+
+- the unit test checks every formulation of the operating rules against
+  `NuclearUnitExtDPSolver` (the edge cases of the rules and random data),
+  the chain of their continuous relaxations, the convex hull of the move of
+  F2 and the setters after the generation (`NUBCfg-T-F*.txt`,
+  `NUBCfg-T-TR-TM.txt`), also with the bits `RunReach`, `RunRules` and
+  `BandPersp` on the network formulations of the thermal part
+  (`NUBCfg-<base>-F2*.txt`, `NUBCfg-pt-RC.txt`, `NUBCfg-T-PC-F2*.txt`)
+
 - the data (version 2026-12-15) hold in `1UC_Data/edf` the test `Block`s
   of the nuclear unit of EDF, each unit alone as a `NuclearUnitBlock` whose
   `LinearTerm` carries the price signal on which EDF gives its expected
@@ -194,12 +288,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same, and the peak memory of a solve of a nuclear unit of a month falls
   from 528 to 157 MB
 
+- the caps of the runs of `NuclearUnitBlock` (bit RunReach) carry every
+  maximum power met along a run to its other instants, by the largest
+  increase that the rules allow from an on-state with any label and by the
+  largest decrease towards the instant, as the caps (27) of
+  `ThermalUnitBlock` do with the full ramps
+
+- `NuclearUnitBlock::set_solution()` takes the deep decreases as they are,
+  a decision with a cost, and derives from them and from the output only
+  the two indicators of a large drop and of a low output; the DP Solvers of
+  the unit write the modulation steps, their direction and the deep
+  decreases from the moves of their schedule, and
+  `NuclearUnitBlockSolution::write()` writes the three before deriving the
+  rest, so that the deep decreases in the Variable are those the DP paid
+  for
+
+- the parameter `intBoundPrune` of `ThermalUnitDPSolver` (the order of the
+  search by bounds, default 0) and that of `ThermalUnitExtDPSolver` (whether
+  the states are removed by bounds, default 1) are documented as the two
+  different things they are; the field of `intTrimDomination` is in
+  `ThermalUnitExtDPSolver`, the only Solver that has it
+
+- the unit test reads the variants of `NuclearUnitDPSolver` from the
+  `ComputeConfig` of `NUDPCfg-*.txt` and `TUDPCfg-b1.txt` instead of setting
+  their parameters in the code
+
+- `NuclearUnitRules` takes the labels of the states and the moves out of
+  them from `NuclearRules`, filled by `NuclearUnitBlock::rules_of()` (the
+  same values and schedules as before); the
+  bands and the deep decreases of `NuclearUnitBlock` are written by
+  `build_band_rows()` and `build_deep_rows_f1()`, which the formulations of
+  the rules share
+
+- `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) does not store the
+  arcs of the graph of a unit whose states carry labels, whose number grows
+  faster than the square of the horizon (71-84 million at 672 periods on
+  the nuclear units of the study, 1.8-2.1 billion at 2976): the arcs of an
+  on node are made when the node is expanded, out of the costs of its
+  economic dispatches, and those of an off node out of a table of the on
+  nodes of the start-ups, in every search (`intBoundPrune` 0, 1 and 2, every
+  `strAStarScheme` and `intMaxThread`); `build_graph()` makes the nodes
+  only, and an on node expanded again by a best-first search with a budget
+  not larger solves its economic dispatches again. The values and the
+  schedules are the same, to the last bit; the arcs of a thermal unit are
+  stored as before
+
+- `build_graph()` of `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`)
+  makes the nodes of a unit whose states carry labels by a pass forward
+  and one backward over the on-states of the labels of all the runs at
+  once (`reach_by_labels()`), instead of following the labels of the runs
+  of each on node, which at 2976 periods walked 1.3-1.5 billion exits of
+  the labels (the bounds of `intBoundPrune` 1 and 2 still follow them, once
+  per solve); the nodes, their order and the values and the schedules are
+  the same, to the last bit, and with a log a solve writes the arcs made
+  by its expansions (`arcs made`) in place of those of the graph
+
 - after a change of the start-up, shut-down, constant or reactive costs
-  only, `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) prices the arcs
-  of its graph again instead of building it again; after a change of the
-  cost of the design `Variable` only, both DP solvers give the schedule
-  they have found its new value, instead of solving again. The values and
-  the schedules are the same
+  only, `ThermalUnitDPSolver` (hence `NuclearUnitDPSolver`) keeps its graph
+  and prices its arcs again (a unit with labels, whose arcs are not stored,
+  prices them when they are made) instead of building it again; after a
+  change of the cost of the design `Variable` only, both DP solvers give
+  the schedule they have found its new value, instead of solving again.
+  The values and the schedules are the same
 
 - the upper bound that `ThermalUnitExtDPSolver` (hence
   `NuclearUnitExtDPSolver`) takes from the schedule of its previous solve
@@ -1089,6 +1239,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   not in its Objective changes says so, and that the reserve variables are
   there only with a nonzero cost or when the objective Configuration of the
   BlockConfig asks for them, as a `LagrangianDualSolver` needs
+
 - in the pt, SU, SD and SUSD formulations of `ThermalUnitBlock` (and of
   `NuclearUnitBlock`) the arc of a run that no power satisfies (its bounds,
   start-up and shut-down limits and ramps leave an empty interval at some

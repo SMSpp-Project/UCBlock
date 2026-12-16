@@ -263,9 +263,9 @@ class ThermalUnitBlock : public UnitBlock
  /// mask for the 5th bit of AR, == 1 if v_t and w_t are continuous
  static constexpr unsigned char ZWCont = 16;
 
- /// bit of the formulation int that puts the reserves in the rows of the T
- /// formulation; it is not kept in AR, and it is above the bits that the
- /// derived classes read from the same int
+ /// bit 18 of the formulation int, that puts the reserves in the rows of
+ /// the T formulation; it is not kept in AR, and the derived classes that
+ /// read other bits of the same int leave it free [see NuclearUnitBlock]
  static constexpr int TRes = 262144;
 
  /// the "three binaries" (3bin) formulation is used

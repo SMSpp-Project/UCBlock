@@ -478,7 +478,13 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    * schedule is removed, by the bound of the suffix and, as intCBMinStates
    * and intWCtg say, by those of completion_bound() and of
    * build_ramp_ctg(); 0: no bound, the states are only removed by the
-   * domination (intWCtg and intCBMinStates are then ignored). */
+   * domination (intWCtg and intCBMinStates are then ignored); any other
+   * value is 1. The name is that of the parameter of ThermalUnitDPSolver,
+   * whose meaning is another one: there it is the order in which the graph
+   * of the on-intervals is searched by the bounds, 0 (its default) being no
+   * search by bounds at all and 2 the best-first one [see
+   * ThermalUnitDPSolver::intBoundPrune]; a BlockSolverConfig that attaches
+   * both Solvers sets it for each of them on its own. */
   intDomination ,     ///< which states may dominate the others
   /**< 1 (default): a state may be dominated by one of a run that reaches
    * the minimum up time no later, i.e., either past the minimum up time or
@@ -639,6 +645,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// drops the stages that the change \p what invalidates
  void invalidate( change_kind what ) override;
 
+ /// whether the domination trims the domains [see intTrimDomination]
+ bool trim_domination( void ) const override { return( f_trim_dom ); }
+
 /*--------------------------------------------------------------------------*/
 
  /// run the forward recursion (1)-(5) of the file comment
@@ -758,6 +767,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  int f_wctg_min{ 4 };   ///< intWCtgMinStates
  int f_cb_min{ 0 };     ///< intCBMinStates
  bool f_bound_prune{ true };  ///< intBoundPrune
+ bool f_trim_dom{ false };    ///< intTrimDomination
  bool f_dom_young{ true };    ///< intDomination
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
