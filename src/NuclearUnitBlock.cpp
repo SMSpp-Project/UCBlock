@@ -1541,7 +1541,7 @@ void NuclearUnitBlock::build_deep_once_rows( void )
  // the end of a modulation), and it has had its deep decrease if it had it
  // before t - 1 or at t - 1: h_t <= d_t , h_t <= d_{t-1} ,
  // h_t <= h_{t-1} + dd_{t-1}
- DeepOnceConst.reserve( 5 * T );
+ DeepOnceConst.reserve( 7 * T );
  for( Index t = 1 ; t < T ; ++t ) {
   ColVariable * h = & v_deep_done[ t ];
   row( { coeff_pair( h , 1.0 ) ,
