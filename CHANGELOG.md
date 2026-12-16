@@ -31,16 +31,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   F1, for instance), makes `generate_abstract_variables()` throw
   `std::logic_error`
 
-- `NuclearUnitBlock` has three more bits of the formulation of its
+- `NuclearUnitBlock` has six more bits of the formulation of its
   operating rules: `RunReach` (32768), the caps of the output of every run
   of the pt, DP, SU, SD and SUSD formulations of the thermal part by what
   the rules let it reach from the start-up of the run and towards its
   shut-down, with any formulation of the rules; `RunRules` (65536), the
   rows of F2 written once more on the private outputs of the DP (each run),
   SU (the runs of each start-up), SD (the runs of each shut-down) and SUSD
-  (both) formulations; and `BandPersp` (131072), the perspective cuts of
-  the quadratic cost written on the bands of the output, with the
-  Perspective Cuts
+  (both) formulations; `BandPersp` (131072), the perspective cuts of the
+  quadratic cost written on the bands of the output, with the Perspective
+  Cuts; `CoupledStab` (1048576, with F0, F2, F3a and F2A), the rows of the
+  stability after a modulation coupled with the commitment of the previous
+  instant and the shut-downs, and, if the stability is not longer than the
+  minimum down time, with the start-ups; `CasePersp` (2097152, with the
+  Perspective Cuts), the perspective cuts of the quadratic cost on the
+  ranges of the output of the start-ups, of the deep decreases and of the
+  large decreases that are not deep; and `ContStartEnd` (4194304, with F0,
+  F2, F3a and F2A), the starts and the ends of the modulations continuous
+  but at the horizon, since they are integer at every point with the steps
+  integer (`NUBCfg-T-F2-CS.txt`, `NUBCfg-T-PC-F2-CP.txt`,
+  `NUBCfg-T-F2-CB.txt` in the unit test)
 
 - the formulation F3b of the operating rules of `NuclearUnitBlock`, the bit
   `BandConfig` (524288) of its formulation together with F2: the bands of
@@ -74,19 +84,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   formulation of Jenkins et al. (Applied Energy 222, 2018) by big-M rows,
   with the rules it does not express written by the rows of F0
   (`NUBCfg-T-F2A.txt`, `NUBCfg-T-JZ.txt` in the unit test)
-
-- `NuclearUnitBlock` has three more bits of the formulation of its
-  operating rules: `CoupledStab` (1048576, with F0, F2, F3a and F2A), the
-  rows of the stability after a modulation coupled with the commitment of
-  the previous instant and the shut-downs, and, if the stability is not
-  longer than the minimum down time, with the start-ups; `CasePersp`
-  (2097152, with the Perspective Cuts), the perspective cuts of the
-  quadratic cost on the ranges of the output of the start-ups, of the deep
-  decreases and of the large decreases that are not deep; `ContStartEnd`
-  (4194304, with F0, F2, F3a and F2A), the starts and the ends of the
-  modulations continuous but at the horizon, since they are integer at
-  every point with the steps integer (`NUBCfg-T-F2-CS.txt`,
-  `NUBCfg-T-PC-F2-CP.txt`, `NUBCfg-T-F2-CB.txt` in the unit test)
 
 - `NuclearRules.h`: the data of the operating rules, the labels of the
   states and the moves out of them, which the dynamic programs of
