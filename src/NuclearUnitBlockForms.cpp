@@ -848,46 +848,6 @@ void NuclearUnitBlock::build_compact_rows( void )
    }
   add_form_rows( std::move( ge ) , "ModulationMove_Nuclear" );
   add_form_rows( std::move( gb ) , "ModulationCases_Nuclear" );
-
-  // the convex hull of the cases on the pair ( p_{t-1} , p_t ) [see
-  // PairHull]: a full step a^+_t = m^+_t - f^+_{t+1} moves the output by
-  // exactly D^+_t, hence p_t >= p_{t-1} + D^+_t >= P^mn_{t-1} + D^+_t and
-  // p_{t-1} <= P^mx_t - D^+_t, and symmetrically for a^-_t; every other
-  // case only has the bounds of the output, and a start-up (shut-down) its
-  // limit, which excludes a full step at t. The coefficients are the excess
-  // of those bounds over P^mn_t, P^mx_t (P^mn_{t-1}, P^mx_{t-1}), whence the
-  // max{ 0 , . }; the output before the horizon is a constant, and the rows
-  // on it are not written
-  if( f_pair_hull ) {
-   StagedRows gp;
-   for( int t = 0 ; t < iT ; ++t ) {
-    const double Du = v_DeltaRampUp[ t ] , Dd = v_DeltaRampDown[ t ];
-    const double lp = get_operational_min_power( t );
-    const double up = get_operational_max_power( t );
-    const double lp1 = t ? get_operational_min_power( t - 1 )
-                         : power_before();
-    const double up1 = t ? get_operational_max_power( t - 1 )
-                         : power_before();
-    const Ex au = md( 0 , t ) - f( 0 , t + 1 );
-    const Ex ad = md( 1 , t ) - f( 1 , t + 1 );
-    Ex hi = p( t ) - up * u( t ) + std::max( 0.0 , Dd + up - up1 ) * ad;
-    if( t >= it0 )
-     hi.add( ( up - std::min( up , v_StartUpLimit[ t ] ) ) * v( t ) );
-    row( gp , p( t ) - lp * u( t ) - std::max( 0.0 , Du + lp1 - lp ) * au ,
-         0 , INF );
-    row( gp , std::move( hi ) , -INF , 0 );
-    if( t == 0 )
-     continue;
-    Ex hi1 = p( t - 1 ) - up1 * u( t - 1 ) +
-             std::max( 0.0 , Du + up1 - up ) * au;
-    if( t >= it0 )
-     hi1.add( ( up1 - std::min( up1 , v_ShutDownLimit[ t ] ) ) * w( t ) );
-    row( gp , p( t - 1 ) - lp1 * u( t - 1 ) -
-              std::max( 0.0 , Dd + lp - lp1 ) * ad , 0 , INF );
-    row( gp , std::move( hi1 ) , -INF , 0 );
-    }
-   add_form_rows( std::move( gp ) , "ModulationPairHull_Nuclear" );
-   }
   }
 
  // the reach of the output from a start-up and towards a shut-down - - - -

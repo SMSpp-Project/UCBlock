@@ -16882,9 +16882,8 @@ static void copy_schedule( NuclearUnitBlock * from , NuclearUnitBlock * to )
 /// BandPersp, which writes nothing without the bands, and F3b is F2 with
 /// the bit BandConfig, which is F2 without the bands; WC the bit TightCuts,
 /// whose rows the :MILPSolver separates as lazy constraints; CS the bit
-/// CoupledStab, CB the bit ContStartEnd, CP the bit CasePersp and PH the
-/// bit PairHull; F2A and JZ the formulations of codes 8 and 9); F7 is
-/// apart
+/// CoupledStab, CB the bit ContStartEnd and CP the bit CasePersp; F2A and
+/// JZ the formulations of codes 8 and 9); F7 is apart
 
 static const std::vector< std::pair< std::string , std::string > >
  NU_FORMS = { { "F1" , "TUBCfg-T.txt" } ,
@@ -16914,7 +16913,6 @@ static const std::vector< std::pair< std::string , std::string > >
               { "F2-CS" , "NUBCfg-T-F2-CS.txt" } ,
               { "F2-CB" , "NUBCfg-T-F2-CB.txt" } ,
               { "F2-CP" , "NUBCfg-T-PC-F2-CP.txt" } ,
-              { "F2-PH" , "NUBCfg-T-F2-PH.txt" } ,
               { "F2A" , "NUBCfg-T-F2A.txt" } ,
               { "JZ" , "NUBCfg-T-JZ.txt" } };
 
@@ -17267,7 +17265,7 @@ static void test_nuclear_forms_LP_chain( void )
                                       "F2-DP-RU" , "F2-SU-RU" , "F2-SD-RU" ,
                                       "F2-SUSD-RU" , "F2-DP-RC" ,
                                       "F2-SUSD-RC" , "F2-CS" , "F2-CB" ,
-                                      "F2-PH" , "F2A" , "JZ" , "F0" };
+                                      "F2A" , "JZ" , "F0" };
  // the cases compared, those in which F7 is built, and those in which a
  // relaxation is strictly tighter than the one it is compared with (printed
  // with --stats)
@@ -17343,16 +17341,12 @@ static void test_nuclear_forms_LP_chain( void )
   le( "F2-SUSD-RU" , "F2-DP-RU" );
   le( "F2-DP" , "F2-DP-RC" );
   le( "F2-SUSD" , "F2-SUSD-RC" );
-  // the coupled rows of the stability, the automaton of the modulations and
-  // the hull of the pair tighten F2, the continuous starts and ends do not
-  // change it, and JZ is compared with F0 and F2 by counting only
+  // the coupled rows of the stability and the automaton of the modulations
+  // tighten F2, the continuous starts and ends do not change it, and JZ is
+  // compared with F0 and F2 by counting only
   le( "F2" , "F2-CS" );
   le( "F2" , "F2A" );
-  le( "F2" , "F2-PH" );
   eq( "F2-CB" , "F2" );
-  // the hull of the pair against the flows on the label graph, counted
-  if( lp[ "F2-PH" ] > lp[ "F5" ] + tol )
-   ++strict[ "F2-PH > F5" ];
   for( const std::string x : { "F0" , "F2" } ) {
    if( lp[ "JZ" ] > lp[ x ] + tol )
     ++strict[ "JZ > " + x ];
@@ -17396,7 +17390,6 @@ static void test_nuclear_forms_LP_chain( void )
                                 "CS" } )
     closed[ x ] += ( lp[ "F2-" + x ] - lp[ "F2" ] ) / ( opt - lp[ "F2" ] );
    closed[ "A" ] += ( lp[ "F2A" ] - lp[ "F2" ] ) / ( opt - lp[ "F2" ] );
-   closed[ "PH" ] += ( lp[ "F2-PH" ] - lp[ "F2" ] ) / ( opt - lp[ "F2" ] );
    }
 
   // Theorem F8: the relaxation of the copies on the runs of the DP

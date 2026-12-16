@@ -455,11 +455,6 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// the ends at the horizon (F0, F2, F3a, F2A)
  static constexpr int ContStartEnd = 1 << 22;
 
- /// bit 23: the four rows of the convex hull of the cases of the move on
- /// the pair of outputs \f$ ( p^{ac}_{t-1} , p^{ac}_t ) \f$ (F2, F3a, F4,
- /// F2A) [see generate_abstract_constraints()]
- static constexpr int PairHull = 1 << 23;
-
 /*--------------------------------------------------------------------------*/
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -709,9 +704,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * BandPersp (131072) and CasePersp (2097152) with the Perspective Cuts; the
  * bit BandConfig (524288, "F3b") with F2; the bit CoupledStab (1048576) with
  * F0, F2, F3a and F2A, and the bit ContStartEnd (4194304) with the same ones
- * and the rows of the stability written (not TightCuts); and the bit
- * PairHull (8388608) with F2, F3a, F4 and F2A. A code above 9, or a bit set
- * with a formulation it is not listed with here, throws std::logic_error
+ * and the rows of the stability written (not TightCuts). A code above 9,
+ * or a bit set with a formulation it is not listed with here, throws
+ * std::logic_error
  * (BandPersp and BandConfig write nothing if the output is not banded, and
  * DeepByF1Rows changes nothing in F0 and JZ, which have no other rows of the
  * deep decreases). In the
@@ -1544,44 +1539,6 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * ThermalUnitBlock at the same \f$ P \f$, and for every \f$ P \f$ they
  * describe the convex hull of the disjunction of the epigraphs of the
  * square over the ranges of the cases.
- *
- * With the bit PairHull (F2, F3a, F4, F2A), for \f$ t \in \mathcal{T} \f$,
- * with \f$ a^\pm_t = m^\pm_t - f^\pm_{t+1} \f$ the full steps and
- * \f$ ( x )^+ = \max\{ x , 0 \} \f$ ("ModulationPairHull_Nuclear"),
- * \f{align*}{
- *   p^{ac}_t & \geq P^{mn}_t u_t + ( \Delta^+_t + P^{mn}_{t-1} -
- *     P^{mn}_t )^+ a^+_t , \\
- *   p^{ac}_t & \leq P^{mx}_t u_t - ( \Delta^-_t + P^{mx}_t -
- *     P^{mx}_{t-1} )^+ a^-_t - ( P^{mx}_t - \min\{ P^{mx}_t , P^{su}_t \}
- *     ) v_t , \\
- *   p^{ac}_{t-1} & \geq P^{mn}_{t-1} u_{t-1} + ( \Delta^-_t + P^{mn}_t -
- *     P^{mn}_{t-1} )^+ a^-_t , \\
- *   p^{ac}_{t-1} & \leq P^{mx}_{t-1} u_{t-1} - ( \Delta^+_t +
- *     P^{mx}_{t-1} - P^{mx}_t )^+ a^+_t - ( P^{mx}_{t-1} - \min\{
- *     P^{mx}_{t-1} , P^{sd}_t \} ) w_t , \tag{68}
- * \f}
- * the last two for \f$ t \geq 1 \f$ only, \f$ P^{mn}_{-1} = P^{mx}_{-1}
- * \f$ being the initial power in the first two, the terms in \f$ v_t \f$
- * and \f$ w_t \f$ for \f$ t \geq t_0 \f$, and \f$ P^{mn} \f$,
- * \f$ P^{mx} \f$ the operational bounds of the output. They are valid with
- * any data: the full step \f$ a^+_t = 1 \f$ is the only case in which the
- * move is fixed, \f$ p^{ac}_t = p^{ac}_{t-1} + \Delta^+_t \f$, with the
- * unit on at \f$ t - 1 \f$ and \f$ t \f$, whence \f$ p^{ac}_t \geq
- * P^{mn}_{t-1} + \Delta^+_t \f$ and \f$ p^{ac}_{t-1} \leq P^{mx}_t -
- * \Delta^+_t \f$ (the same downwards); in every other case, the stable
- * one with any stability ramp, the last step of a modulation, a start-up
- * and a shut-down included, the rows reduce to the bounds of the output,
- * those of the start-up and of the shut-down limits, which exclude a full
- * step at \f$ t \f$ (\f$ m_t \leq u_t - v_t \f$); a full step at \f$ T - 1
- * \f$ that the horizon cuts is a full ramp as well, and \f$ L^M \f$, the
- * daily limits, the deep decreases and the bands do not enter. With the
- * bounds of the output constant in time the coefficients are \f$
- * \Delta^\pm_t \f$; if, moreover, the stability ramps are 0, these rows and
- * those of F2 describe the convex hull of the disjunction of the cases of
- * the move of \f$ t \f$ with the unit on at \f$ t - 1 \f$ and at \f$ t
- * \f$ on \f$ ( p^{ac}_{t-1} , p^{ac}_t ) \f$, while F2
- * alone has it on \f$ p^{ac}_t - p^{ac}_{t-1} \f$ and on \f$ p^{ac}_t \f$
- * separately.
  *
  * The rows are written by build_rows(), after those of ThermalUnitBlock,
  * and the Configuration parameter is that of
@@ -2552,10 +2509,6 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// true if the starts and the ends are continuous [see
  /// ContStartEnd]
  bool f_cont_se = false;
-
- /// true if the rows of the convex hull of the pair of outputs are written
- /// [see PairHull]
- bool f_pair_hull = false;
 
  /// a copy of the rules [see RunRules]: the positions in
  /// v_Y_plus of its runs, its first and last instant \p a and \p b (the

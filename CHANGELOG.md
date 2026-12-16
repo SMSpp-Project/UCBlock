@@ -94,14 +94,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NuclearUnitBlock::rules_of()` and completed by `finalize()`, which
   computes the sizes of the labels
 
-- the bit `PairHull` (8388608, with F2, F3a, F4 and F2A) of the formulation
-  of the operating rules of `NuclearUnitBlock`: the four rows (68) that
-  bound the outputs at t - 1 and at t by the steps of t that move the output
-  by the full ramp, valid with the bounds of the output varying in time,
-  which with them constant and the stability ramps 0 give, with F2, the
-  convex hull of the cases of the move on the pair of outputs
-  (`NUBCfg-T-F2-PH.txt` in the unit test)
-
 - `NuclearUnitBlockSolution::set_deep_decrease()`, by which the Solution of
   a DP Solver of a `NuclearUnitBlock` carries the deep decreases of its
   schedule

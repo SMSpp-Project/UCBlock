@@ -422,7 +422,6 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   f_coupled_stab = wf & CoupledStab;
   f_case_persp = wf & CasePersp;
   f_cont_se = wf & ContStartEnd;
-  f_pair_hull = wf & PairHull;
   }
 
  // each bit of the rules needs a formulation that has what it is written on
@@ -439,9 +438,6 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
  // the formulations with the starts, the ends and the turn-off row
  const bool layer = f2 || ( f_rules_form == F0Form ) ||
                     ( f_rules_form == F3aForm );
- // the formulations with the cases of the move
- const bool cases = f2 || ( f_rules_form == F3aForm ) ||
-                    ( f_rules_form == F4Form );
  const auto base = get_formulation();
  const bool net = ( base == ptForm ) || ( base == DPForm ) ||
                   ( base == SUForm ) || ( base == SDForm ) ||
@@ -484,8 +480,6 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
  if( f_cont_se && ( ( ! layer ) || f_window_cuts ) )
   throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
                                 "and the rows of the stability written" ) );
- if( f_pair_hull && ( ! cases ) )
-  throw( std::logic_error( fn + "PairHull needs F2, F3a, F4 or F2A" ) );
 
  // Modulation Variable- - - - - - - - - - - - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

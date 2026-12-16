@@ -36,8 +36,7 @@ BlockConfig # exact type of the Configuration object
 # the network formulations, +131072 the perspective cuts on the bands,
 # +524288 the bands by configurations (F3b, with F2), +1048576 the coupled
 # rows of the stability, +2097152 the perspective cuts on the cases of the
-# move, +4194304 the starts and the ends of the modulations continuous,
-# +8388608 the rows of the hull of the pair of outputs
+# move, +4194304 the starts and the ends of the modulations continuous
 SimpleConfiguration<int>
 518
 
