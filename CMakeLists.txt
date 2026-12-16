@@ -118,6 +118,7 @@ target_sources(${modName} PRIVATE
         src/BatteryUnitBlock.cpp
         src/ConversionUnitBlock.cpp
         src/NuclearUnitBlock.cpp
+        src/NuclearUnitBlockForms.cpp
         src/ThermalUnitBlock.cpp
         src/ThermalUnitDPSolverBase.cpp
         src/ThermalUnitDPSolver.cpp

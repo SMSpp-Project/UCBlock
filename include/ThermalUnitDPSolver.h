@@ -546,7 +546,12 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * value) does the same in the order of the bound, i.e., by the best-first
    * search of strAStarScheme. The value and the schedule are those of 0
    * (with labels, the value, the dominated on nodes making ties go
-   * otherwise; see the class comment). */
+   * otherwise; see the class comment). The parameter of the same name of
+   * ThermalUnitExtDPSolver means another thing: there it is whether the
+   * states are removed by bounds at all, 1 (yes) by default, there being no
+   * order of search to choose [see ThermalUnitExtDPSolver::intBoundPrune];
+   * hence the same value in a BlockSolverConfig that attaches both Solvers
+   * does not do the same in the two, and the default differs (0 here). */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 

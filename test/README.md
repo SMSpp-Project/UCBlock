@@ -5,12 +5,14 @@ library, all of its instances being built in memory.
 
 The dynamic programming solvers of the module, i.e., `ThermalUnitDPSolver` and
 `ThermalUnitExtDPSolver` on a `ThermalUnitBlock` and `NuclearUnitDPSolver`
-(serial and on 1, 2 and 8 threads) and `NuclearUnitExtDPSolver` on a
-`NuclearUnitBlock`, are compared with each other and with a brute force
-that enumerates the commitment and runs a dynamic programming over the integer
-power levels, which is exact when the costs are linear and the data integer
-(the economic dispatch of a fixed commitment has integer vertices then). The
-instances, some of them with an optimum known in closed form and the others
+(serial, on 1, 2 and 8 threads and searching by the bounds, with the
+`ComputeConfig` of `NUDPCfg-*.txt` and `TUDPCfg-b1.txt`) and
+`NuclearUnitExtDPSolver` on a `NuclearUnitBlock`, are compared with each
+other and with a brute force that enumerates the commitment and runs a dynamic
+programming over the integer power levels, which is exact when the costs are
+linear and the data integer (the economic dispatch of a fixed commitment has
+integer vertices then). The instances, some of them with an optimum known in
+closed form and the others
 drawn with a fixed seed, cover a horizon of one instant, the minimum up and
 down times that the initial state or the end of the horizon cut, the ramps
 with the limits of the start-up and of the shut-down, the commitment fixed ON
