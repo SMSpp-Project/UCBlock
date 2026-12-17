@@ -294,7 +294,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The preset `--edf` of `json2nc4.jl` allows 2 deep decreases a day
   instead of 1 (`DeepDecreasesPerDay`, as EDF confirmed), everything else
   of the preset unchanged; the instances made with it (`1UC_Data/nuclear`
-  x1, base, cyc and w2, and `UC_singlebus-nuclear`) are generated again.
+  x1, base, cyc and w2, and `UC_singlebus-nuclear`) are generated again,
+  in the data of version 2026-12-17b.
 - The rows (68) of `NuclearUnitBlock`, of the deep decrease done in a
   downward modulation (`DeepDecreaseCount` 1), have the row
   h_t <= sum_{k=t-L^M+1}^{t-1} delta_k for t >= L^M: the deep decrease a
