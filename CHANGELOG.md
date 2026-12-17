@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deep decrease done in the modulation.
 - `TUDPS_test` changes the costs of the operating rules of a nuclear unit
   with the bit 8 of `-k`.
+- The generator of the nuclear instances has the technology `:Nuclear`,
+  with the sizes, minimum powers and ramps of the French fleet, and the
+  preset `--edf` of the operating rules given by EDF; the data (version
+  2026-12-17) add to `1UC_Data/nuclear` the families e8 (cost of the
+  downward modulations), e9 (start-ups per week) and x1 (the values of
+  EDF), and the instances of `UC_singlebus-nuclear` are generated again
+  with these values; the other files of 2026-12-15 are unchanged.
 
 - `NuclearUnitBlock` has seven more formulations of its operating rules,
   selected by the code in bits 8-11 of the int `Configuration` that selects
