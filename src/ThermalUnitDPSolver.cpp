@@ -3056,7 +3056,8 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
 void ThermalUnitDPSolver::LabelledEDSolver::prune( void )
 {
  // the domination of ThermalUnitExtDPSolver [see prune_states()], all the
- // states having the same run-length
+ // states having the same run-length, save that with an offset, which this
+ // solver does not know the instant of
  auto S = f_solver;
  if( f_nF.size() < 2 )
   return;
@@ -3077,7 +3078,8 @@ void ThermalUnitDPSolver::LabelledEDSolver::prune( void )
 		  [ & ]( std::size_t i , std::pair< double , double > ) {
 		   f_nS.push_back( f_nS[ i ] ); } ,
 		  []( std::size_t , std::pair< double , double > ) {} ,
-		  f_ws , glob ? & f_ldom : nullptr , NL , 0.0 , cnt );
+		  f_ws , glob ? & f_ldom : nullptr , NL , 0.0 , TUEDPINF ,
+		  cnt );
 
  const auto & keep = f_ws.keep;
  std::size_t m = 0;

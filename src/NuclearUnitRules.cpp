@@ -79,6 +79,16 @@ void NuclearUnitRules< Algo >::load_parameters( void )
 template< class Algo >
 bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
 {
+ // the minimum up and down times space the start-ups, which canon() uses
+ // to tell when the counters of the start-ups can no longer bind; the base
+ // processes the rest of the change
+ if( auto tmod = memo_cast< ThermalUnitBlockMod * >( mod ) )
+  if( tmod->type() == ThermalUnitBlockMod::eSetInitUD ) {
+   auto b = static_cast< NuclearUnitBlock * >( f_Block );
+   f_rules.min_up = b->get_min_up_time();
+   f_rules.min_down = b->get_min_down_time();
+   }
+
  if( auto tmod = memo_cast< NuclearUnitBlockMod * >( mod ) ) {
   // a change in the modulation ramps changes the windows, and which labels
   // can bind: reload everything
@@ -282,11 +292,7 @@ void NuclearUnitRules< Algo >::get_var_solution( Configuration * solc )
    this->classname() + "::get_var_solution: unable to lock the Block." ) );
 
  // the lock is released however the method ends, a throw included
- struct Unlock {
-  Block * b;
-  void * id;
-  ~Unlock() { if( b ) b->unlock( id ); }
-  } unlock_block{ owned ? nullptr : f_Block , f_id };
+ typename Algo::WriteUnlock unlock{ owned ? nullptr : f_Block , f_id };
 
  auto b = static_cast< NuclearUnitBlock * >( f_Block );
  const bool built = ( ! has_design ) || design_on;

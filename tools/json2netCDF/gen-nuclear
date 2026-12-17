@@ -40,7 +40,7 @@
 # and the same reactive box, into the family
 #
 #   x1  the values of EDF (json2nc4.jl --edf): ModulationTime 9, 4
-#       modulations and 1 deep decrease a day, the deep decreases below 45%
+#       modulations and 2 deep decreases a day, the deep decreases below 45%
 #       of MaxPower counted once per modulation, 1 start-up a week, the
 #       cost of a downward modulation of the data
 #

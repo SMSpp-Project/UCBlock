@@ -332,6 +332,14 @@ class ThermalUnitDPSolverBase : public Solver
   ~ReadUnlock() { if( b ) b->read_unlock(); }
  };
 
+ /// releases the lock that the owner \p id holds on the Block \p b, if
+ /// \p b is not nullptr, however the scope ends, a throw included
+ struct WriteUnlock {
+  Block * b;
+  void * id;
+  ~WriteUnlock() { if( b ) b->unlock( id ); }
+ };
+
  /// the reusable storage of the operations on PQFun of one thread
  /** The Solver keeps one for the work it does itself [see f_scratch], and
   * each economic dispatch solver of ThermalUnitDPSolver one for the worker
@@ -940,15 +948,16 @@ class ThermalUnitDPSolverBase : public Solver
   * is not below its graph). */
  static void hull_with_point( PQFun & H , double x0 , double y0 );
 
- /// the intervals of [ a , b ] where G is not larger than F
+ /// the intervals of [ a , b ] where G + off is not larger than F
  /** The intervals of \f$ [ a , b ] \f$ (within the domains of both) where
-  * \f$ G \leq F \f$, up to a tolerance, in increasing order and merged when
-  * contiguous. On each segment on which both are a single quadratic piece
-  * the difference is a quadratic, whose sign changes at most at its two
-  * roots. */
+  * \f$ G + o \leq F \f$, \f$ o \f$ being \p off, up to a tolerance, in
+  * increasing order and merged when contiguous. On each segment on which
+  * both are a single quadratic piece the difference is a quadratic, whose
+  * sign changes at most at its two roots. */
  static void not_larger( const PQFun & F , const PQFun & G , double a ,
                          double b ,
-                         std::vector< std::pair< double , double > > & out );
+                         std::vector< std::pair< double , double > > & out ,
+                         double off = 0 );
 
 /*--------------------------------------------------------------------------*/
  /// the scratch of prune_states(), one for each list being pruned at a time
@@ -987,9 +996,11 @@ class ThermalUnitDPSolverBase : public Solver
  /** Marks in \p ws.keep the states of the list whose value functions are
   * \p F (in parallel with the data of the caller) that the domination keeps:
   * a state \f$ i \f$ is removed if a state \f$ j \f$ whose label is at least
-  * as good [see label_dominates()], and which \p gate( j , i ) allows, is
+  * as good [see label_dominance()], and which \p gate( j , i ) allows, is
   * not larger on the whole domain of \f$ i \f$ (up to \p domeps), or at the
-  * point of a domain narrower than \f$ 10^{-9} \f$; if trim_domination(),
+  * point of a domain narrower than \f$ 10^{-9} \f$, its value function
+  * being raised by \p off2 where label_dominance() is 2; if
+  * trim_domination(),
   * \f$ i \f$ also loses the part of its domain where such a \f$ j \f$ is not
   * larger, what remains being one or two intervals, i.e., one or two states,
   * each with the restriction of the (convex) function of \f$ i \f$. The
@@ -1006,7 +1017,7 @@ class ThermalUnitDPSolverBase : public Solver
   * the caller of the new state, a copy of \f$ i \f$ whose minimum and
   * minimiser are \p m; \p shrink( i , m ) is called when the domain of
   * \f$ i \f$ is trimmed. The label of state \f$ i \f$ is \p lab_of( i );
-  * whether a label dominates another one is asked once for each pair, the
+  * how a label dominates another one is asked once for each pair, the
   * answers being kept in \p gcache, by the codes of the labels (\p NL of
   * them), if it is not nullptr, and otherwise in \p ws for the call. A pair
   * \f$ ( j , i ) \f$ for which \p settled( j , i ) is true is not compared:
@@ -1020,7 +1031,7 @@ class ThermalUnitDPSolverBase : public Solver
                     LabOf lab_of , Gate gate ,
                     Split split , Shrink shrink , PruneScratch & ws ,
                     std::vector< signed char > * gcache , Index NL ,
-                    double domeps , PruneCount & cnt ,
+                    double domeps , double off2 , PruneCount & cnt ,
                     Settled settled = []( std::size_t , std::size_t ) {
                      return( false ); } ) {
   const bool trim = trim_domination();
@@ -1110,15 +1121,31 @@ class ThermalUnitDPSolverBase : public Solver
    if( x < n0 )
     ws.gnxt[ ws.gpos[ x ] ] = ws.gpos[ x ] + 1;
    };
-  const auto ldom = [ & ]( std::size_t kj , std::size_t ki ) {
+  // how the label of kj dominates that of ki [see label_dominance()]
+  const auto kind = [ & ]( std::size_t kj , std::size_t ki ) -> int {
    if( ! cache )
-    return( label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) );
+    return( label_dominance( ws.labs[ kj ] , ws.labs[ ki ] ) );
    signed char & d = glob ? ( *gcache )[ std::size_t( ws.labs[ kj ] ) * NL +
                                          ws.labs[ ki ] ]
                           : ws.ldom[ kj * K + ki ];
    if( d < 0 )
-    d = label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) ? 1 : 0;
-   return( d > 0 );
+    d = static_cast< signed char >(
+                       label_dominance( ws.labs[ kj ] , ws.labs[ ki ] ) );
+   return( d );
+   };
+  // the domination 2 counts only with a finite offset
+  const bool with2 = ( off2 < TUEDPINF );
+  const auto ldom = [ & ]( std::size_t kj , std::size_t ki ) {
+   const int k = kind( kj , ki );
+   return( ( k == 1 ) || ( with2 && ( k == 2 ) ) );
+   };
+  // the candidates are those whose label dominates: their offset is 0 save
+  // where the domination 2 has a positive one, which is only then looked up
+  // pair by pair
+  const bool shift = with2 && ( off2 > 0 );
+  const auto off_of = [ & ]( std::size_t j , std::size_t i ) {
+   return( ( shift && ( kind( ws.lid[ j ] , ws.lid[ i ] ) == 2 ) ) ? off2
+                                                                   : 0.0 );
    };
   // the groups whose label dominates that of each group, listed once for
   // the call if there are not too many groups
@@ -1192,7 +1219,7 @@ class ThermalUnitDPSolverBase : public Solver
      if( ( ! contains( j , i ) ) || ( ! gate( j , i ) ) || settled( j , i ) )
       continue;
      ++cnt.pairs;
-     if( is_dominated_by( F[ i ] , F[ j ] , domeps ) ) {
+     if( is_dominated_by( F[ i ] , F[ j ] , domeps - off_of( j , i ) ) ) {
       kill( i );
       ++cnt.dominated;
       break;
@@ -1223,9 +1250,10 @@ class ThermalUnitDPSolverBase : public Solver
     if( ( ! gate( j , i ) ) || settled( j , i ) )
      continue;
     ++cnt.pairs;
+    const double off = off_of( j , i );
     if( point ) {
-     if( is_dominated_by( F[ i ] , F[ j ] , domeps ) ||
-         ( eval( F[ j ] , xi ) <= fi ) ) {
+     if( is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ||
+         ( eval( F[ j ] , xi ) + off <= fi ) ) {
       kill( i );
       ++cnt.dominated;
       break;
@@ -1233,7 +1261,7 @@ class ThermalUnitDPSolverBase : public Solver
      continue;
      }
     if( ( cut || ( j >= n_old ) ) && contains( j , i ) &&
-        is_dominated_by( F[ i ] , F[ j ] , domeps ) ) {
+        is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ) {
      kill( i );
      ++cnt.dominated;
      break;
@@ -1249,10 +1277,10 @@ class ThermalUnitDPSolverBase : public Solver
     // none if the minimum of j on the overlap exceeds the values of i at
     // its ends, the larger of which is the maximum of i there (i is convex)
     const double mi = std::max( eval( F[ i ] , oa ) , eval( F[ i ] , ob ) );
-    if( min_over( F[ j ] , oa , ob ).first >
+    if( min_over( F[ j ] , oa , ob ).first + off >
         mi + 1e-9 * std::max( 1.0 , std::abs( mi ) ) )
      continue;
-    not_larger( F[ i ] , F[ j ] , oa , ob , ws.cover );
+    not_larger( F[ i ] , F[ j ] , oa , ob , ws.cover , off );
     if( ws.cover.empty() )
      continue;
     // what remains of [ li , ri ]: its first part stays in i, the others
@@ -1553,6 +1581,21 @@ class ThermalUnitDPSolverBase : public Solver
   * good, which is what allows the former to prune the latter when its value
   * function is pointwise not larger [see ThermalUnitExtDPSolver]. */
  virtual bool label_dominates( Index a , Index b ) const { return( true ); }
+
+ /// how label \p a dominates label \p b: 0 not, 1 as label_dominates(),
+ /// 2 up to the offset label_offset()
+ /** 1 if label_dominates( a , b ), and 2 if an on-state with label \p a at
+  * \f$ t \f$ does what one with label \p b does at the price of an extra
+  * cost of label_offset( \f$ t \f$ ) at most, so that it prunes it where its
+  * value function plus that offset is not larger [see prune_states()];
+  * 0 otherwise. The default has no offset. */
+ virtual int label_dominance( Index a , Index b ) const {
+  return( label_dominates( a , b ) ? 1 : 0 );
+  }
+
+ /// the offset of the domination 2 of label_dominance() among the states
+ /// of the instant \p t, i.e., for the moves into \p t + 1
+ virtual double label_offset( Index t ) const { return( 0 ); }
 
  /// true if the domination may also trim the domain of a state
  /** If true, an on-state loses the part of its domain where another one,

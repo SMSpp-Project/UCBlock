@@ -16631,6 +16631,10 @@ struct NURules {
  double thr = -1;                // DeepDecreaseThreshold
  double grad = 5;                // DeepDecreaseGradient
  double dcost = 0;               // DeepDecreaseCost
+ double scost = 0;               // DownModulationStartCost
+ unsigned int once = 0;          // DeepDecreaseCount
+ int W = -1;                     // StartUpsPerWeek
+ unsigned int week = 0;          // WeekLength
  std::vector< double > quad;     // QuadTerm
  std::vector< double > lin;      // LinearTerm
  std::vector< double > cnst;     // ConstTerm
@@ -16666,6 +16670,8 @@ static NuclearUnitBlock * new_rules_NU( const NURules & d )
   vecs.push_back( { "ModulationDeltaRampDown" , cst( d.mrd ) } );
  if( d.downc > 0 )
   vecs.push_back( { "DownModulationCost" , cst( d.downc ) } );
+ if( d.scost > 0 )
+  vecs.push_back( { "DownModulationStartCost" , cst( d.scost ) } );
  if( d.thr >= 0 ) {
   vecs.push_back( { "DeepDecreaseThreshold" , cst( d.thr ) } );
   vecs.push_back( { "DeepDecreaseGradient" , cst( d.grad ) } );
@@ -16689,6 +16695,12 @@ static NuclearUnitBlock * new_rules_NU( const NURules & d )
   uints.push_back( { "StartUpsPerDay" , unsigned( d.V ) } );
  if( d.A >= 0 )
   uints.push_back( { "DeepDecreasesPerDay" , unsigned( d.A ) } );
+ if( d.once && ( d.thr >= 0 ) )
+  uints.push_back( { "DeepDecreaseCount" , d.once } );
+ if( d.W >= 0 )
+  uints.push_back( { "StartUpsPerWeek" , unsigned( d.W ) } );
+ if( d.week )
+  uints.push_back( { "WeekLength" , d.week } );
  auto tub = new_unit_gen( true , d.T , vecs , dbls ,
                           { { "InitUpDownTime" , d.initUD } } , uints ,
                           d.bands );
@@ -16708,9 +16720,11 @@ static std::string describe( const NURules & d )
    << ", min up/down " << d.minUp << "/" << d.minDown << ", tauM "
    << d.modT << " (init " << d.initMod << "), L " << d.L << ", Bv " << d.Bv
    << ", day " << d.day << " C/V/A " << d.C << "/" << d.V << "/" << d.A
-   << ", stab. ramps " << d.mru << "/" << d.mrd << ", down cost " << d.downc;
+   << ", stab. ramps " << d.mru << "/" << d.mrd << ", down cost " << d.downc
+   << ", start cost " << d.scost << ", week " << d.week << " W " << d.W;
  if( d.thr >= 0 )
-  s << ", deep " << d.thr << "/" << d.grad << "/" << d.dcost;
+  s << ", deep " << d.thr << "/" << d.grad << "/" << d.dcost << " count "
+    << d.once;
  if( ! d.bands.empty() )
   s << ", bands " << d.bands[ 0 ] << "/" << d.bands[ 1 ];
  if( ! d.av.empty() )
@@ -16783,6 +16797,20 @@ static NURules random_rules( int i , bool basic )
   d.lin[ t ] = rnd( -3 , 3 );
   d.cnst[ t ] = rnd( -60 , 20 );
   d.suc[ t ] = rnd( 0 , 30 );
+  }
+ // the rules of the weeks, of the cost of a downward modulation and of the
+ // deep decreases counted once per modulation, drawn last, so that the data
+ // above are those of the same seed without them
+ if( ! basic ) {
+  if( rnd( 0 , 2 ) == 0 )
+   d.scost = rnd( 1 , 4 );
+  if( ( d.thr >= 0 ) && ( d.L > 1 ) && rnd( 0 , 1 ) )
+   d.once = 1;
+  if( d.day && ( rnd( 0 , 2 ) == 0 ) ) {
+   d.W = rnd( 0 , 2 );
+   if( rnd( 0 , 1 ) )
+    d.week = d.day * unsigned( rnd( 1 , 2 ) );
+   }
   }
  return( d );
  }
@@ -17130,6 +17158,109 @@ static void check_rules_forms( const NURules & d , const std::string & what ,
  }
 
 /*--------------------------------------------------------------------------*/
+/// every formulation of the rules on the data d [see check_rules_forms()],
+/// after checking that the DP finds the known optimum opt
+
+static void check_rules_value( const NURules & d , double opt ,
+                               const std::string & what )
+{
+ auto ref = new_rules_NU( d );
+ generate_from_file( ref , "TUBCfg-T.txt" );
+ const double dpv = rules_DP_value( ref );
+ delete ref;
+ check( close( dpv , opt ) , what + ": the DP gives " + str( dpv ) +
+        " instead of " + str( opt ) );
+ check_rules_forms( d , what , d.T <= 6 );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The rules of NuclearUnitBlock added after the first ones, on cases whose
+ * optimum is known, with every formulation against the DP:
+ *
+ * - a unit off before the horizon worth on at 0 and 2 only (-10 each, +20
+ *   at 1 and 3), two days of two instants with a start-up each: two
+ *   start-ups, -20, unless a week of the four instants allows one, -10,
+ *   whether the week is given or is the default seven days;
+ *
+ * - the default week of seven days of one instant: a unit worth on at 0
+ *   and at 7 only starts up twice with one start-up per week, -20;
+ *
+ * - a unit on at 50, worth a low output (cost 1 per MW, -100 per instant
+ *   on), which a downward modulation of three steps of 15 brings to 5:
+ *   outputs 35, 20, 5, 5, 65 - 400 = -335, plus three deep decreases (a
+ *   decrease by more than 10 to below 40) of cost 5 each, -320, or one if
+ *   they are counted once per modulation, -330;
+ *
+ * - a unit on at 50 whose output is worth 2 at instant 1 and costs 1
+ *   elsewhere: a downward step at 0 and a modulation of two steps at 2, 3
+ *   give 35 - 70 + 20 + 5 + 5 + 5 = 0, -600, while one modulation of
+ *   three steps gives 15, -585; a cost of 20 per downward modulation makes
+ *   the latter better, -565. */
+
+static void check_new_rules_cases( void )
+{
+ NURules w;
+ w.T = 4;
+ w.initUD = -5;
+ w.minP = 10;
+ w.maxP = 50;
+ w.su = w.sd = 50;
+ w.mru = w.mrd = 0;
+ w.lin.assign( w.T , 0 );
+ w.cnst = { -10 , 20 , -10 , 20 };
+ w.suc.assign( w.T , 0 );
+ w.day = 2;
+ w.V = 1;
+ check_rules_value( w , -20 , "new rules, a start-up per day" );
+ w.W = 1;
+ w.week = 4;
+ check_rules_value( w , -10 , "new rules, a start-up per week of 4" );
+ w.week = 0;
+ check_rules_value( w , -10 , "new rules, a start-up per default week" );
+
+ NURules k = w;
+ k.T = 9;
+ k.day = 1;
+ k.V = -1;
+ k.W = 1;
+ k.week = 0;
+ k.cnst = { -10 , 20 , 20 , 20 , 20 , 20 , 20 , -10 , 20 };
+ k.lin.assign( k.T , 0 );
+ k.suc.assign( k.T , 0 );
+ check_rules_value( k , -20 , "new rules, two default weeks" );
+
+ NURules q;
+ q.T = 4;
+ q.initP = 50;
+ q.minP = 5;
+ q.maxP = 50;
+ q.ru = q.rd = 15;
+ q.su = q.sd = 50;
+ q.mru = q.mrd = 0;
+ q.L = 3;
+ q.modT = 2;
+ q.initMod = 2;
+ q.thr = 40;
+ q.grad = 10;
+ q.dcost = 5;
+ q.lin.assign( q.T , 1 );
+ q.cnst.assign( q.T , -100 );
+ check_rules_value( q , -320 , "new rules, deep decreases at each step" );
+ q.once = 1;
+ check_rules_value( q , -330 , "new rules, deep decreases once" );
+
+ NURules m = q;
+ m.T = 6;
+ m.thr = -1;
+ m.once = 0;
+ m.lin = { 1 , -2 , 1 , 1 , 1 , 1 };
+ m.cnst.assign( m.T , -100 );
+ check_rules_value( m , -600 , "new rules, no cost per modulation" );
+ m.scost = 20;
+ check_rules_value( m , -565 , "new rules, a cost per modulation" );
+ }
+
+/*--------------------------------------------------------------------------*/
 /* Every formulation of the operating rules (F0, F1, F1T, F2 and its
  * variants, F3a, F3b, F4, F5, F6 and, on the smallest data, F7) against
  * NuclearUnitExtDPSolver: the :MILPSolver has to find the optimum of the
@@ -17228,6 +17359,35 @@ static void test_nuclear_forms_DP( void )
  y.lin = { 3 , -3 , 3 , -3 , 3 , -3 };
  y.cnst = { -20 , 30 , -20 , 30 , -20 , 30 };
  check_rules_forms( y , "forms, daily limits" , true );
+
+ // the rules of the weeks, of the cost of a downward modulation and of the
+ // deep decreases counted once per modulation, on cases whose optimum is
+ // known [see check_rules_value()]
+ check_new_rules_cases();
+
+ // the new rules with the bands, and with the unit off before the horizon
+ NURules cb = c;          // bands, deep decreases once, a cost per modulation
+ cb.initP = 40;
+ cb.rd = 15;
+ cb.thr = 30;
+ cb.grad = 8;
+ cb.dcost = 2;
+ cb.downc = 1;
+ cb.scost = 2;
+ cb.once = 1;
+ cb.lin = { 3 , 3 , -1 , 2 , 2 , -2 };
+ check_rules_forms( cb , "forms, bands with the new rules" , true );
+ NURules ob = o;          // off before, bands, a start-up per week of a day
+ ob.rd = 15;
+ ob.thr = 30;
+ ob.grad = 8;
+ ob.dcost = 2;
+ ob.scost = 1;
+ ob.once = 1;
+ ob.L = 2;
+ ob.day = 3;
+ ob.W = 1;
+ check_rules_forms( ob , "forms, off before, bands, the new rules" , true );
 
  // the stability ramp down larger than the deep gradient: the
  // formulations by direction refuse the data, the others solve them
@@ -17679,6 +17839,133 @@ static void test_nuclear_forms_local_hull( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* A negative cost of the operating rules is refused by the three setters
+ * (Range and Subset), with std::logic_error and nothing changed, as in the
+ * data that are loaded, while a negative coefficient of the Objective, as
+ * the prices of a decomposition make it, is folded into the cost [see
+ * NuclearUnitBlock::check_rule_costs()]. */
+
+static void test_nuclear_rule_costs_negative( void )
+{
+ NURules d;
+ d.T = 4;
+ d.L = 2;
+ d.thr = 25;
+ d.downc = 1;
+ d.dcost = 2;
+ d.scost = 3;
+ d.lin.assign( d.T , 1 );
+ auto nub = new_rules_NU( d );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+
+ const std::vector< double > neg = { -1 };
+ using Setter = void ( NuclearUnitBlock::* )( Block::MF_dbl_sp , Range ,
+                                              ModParam , ModParam );
+ using SSetter = void ( NuclearUnitBlock::* )( Block::MF_dbl_sp , Subset && ,
+                                               bool , ModParam , ModParam );
+ const Setter r0 = & NuclearUnitBlock::set_down_modulation_costs;
+ const Setter r1 = & NuclearUnitBlock::set_deep_decrease_costs;
+ const Setter r2 = & NuclearUnitBlock::set_down_modulation_start_costs;
+ const SSetter s0 = & NuclearUnitBlock::set_down_modulation_costs;
+ const SSetter s1 = & NuclearUnitBlock::set_deep_decrease_costs;
+ const SSetter s2 = & NuclearUnitBlock::set_down_modulation_start_costs;
+ const std::vector< std::tuple< std::string , Setter , SSetter ,
+                    const std::vector< double > * > > setters = {
+  { "set_down_modulation_costs" , r0 , s0 ,
+    & nub->get_down_modulation_cost() } ,
+  { "set_deep_decrease_costs" , r1 , s1 , & nub->get_deep_decrease_cost() } ,
+  { "set_down_modulation_start_costs" , r2 , s2 ,
+    & nub->get_down_modulation_start_cost() } };
+
+ for( const auto & [ name , rs , ss , cost ] : setters ) {
+  const auto before = *cost;
+  auto refused = [ & ]( const std::function< void( void ) > & f ) {
+   try {
+    f();
+    }
+   catch( std::logic_error & e ) {
+    return( std::string( e.what() ).find( "NuclearUnitBlock::" + name +
+                                          ": " ) == 0 );
+    }
+   return( false );
+   };
+  check( refused( [ & ]() {
+          ( nub->*rs )( Block::MF_dbl_sp( neg ) , Range( 1 , 2 ) , eNoBlck ,
+                        eNoBlck ); } ) ,
+         "negative rule costs: " + name + " on a Range" );
+  check( refused( [ & ]() {
+          ( nub->*ss )( Block::MF_dbl_sp( neg ) , Subset{ 2 } , true ,
+                        eNoBlck , eNoBlck ); } ) ,
+         "negative rule costs: " + name + " on a Subset" );
+  check( *cost == before , "negative rule costs: " + name +
+         " changes the costs" );
+  }
+
+ // through the Objective, whose coefficient a decomposition may make
+ // negative: the coefficient of s^-_1 is folded into the cost as it is
+ auto of = static_cast< DQuadFunction * >(
+           static_cast< FRealObjective * >( nub->get_objective() )->
+                                                           get_function() );
+ bool thrown = false;
+ try {
+  DQuadFunction::Vec_FunctionValue c = { -1 };
+  Subset nms = { Index( of->is_active( nub->get_modulation_start_down() +
+                                       1 ) ) };
+  of->modify_linear_coefficients( std::move( c ) , std::move( nms ) ,
+                                  true );
+  }
+ catch( std::exception & ) {
+  thrown = true;
+  }
+ check( ( ! thrown ) && ( nub->get_down_modulation_start_cost()[ 1 ] == -1 ) ,
+        "negative rule costs: the Objective does not fold a negative one" );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The minimum up and down times changed with the DP attached [see
+ * ThermalUnitBlock::set_min_up_down_time()] space the start-ups that the
+ * labels count: a unit off before the horizon, worth on at the even
+ * instants (-10) and off at the odd ones (+20), with two start-ups a day
+ * of 8 instants. With minimum times of 4 it stays off (0); with 1 it
+ * starts up twice (-20), and not four times, as it would if the DP still
+ * spaced the start-ups by 8 instants and took the limit as not binding. */
+
+static void test_nuclear_min_up_down_rules( void )
+{
+ NURules d;
+ d.T = 8;
+ d.initUD = -5;
+ d.minUp = d.minDown = 4;
+ d.su = d.sd = 50;
+ d.mru = d.mrd = 0;
+ d.day = 8;
+ d.V = 2;
+ d.lin.assign( d.T , 0 );
+ d.suc.assign( d.T , 0 );
+ for( Index t = 0 ; t < d.T ; ++t )
+  d.cnst.push_back( t % 2 ? 20 : -10 );
+
+ for( const auto & sn : NUCLEAR_DP ) {
+  auto nub = new_rules_NU( d );
+  auto slv = new_DP( sn );
+  nub->register_Solver( slv );
+  const auto what = "min up/down times of the rules, " + sn;
+  auto value = [ & ]() {
+   return( ( slv->compute() == Solver::kOK ) ? slv->get_ub()
+                                             : std::nan( "" ) );
+   };
+  double v = value();
+  check( close( v , 0 ) , what + ": " + str( v ) + " instead of 0" );
+  nub->set_min_up_down_time( 1 , 1 );
+  v = value();
+  check( close( v , -20 ) , what + ": " + str( v ) + " instead of -20" );
+  nub->unregister_Solver( slv , true );
+  delete nub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The data changed after the generation in each formulation of the rules:
  * MaxPower and Availability at an instant, InitialPower (in its band), the
  * stability ramps, the costs of the downward steps and of the deep
@@ -17701,6 +17988,8 @@ static void test_nuclear_forms_setters( void )
  d.grad = 6;
  d.dcost = 1;
  d.downc = 1;
+ d.scost = 1;
+ d.once = 1;
  d.day = 3;
  d.C = 1;
  d.lin = { 3 , -2 , 4 , -3 , 2 , -1 };
@@ -17708,7 +17997,7 @@ static void test_nuclear_forms_setters( void )
 
  std::vector< double > mp = { 40 } , avl = { 0.8 } , ip = { 32 } ,
                        mru = { 4 } , mrd = { 1 } , dc = { 2 } , ddc = { 3 } ,
-                       lin = { -4 };
+                       sc = { 4 } , lin = { -4 };
 
  for( const auto & f : NU_FORMS ) {
   const auto what = "setters, " + f.first;
@@ -17724,6 +18013,13 @@ static void test_nuclear_forms_setters( void )
    bsc->clear();
    nub->get_registered_solvers().front()->compute();
    }
+  // the DP Solvers attached before the changes, which they hear of
+  std::vector< Solver * > dps;
+  for( const auto & sn : NUCLEAR_DP ) {
+   dps.push_back( new_DP( sn ) );
+   nub->register_Solver( dps.back() );
+   dps.back()->compute();
+   }
 
   try {
    nub->set_maximum_power( Block::MF_dbl_sp( mp ) , Range( 2 , 3 ) );
@@ -17733,7 +18029,23 @@ static void test_nuclear_forms_setters( void )
    nub->set_modulation_ramp_down( Block::MF_dbl_sp( mrd ) , Range( 3 , 4 ) );
    nub->set_down_modulation_costs( Block::MF_dbl_sp( dc ) , Range( 0 , 1 ) );
    nub->set_deep_decrease_costs( Block::MF_dbl_sp( ddc ) , Range( 5 , 6 ) );
+   nub->set_down_modulation_start_costs( Block::MF_dbl_sp( sc ) ,
+                                         Subset{ 4 } , true );
    nub->set_linear_term( Block::MF_dbl_sp( lin ) , Range( 2 , 3 ) );
+   // the cost of a downward modulation at 1 through the Objective, which
+   // folds it into the datum [see NuclearUnitBlock::objective_tail_change()]
+   if( auto x = nub->get_modulation_start_down() ) {
+    auto of = static_cast< DQuadFunction * >( static_cast< FRealObjective * >(
+                                    nub->get_objective() )->get_function() );
+    DQuadFunction::Vec_FunctionValue c = { 5 };
+    Subset nms = { Index( of->is_active( x + 1 ) ) };
+    of->modify_linear_coefficients( std::move( c ) , std::move( nms ) ,
+                                    true );
+    }
+   else
+    nub->set_down_modulation_start_costs(
+                    Block::MF_dbl_sp( std::vector< double >{ 5 } ) ,
+                    Range( 1 , 2 ) );
    }
   catch( std::exception & e ) {
    check( false , what + ": a change throws " + e.what() );
@@ -17744,13 +18056,15 @@ static void test_nuclear_forms_setters( void )
   {
    std::vector< double > MP( d.T , d.maxP ) , AV( d.T , 1 ) ,
                          MRU( d.T , 2 ) , MRD( d.T , 2 ) , DC( d.T , 1 ) ,
-                         DDC( d.T , 1 );
+                         DDC( d.T , 1 ) , SC( d.T , 1 );
    MP[ 2 ] = 40;
    AV[ 4 ] = 0.8;
    MRU[ 1 ] = 4;
    MRD[ 3 ] = 1;
    DC[ 0 ] = 2;
    DDC[ 5 ] = 3;
+   SC[ 4 ] = 4;
+   SC[ 1 ] = 5;
    ref->set_maximum_power( Block::MF_dbl_sp( MP ) , Range( 0 , d.T ) );
    ref->set_availability( Block::MF_dbl_sp( AV ) , Range( 0 , d.T ) );
    ref->set_initial_power( Block::MF_dbl_sp( ip ) , Range( 0 , 1 ) );
@@ -17758,6 +18072,8 @@ static void test_nuclear_forms_setters( void )
    ref->set_modulation_ramp_down( Block::MF_dbl_sp( MRD ) , Range( 0 , d.T ) );
    ref->set_down_modulation_costs( Block::MF_dbl_sp( DC ) , Range( 0 , d.T ) );
    ref->set_deep_decrease_costs( Block::MF_dbl_sp( DDC ) , Range( 0 , d.T ) );
+   ref->set_down_modulation_start_costs( Block::MF_dbl_sp( SC ) ,
+                                         Range( 0 , d.T ) );
    ref->set_linear_term( Block::MF_dbl_sp( lin ) , Range( 2 , 3 ) );
    }
   generate_from_file( ref , f.second );
@@ -17765,6 +18081,15 @@ static void test_nuclear_forms_setters( void )
   check( diff.empty() , what + ": the rows are not those of the new data, " +
          diff );
   const double dpv = rules_DP_value( ref );
+
+  // the DP Solvers attached before the changes find the new optimum
+  for( std::size_t k = 0 ; k < dps.size() ; ++k ) {
+   const auto st = dps[ k ]->compute();
+   check( ( st == Solver::kOK ) && close( dps[ k ]->get_ub() , dpv ) ,
+          what + ": " + NUCLEAR_DP[ k ] + " attached before gives " +
+          str( dps[ k ]->get_ub() ) + " instead of " + str( dpv ) );
+   nub->unregister_Solver( dps[ k ] , true );
+   }
 
   if( have ) {
    auto milp = nub->get_registered_solvers().front();
@@ -21701,6 +22026,8 @@ int main( int argc , char ** argv )
   test_thermal_initial_power_refused();
   test_thermal_is_feasible_fix_to_max();
   test_nuclear_rule_costs_unordered();
+  test_nuclear_rule_costs_negative();
+  test_nuclear_min_up_down_rules();
   test_reactive_injection_bounds_on();
   test_ac_no_angle_bounds();
   test_ac_angle_bounds_matpower();

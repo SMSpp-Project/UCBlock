@@ -291,6 +291,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The preset `--edf` of `json2nc4.jl` allows 2 deep decreases a day
+  instead of 1 (`DeepDecreasesPerDay`, as EDF confirmed), everything else
+  of the preset unchanged; the instances made with it (`1UC_Data/nuclear`
+  x1, base, cyc and w2, and `UC_singlebus-nuclear`) are generated again.
+- The rows (68) of `NuclearUnitBlock`, of the deep decrease done in a
+  downward modulation (`DeepDecreaseCount` 1), have the row
+  h_t <= sum_{k=t-L^M+1}^{t-1} delta_k for t >= L^M: the deep decrease a
+  modulation has had is in its last L^M - 1 instants, and without the row
+  the continuous relaxation carried the deep decrease of a modulation into
+  the next one (a gap of 0.5 against 5.5 on a unit of six instants); with
+  L^M = 2 the row is h_t <= delta_{t-1} and the recursion
+  h_t <= h_{t-1} + delta_{t-1} is not written for t >= 2. Where the starts
+  s^-_t of the downward modulations exist, h_t <= d_t - s^-_t replaces
+  h_t <= d_t and h_t <= d_{t-1}. In the rows (70) the big-M of the decrease
+  is min{ P^mx_t , max{ Delta^+_t , P^su_t } }, the largest increase of
+  the output, instead of P^mx_t, and delta_t <= 0 where the ramp down does
+  not exceed the gradient, as in the split of F2 and in the dynamic
+  programs. With MaxModulationLength 1 the start of a downward modulation
+  is s^-_t >= d_t, stronger in the relaxation than (14').
+- A deep decrease of `NuclearUnitBlock` is read on the closure of its
+  strict conditions, as the dynamic programs and the formulations already
+  did, and the Doxygen says so: a step whose decrease equals the gradient,
+  or whose output equals the threshold, may be counted or not, the model
+  having the infimum of the strict one, attained; every strictly deep step
+  is counted and paid, with `DeepDecreaseCount` 1 once in its modulation.
+- `NuclearRules` sets the counter of the deep decreases of a label to 0
+  when it can no longer bind in the day (no deep decrease can happen any
+  more, or there is room for one at every instant left), keeps the counter
+  of the modulations at min{ n^M , 1 } in the middle of a modulation when
+  it cannot bind, so that a stable label still dominates it, and lets a
+  stable label dominate one in the middle of a downward modulation, when
+  the downward modulations have a cost, up to the offset c^{s-}_{t+1}
+  (`label_dominance()`, `label_offset()`, read by `prune_states()` of
+  `ThermalUnitDPSolverBase`); the cost of a move is that of its tag
+  (`tag_cost()`), computed in one place.
+- `ThermalUnitDPSolverBase::get_var_solution()` releases the lock of the
+  `Block` however it ends, by `WriteUnlock`, which
+  `NuclearUnitRules::get_var_solution()` uses too.
+
 - The `DeepDecreaseGradient` of `NuclearUnitBlock` may be 0 (no condition
   on the speed of the decrease), and the rows (32) of the tight rules are
   written also where it equals the stability ramp; `NuclearRules` does not
@@ -641,6 +680,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- the commented-out `add_Modification()` and `guts_of_add_Modification()`
+  of `NuclearUnitBlock`
+
 - the bound of the completion of `NuclearUnitExtDPSolver` on a grid of the
   output (a relaxation of the rules computed backwards from the instant
   with more than 256 states), whose work the cost-to-go per label already
@@ -659,6 +701,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ThermalUnitExtDPSolver`, which wrote on `std::cerr`
 
 ### Fixed
+
+- The setters of the costs of the operating rules of `NuclearUnitBlock`
+  (`set_down_modulation_costs()`, `set_deep_decrease_costs()`,
+  `set_down_modulation_start_costs()`) refuse a negative cost by
+  `std::invalid_argument`, a `std::logic_error`, naming the method and
+  changing nothing, as the netCDF input already did: s^-_t and delta_t are
+  bounded only from below, and a negative cost made the MILP differ from
+  the dynamic programs. A coefficient changed in the `Objective`
+  (`objective_tail_change()`) is still folded in whatever its sign, since
+  the prices of a decomposition make it negative (`PrimalProximalHeur` and
+  `LagrangianDualRelaxationSolver` on `smspp_nuclear_rules.nc`), and the
+  dynamic programs are then the exact solvers of the unit.
+- `NuclearUnitRules` takes the new minimum up and down times of
+  `ThermalUnitBlock::set_min_up_down_time()`, which space the start-ups in
+  `NuclearRules::canon()`: with the old ones the counters of the start-ups
+  of the day and of the week could be dropped while still binding.
+
 
 - The changes of the costs of the downward steps and of the deep decreases
   of `NuclearUnitBlock` are issued as `NuclearUnitBlockMod`, which the

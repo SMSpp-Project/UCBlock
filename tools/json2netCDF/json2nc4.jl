@@ -874,14 +874,14 @@ Options (--nuclear-single only):
 
 # the operating rules of the preset --edf, those of a nuclear unit of EDF:
 # a stable output for 8 instants (2 hours at 15 minutes) after a modulation,
-# whose length only the ramps and the bands set, 4 modulations and 1 deep
-# decrease a day, the deep decreases below 45% of MaxPower whatever their
+# whose length only the ramps and the bands set, 4 modulations and 2 deep
+# decreases a day, the deep decreases below 45% of MaxPower whatever their
 # speed and counted once per modulation, 1 start-up a week, 3 instants of
 # stability after a start-up and the bands of the reserve; ModulationTime 9
 # and a modulation ramp of 0 are set in main()
 const EDF_RULES = (mod_length = 0, stab_start = 3, bands = -1.0,
                    day_length = 96, mods_per_day = 4, deep = true,
-                   deeps_per_day = 1, deep_pn = 0.45, deep_grad = 0.0,
+                   deeps_per_day = 2, deep_pn = 0.45, deep_grad = 0.0,
                    deep_count = 1, starts_per_week = 1)
 
 function main()

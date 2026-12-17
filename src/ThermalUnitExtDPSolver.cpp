@@ -673,13 +673,15 @@ void ThermalUnitExtDPSolver::run_DP( void )
    return( tau_j >= mut );
   return( ! ( ( tau_j < tau_i ) && ( tau_j < mut ) ) );
   };
+ // whether label a dominates label b with no offset [see
+ // label_dominance()], in the cache that prune_states() shares
  const auto ldom = [ & ]( Index a , Index b ) {
   if( m_ldom_g.empty() )
-   return( label_dominates( a , b ) );
+   return( label_dominance( a , b ) == 1 );
   signed char & d = m_ldom_g[ std::size_t( a ) * NL + b ];
   if( d < 0 )
-   d = label_dominates( a , b ) ? 1 : 0;
-  return( d > 0 );
+   d = static_cast< signed char >( label_dominance( a , b ) );
+  return( d == 1 );
   };
  auto prune = [ & ]( Index t , std::vector< PQFun > & v_F ,
                      std::vector< Index > & v_tau ,
@@ -698,7 +700,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
   // predecessors did at the end of the pruning at t - 1, i.e., neither
   // removes nor trims the other (a state is only restricted afterwards as
   // the dominating one, which changes nothing), unless the one that may be
-  // dominated is trimmed in the meantime
+  // dominated is trimmed in the meantime; the predecessors are those of a
+  // domination with no offset, which could change from an instant to the
+  // next one
   m_carried.assign( v_F.size() , 0 );
   for( std::size_t i = 0 ; t && ( i < v_F.size() ) ; ++i ) {
    const auto & lk = v_link[ i ];
@@ -724,7 +728,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
 		 v_on[ i ] = { m.first , m.second };
 		 m_shrunk[ i ] = 1; } ,
 		m_prune , m_ldom_g.empty() ? nullptr : & m_ldom_g , NL ,
-		0.0 , cnt ,
+		0.0 , label_offset( t ) , cnt ,
 		[ & ]( std::size_t j , std::size_t i ) {
 		 if( ( j >= nc ) || ( i >= nc ) || ( ! m_carried[ j ] ) ||
 		     ( ! m_carried[ i ] ) || m_shrunk[ i ] ||
