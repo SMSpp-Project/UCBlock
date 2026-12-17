@@ -366,7 +366,11 @@ namespace SMSpp_di_unipi_it
  *
  * <b>Bounding.</b> If intBoundPrune is nonzero the graph is searched as in a
  * branch-and-bound: the economic dispatches of the nodes that cannot be on
- * an optimal path are not solved, or are stopped. Let
+ * an optimal path are not solved, or are stopped. The bounds below, the
+ * stopping rule of the economic dispatches and the proof that the result
+ * is that of intBoundPrune = 0 are our own construction on the graph of
+ * Frangioni and Gentile (2006); the best-first search that uses them is A*
+ * with \f$ h \f$ as its heuristic. Let
  * \f[
  *   \underline{c}_t = \min\bigl\{ \, a_t p^2 + b_t p + g_t( p , \min\{ p -
  *     P^{mn}_t , P^{mx}_t - p \} ) \, : \, P^{mn}_t \leq p \leq P^{mx}_t
@@ -576,20 +580,30 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   strAStarScheme = strLastAlgPar ,  ///< the best-first search of
                                     ///< intBoundPrune = 2
   /**< The search of intBoundPrune = 2 [see the class comment], by its name:
-   * "astar" is A*, which expands one node at a time; "batch" (the default)
+   * "astar" is the A* of P.E. Hart, N.J. Nilsson, B. Raphael, "A formal
+   * basis for the heuristic determination of minimum cost paths", IEEE
+   * Transactions on Systems Science and Cybernetics 4(2), 100-107, 1968,
+   * doi:10.1109/TSSC.1968.300136, which expands one node at a time, with
+   * the heuristic h of the class comment; "batch" (the default)
    * is the batch A*, which takes at each step the nodes of least bound up
    * to a fixed number and expands them at once on the pool of threads of
    * the Solver, with the result and the counters of the search whatever the
-   * threads; "hda" is the hash distributed A*, each node expanded by the
-   * thread that its hash assigns it to; "farm" is a master that hands the
-   * nodes to the other threads, which expand them, and "kbfs" the same by
-   * synchronous rounds. The threads are those of intMaxThread, the caller
-   * included (the master among them), and with intMaxThread 1, or a time
-   * horizon below intParMinN, the search is A*. The value and the schedule
-   * are the same for all; "hda" and "farm" may expand different nodes from
-   * one run to the next, and only "astar" and "batch"
-   * drop the dominated on nodes of a unit with labels [see dominated()].
-   * The name of another search makes set_par() throw
+   * threads; "hda" is the hash distributed A* of A. Kishimoto, A.
+   * Fukunaga, A. Botea, "Scalable, parallel best-first search for optimal
+   * sequential planning", ICAPS 2009, 201-208,
+   * doi:10.1609/icaps.v19i1.13350, each node expanded by the thread that
+   * its hash assigns it to; "farm" is a master that hands the nodes to the
+   * other threads, which expand them, and "kbfs" the same by synchronous
+   * rounds, i.e., the K-best-first search of A. Felner, S. Kraus, R.E.
+   * Korf, "KBFS: K-best-first search", Annals of Mathematics and Artificial
+   * Intelligence 39(1-2), 19-39, 2003, doi:10.1023/A:1024452529781, with K
+   * the number of the nodes handed out in a round. The threads are those
+   * of intMaxThread, the caller included (the master among them), and with
+   * intMaxThread 1, or a time horizon below intParMinN, the search is A*.
+   * The value and the schedule are the same for all; "hda" and "farm" may
+   * expand different nodes from one run to the next, and only "astar" and
+   * "batch" drop the dominated on nodes of a unit with labels [see
+   * dominated()]. The name of another search makes set_par() throw
    * std::invalid_argument. */
   strLastAlgParTUDPS  ///< 1st allowed new string parameter for derived
                       ///< classes

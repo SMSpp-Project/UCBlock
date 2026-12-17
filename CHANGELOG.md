@@ -324,6 +324,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at each instant (`pieces_at`), and the number of these states is the size
   of their links, which are kept
 
+- the Doxygen of `ThermalUnitDPSolver` cites the searches of
+  `strAStarScheme` (A* of Hart, Nilsson and Raphael, the hash distributed
+  A* of Kishimoto, Fukunaga and Botea, the K-best-first search of Felner,
+  Kraus and Korf for "kbfs") and says that the bounds of `intBoundPrune`,
+  the stopping of the economic dispatches and the proof of exactness are
+  our construction on the graph of Frangioni and Gentile; that of
+  `OTSNetworkBlock` cites the Optimal Transmission Switching of Fisher,
+  O'Neill and Ferris, whose big-M model is its standard formulation
+
 - the caps of the runs of `NuclearUnitBlock` (bit RunReach) carry every
   maximum power met along a run to its other instants, by the largest
   increase that the rules allow from an on-state with any label and by the
@@ -655,6 +664,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of `NuclearUnitBlock` are issued as `NuclearUnitBlockMod`, which the
   dynamic programming Solvers of the unit read, rather than as
   `ThermalUnitBlockMod`, which they did not take as a change of the costs.
+
+- the documentation of the factory of `NetworkBlock::NetworkData` no
+  longer tells to register a class name with parentheses by
+  `SMSpp_insert_in_factory_cpp_0`, which pastes the name into that of its
+  force-load function, but points to the `_t` macros for a template
+
 - `NuclearUnitExtDPSolver` with `intWCtg` 2 no longer misses the optimum
   of a nuclear unit after some rounds of changes of its costs (by 2.4e-4
   on a unit of 48 instants): the sliding minimum of the dynamic
