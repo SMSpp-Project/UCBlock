@@ -291,6 +291,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `HydroUnitBlock` generates only the active power of the arcs whose flow is
+  proportional to it, only the flow of the spillways, and neither for the arcs
+  where both are 0 (see `generate_abstract_variables()`); the problem is
+  equivalent. `get_flow_rate()` and `get_active_power()` return `nullptr` for
+  a Variable that is not there, and the new `get_flow_rate_value()` and
+  `set_flow_rate_value()` read and write the flow in any case. The groups
+  `f_hydro`, `p_hydro`, `ActivePower_HydroUnit` and `FlowRateBounds_HydroUnit`
+  are now `std::vector< std::vector< > >` indexed by arc and instant.
+- `UnitBlockSolution::read()` skips the generators without active power, as
+  `write()` does.
 - The `DeepDecreaseGradient` of `NuclearUnitBlock` may be 0 (no condition
   on the speed of the decrease), and the rows (32) of the tight rules are
   written also where it equals the stability ramp; `NuclearRules` does not

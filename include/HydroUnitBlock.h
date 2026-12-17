@@ -33,6 +33,8 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <numeric>
+
 #include "ColVariable.h"
 
 #include "FRowConstraint.h"
@@ -443,7 +445,8 @@ class HydroUnitBlock : public UnitBlock
 /*--------------------------------------------------------------------------*/
  /// generate the abstract variables of the HydroUnitBlock
  /** The HydroUnitBlock has the following groups of Variable, all of them
-  * boost::multi_array< ColVariable , 2 > but the last one:
+  * boost::multi_array< ColVariable , 2 > but the flows and the active powers,
+  * each a std::vector< std::vector< ColVariable > >, and the last one:
   *
   * - the volumes \f$ v^{hy}_{n,t} \geq 0 \f$, indexed [ n ][ t ], group
   *   "v_hydro";
@@ -469,7 +472,29 @@ class HydroUnitBlock : public UnitBlock
   *
   * - the deviations \f$ \delta^{rs}_t \geq 0 \f$ from the reference schedule,
   *   a std::vector< ColVariable > indexed by \f$ t \f$, group
-  *   "v_absh_refschd", only if "ReferenceSchedule" is provided. */
+  *   "v_absh_refschd", only if "ReferenceSchedule" is provided.
+  *
+  * If the unit has no reserve Variable, an arc has only the Variable that
+  * the data and the other one do not already give, the entry of the group
+  * being otherwise an empty vector:
+  *
+  * - an arc whose flow and power are both bounded to 0 at every instant has
+  *   neither Variable;
+  *
+  * - a spillway (a single piece with \f$ \rho^{hy} = P^{hy} = 0 \f$) whose
+  *   power is bounded to 0 at every instant has only the flow;
+  *
+  * - an arc with a single piece, \f$ \rho^{hy} > 0 \f$ and \f$ P^{hy} = 0
+  *   \f$, which is a pump, or a turbine with the equality in place of (7)
+  *   of generate_abstract_constraints(), has only the active power, the flow
+  *   being \f$ f_{t,l} = p^{ac}_{t,l} / \rho^{hy} \f$. The flow is kept if
+  *   at some instant the bounds on the power and \f$ \rho^{hy} \f$ times
+  *   those on the flow have no value in common.
+  *
+  * If "DeltaRampUp" or "DeltaRampDown" is provided, every arc has the flow,
+  * which the ramps bound, and only the second case applies. The accessors
+  * of a Variable that is not there return nullptr, and get_flow_rate_value()
+  * gives the value of the flow in any case. */
 
  void generate_abstract_variables( Configuration * stvv = nullptr ) override;
 
@@ -487,6 +512,9 @@ class HydroUnitBlock : public UnitBlock
   * for the reserve and "PrimaryRho" (respectively, "SecondaryRho") is
   * provided, and a term with a reserve that does not exist is absent from
   * the rows below.
+  * An arc without both the flow and the active power (see
+  * generate_abstract_variables()) has no rows (7) and (8); in (12) its flow
+  * is \f$ p^{ac}_{t,l} / \rho^{hy} \f$, or is absent if it is 0.
   *
   * - Power and reserves (MaxPowerPrimarySecondary_Const and
   *   MinPowerPrimarySecondary_Const, both boost::multi_array<
@@ -511,8 +539,10 @@ class HydroUnitBlock : public UnitBlock
   *     \qquad t \in \mathcal{T} , \; l \in \mathcal{L}^{hy}
   *     \tag{14}
   *   \f]
-  *   (ActivePower_Bound_Const, boost::multi_array< BoxConstraint , 2 >
-  *   indexed [ t ][ l ], group "ActivePower_HydroUnit"). Besides, the sign
+  *   (ActivePower_Bound_Const, a std::vector< std::vector< BoxConstraint > >
+  *   indexed [ l ][ t ], group "ActivePower_HydroUnit"), restricted to
+  *   \f$ [ \rho^{hy} F^{mn}_{t,l} , \rho^{hy} F^{mx}_{t,l} ] \f$ if the arc
+  *   has no flow Variable. Besides, the sign
   *   of \f$ p^{ac}_{t,l} \f$ is fixed by the Variable itself, nonnegative if
   *   \f$ P^{mn}_{t,l} \geq 0 \f$ and nonpositive if \f$ P^{mx}_{t,l} \leq 0
   *   \f$, and so is that of \f$ f_{t,l} \f$, nonnegative if
@@ -594,9 +624,9 @@ class HydroUnitBlock : public UnitBlock
   *   \f$ - f_{t,l} \geq 0 \f$; if the arc is idle,
   *   \f$ p^{ac}_{t,l} = f_{t,l} \f$, both being zero.
   *
-  * - Flow bounds (FlowRateBounds_Const, a boost::multi_array<
-  *   BoxConstraint , 2 > indexed [ t ][ l ], group
-  *   "FlowRateBounds_HydroUnit"):
+  * - Flow bounds (FlowRateBounds_Const, a std::vector< std::vector<
+  *   BoxConstraint > > indexed [ l ][ t ], group
+  *   "FlowRateBounds_HydroUnit"), for the arcs that have the flow:
   *   \f[
   *     F^{mn}_{t,l} \leq f_{t,l} \leq F^{mx}_{t,l}
   *     \qquad t \in \mathcal{T} , \; l \in \mathcal{L}^{hy} \; . \tag{9}
@@ -1257,15 +1287,11 @@ class HydroUnitBlock : public UnitBlock
   *                  get_number_generators() - 1).
   *
   * @return The array of ColVariable representing the active power of the
-  *         given \p generator. */
+  *         given \p generator, nullptr if it has none, its active power
+  *         being 0 [see generate_abstract_variables()]. */
 
  ColVariable * get_active_power( Index generator ) override {
-  if( generator < get_number_generators() ) {
-   const auto offset = generator * f_time_horizon;
-   if( offset < v_active_power.num_elements() )
-    return( v_active_power.data() + offset );
-   }
-  return( nullptr );
+  return( get_active_power( generator , 0 ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -1301,14 +1327,13 @@ class HydroUnitBlock : public UnitBlock
   *             between 0 and get_time_horizon() - 1).
   *
   * @return A pointer to the ColVariable representing the active power of the
-  *         given \p generator at the given \p time. */
+  *         given \p generator at the given \p time, nullptr if it has none
+  *         [see get_active_power( Index )]. */
 
  ColVariable * get_active_power( Index generator , Index time ) {
-  if( generator < get_number_generators() && time < f_time_horizon ) {
-   const auto offset = generator * f_time_horizon + time;
-   if( offset < v_active_power.num_elements() )
-    return( v_active_power.data() + offset );
-   }
+  if( ( generator < v_active_power.size() ) &&
+      ( time < v_active_power[ generator ].size() ) )
+   return( v_active_power[ generator ].data() + time );
   return( nullptr );
   }
 
@@ -1345,26 +1370,19 @@ class HydroUnitBlock : public UnitBlock
   *            get_number_generators() - 1).
   *
   * @return The array of ColVariable representing the flow rate along the
-  *         given \p arc. */
+  *         given \p arc, nullptr if it has none [see
+  *         get_flow_rate_value()]. */
 
  ColVariable * get_flow_rate( Index arc ) {
-  if( arc < get_number_generators() ) {
-   const auto offset = arc * f_time_horizon;
-   if( offset < v_flow_rate.num_elements() )
-    return( v_flow_rate.data() + offset );
-   }
-  return( nullptr );
+  return( get_flow_rate( arc , 0 ) );
   }
 
 /*--------------------------------------------------------------------------*/
  /// returns the const array of flow rate variables along the given \p arc
 
  const ColVariable * get_const_flow_rate( Index arc ) const {
-  if( arc < get_number_generators() ) {
-   const auto offset = arc * f_time_horizon;
-   if( offset < v_flow_rate.num_elements() )
-    return( v_flow_rate.data() + offset );
-   }
+  if( ( arc < v_flow_rate.size() ) && ( ! v_flow_rate[ arc ].empty() ) )
+   return( v_flow_rate[ arc ].data() );
   return( nullptr );
   }
 
@@ -1380,15 +1398,39 @@ class HydroUnitBlock : public UnitBlock
   *             between 0 and get_time_horizon() - 1).
   *
   * @return A pointer to the ColVariable representing the flow rate along the
-  *         given \p arc at the given \p time. */
+  *         given \p arc at the given \p time, nullptr if it has none [see
+  *         get_flow_rate( Index )]. */
 
  ColVariable * get_flow_rate( Index arc , Index time ) {
-  if( arc < get_number_generators() && time < f_time_horizon ) {
-   const auto offset = arc * f_time_horizon + time;
-   if( offset < v_flow_rate.num_elements() )
-    return( v_flow_rate.data() + offset );
-    }
+  if( ( arc < v_flow_rate.size() ) && ( time < v_flow_rate[ arc ].size() ) )
+   return( v_flow_rate[ arc ].data() + time );
   return( nullptr );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// returns the value of the flow along the given arc at the given time
+ /** The value is that of the flow Variable, or that of the active power
+  * divided by the "LinearTerm" if the arc has only the latter, or 0 if it has
+  * neither [see generate_abstract_variables()]. */
+
+ double get_flow_rate_value( Index arc , Index time ) const {
+  if( auto flow = get_const_flow_rate( arc ) )
+   return( flow[ time ].get_value() );
+  if( auto power = get_const_active_power( arc ) )
+   return( power[ time ].get_value() / get_first_linear_term( arc ) );
+  return( 0 );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// sets the value of the flow along the given arc at the given time
+ /** Sets the Variable that get_flow_rate_value() reads, be it the active
+  * power; nothing is done if there is none. */
+
+ void set_flow_rate_value( Index arc , Index time , double value ) {
+  if( auto flow = get_flow_rate( arc , time ) )
+   flow->set_value( value );
+  else if( auto power = get_active_power( arc , time ) )
+   power->set_value( value * get_first_linear_term( arc ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -1841,6 +1883,47 @@ class HydroUnitBlock : public UnitBlock
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
 /*--------------------------------------------------------------------------*/
 
+ /// returns the index of the first piece of the given \p arc
+
+ Index get_first_piece( Index arc ) const {
+  return( v_NumberPieces.empty()
+	     ? arc
+	     : std::accumulate( v_NumberPieces.begin() ,
+				v_NumberPieces.begin() + arc , Index( 0 ) ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// returns the "LinearTerm" of the first piece of the given \p arc
+
+ double get_first_linear_term( Index arc ) const {
+  return( v_LinearTerm.empty() ? 1 : v_LinearTerm[ get_first_piece( arc ) ] );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// returns true if the given \p arc has only one piece
+
+ bool is_single_piece( Index arc ) const {
+  return( v_NumberPieces.empty() || ( v_NumberPieces[ arc ] == 1 ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// returns true if the \p arc has only one piece, with no "ConstantTerm"
+
+ bool is_linear_arc( Index arc ) const {
+  return( is_single_piece( arc ) &&
+	   ( v_ConstTerm.empty() ||
+	     ( v_ConstTerm[ get_first_piece( arc ) ] == 0 ) ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// tells which arcs have the equality in place of (7) when they are turbines
+ /** Returns a vector whose entry is true for the arcs that, at the instants at
+  * which they are turbines, have the equality in place of the inequality (7)
+  * of generate_abstract_constraints(), which says when this happens. */
+
+ std::vector< bool > get_equality_arcs( void ) const;
+
+/*--------------------------------------------------------------------------*/
  /// verify whether the data in this HydroUnitBlock is consistent
  /** This function checks whether the data in this HydroUnitBlock is
   * consistent, with the notation of deserialize(), and throws an exception
@@ -1989,11 +2072,11 @@ class HydroUnitBlock : public UnitBlock
  /// the matrix of volumetric variables
  boost::multi_array< ColVariable , 2 > v_volumetric;
 
- /// the matrix of flow rate variables
- boost::multi_array< ColVariable , 2 > v_flow_rate;
+ /// the flow rate variables, [ arc ][ t ], empty for an arc without them
+ std::vector< std::vector< ColVariable > > v_flow_rate;
 
- /// the active power variables
- boost::multi_array< ColVariable , 2 > v_active_power;
+ /// the active power variables, [ arc ][ t ], empty for an arc without them
+ std::vector< std::vector< ColVariable > > v_active_power;
 
  /// the reactive power variables
  boost::multi_array< ColVariable , 2 > v_reactive_power;
@@ -2026,14 +2109,15 @@ class HydroUnitBlock : public UnitBlock
 
  /// flow to active power function constraints
  /** FlowActivePower_Const[ t ][ l ] has a row for each piece of arc l if it
-  * is a turbine at time t, and a single row otherwise. */
+  * is a turbine at time t, and a single row otherwise; it has none if arc l
+  * has not both the flow and the active power variables. */
  boost::multi_array< std::vector< FRowConstraint > , 2 > FlowActivePower_Const;
 
  /// not generated, the bounds on the power being ActivePower_Bound_Const
  boost::multi_array< FRowConstraint , 2 > ActivePowerBounds_Const;
 
- /// active power bounds when the unit produces no reserve
- boost::multi_array< BoxConstraint , 2 > ActivePower_Bound_Const;
+ /// active power bounds when the unit produces no reserve, [ arc ][ t ]
+ std::vector< std::vector< BoxConstraint > > ActivePower_Bound_Const;
 
  /// the reactive power bound constraints
  boost::multi_array< BoxConstraint , 2 > ReactivePower_Bound_Const;
@@ -2047,8 +2131,8 @@ class HydroUnitBlock : public UnitBlock
  /// the water balance constraints (12), indexed [ t ][ n ]
  boost::multi_array< FRowConstraint , 2 > FinalVolumeReservoir_Const;
 
- /// flow rate bounds constraints
- boost::multi_array< BoxConstraint , 2 > FlowRateBounds_Const;
+ /// flow rate bounds constraints, [ arc ][ t ]
+ std::vector< std::vector< BoxConstraint > > FlowRateBounds_Const;
 
  /// volumetric bounds constraints
  boost::multi_array< BoxConstraint , 2 > VolumetricBounds_Const;

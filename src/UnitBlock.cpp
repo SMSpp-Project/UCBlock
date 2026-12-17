@@ -558,11 +558,10 @@ void UnitBlockSolution::read( const Block * block )
 
  if( ! v_active_power.empty() )
   // read the active power variables - - - - - - - - - - - - - - - - - - - -
-  for( Index i = 0 ; i < f_number_generators ; ++i ) {
-   auto APi = UB->get_const_active_power( i );
-   for( Index t = 0 ; t < f_time_horizon ; ++t )
-    v_active_power[ i ][ t ] = APi[ t ].get_value();
-   }
+  for( Index i = 0 ; i < f_number_generators ; ++i )
+   if( auto APi = UB->get_const_active_power( i ) )
+    for( Index t = 0 ; t < f_time_horizon ; ++t )
+     v_active_power[ i ][ t ] = APi[ t ].get_value();
 
  if( ! v_reactive_power.empty() )
   // read the active power variables - - - - - - - - - - - - - - - - - - - -
