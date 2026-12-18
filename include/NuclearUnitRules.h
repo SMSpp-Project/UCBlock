@@ -13,7 +13,9 @@
  * which enumerates the on-intervals, and NuclearUnitExtDPSolver out of
  * ThermalUnitExtDPSolver, which carries one value function per run-length
  * and label. The template is instantiated explicitly for these two Algo in
- * NuclearUnitRules.cpp.
+ * NuclearUnitRules.cpp. The labels and the moves themselves are those of
+ * NuclearRules [see NuclearRules.h], which the formulations of
+ * NuclearUnitBlock on the label graph share.
  *
  * <b>The model.</b> On top of the rows of ThermalUnitBlock, a
  * NuclearUnitBlock has the binary variables \f$ m_t \f$ (a modulation step at
@@ -46,14 +48,36 @@
  *   consecutive instants (DayLength, the whole horizon if 0), at most
  *   \f$ N^M \f$ modulations start (ModulationsPerDay), at most \f$ N^{dd} \f$
  *   deep decreases happen (DeepDecreasesPerDay) and at most \f$ N^{su} \f$
- *   start-ups happen (StartUpsPerDay). Each limit applies only if it is
- *   given.
+ *   start-ups happen (StartUpsPerDay); in each week, i.e., in each of the
+ *   disjoint sets of \f$ T^{wk} \f$ consecutive instants (WeekLength,
+ *   \f$ 7 T^{day} \f$ if not given, the whole horizon if this is 0), at most
+ *   \f$ N^{sw} \f$ start-ups happen (StartUpsPerWeek). Each limit applies
+ *   only if it is given.
  *
  * - A deep decrease happens at an on instant \f$ t \f$ with the unit on at
  *   \f$ t - 1 \f$ when \f$ p^{ac}_{t-1} - p^{ac}_t > \tilde\Delta_t \f$ and
  *   \f$ p^{ac}_t < \tilde p_t \f$ (DeepDecreaseGradient,
- *   DeepDecreaseThreshold), at the cost \f$ c^{dd}_t \geq 0 \f$; each
- *   downward step costs \f$ c^-_t \geq 0 \f$ (DownModulationCost).
+ *   DeepDecreaseThreshold); it is counted (against \f$ N^{dd} \f$) and paid
+ *   \f$ c^{dd}_t \geq 0 \f$ (DeepDecreaseCost) at every instant at which it
+ *   happens if DeepDecreaseCount is 0, and once per downward modulation, at
+ *   its first deep step, if it is 1. A step on the boundary, i.e., with
+ *   \f$ p^{ac}_{t-1} - p^{ac}_t = \tilde\Delta_t \f$ or \f$ p^{ac}_t =
+ *   \tilde p_t \f$ and the other condition holding at least as an equality,
+ *   may be counted as a deep decrease or not, as the limit of the steps on
+ *   either side: the model is the closure of the one with the strict
+ *   inequalities, which has the same infimum and attains it, while the
+ *   strict one need not (with DeepDecreaseCount 1, a boundary step counted
+ *   as the deep decrease of its modulation is the limit of a really deep
+ *   one, which frees the later ones of the modulation). Hence every really
+ *   deep step is counted and paid, with DeepDecreaseCount 1 once in its
+ *   modulation, and with DeepDecreaseCount 0 a boundary step is not counted
+ *   at an optimum. A step whose window cannot decrease the output by more
+ *   than \f$ \tilde\Delta_t \f$ is never a deep decrease, the closure of
+ *   the strict condition being empty there.
+ *
+ * - Each downward step costs \f$ c^-_t \geq 0 \f$ (DownModulationCost),
+ *   and each downward modulation costs \f$ c^{s-}_t \geq 0 \f$ more at its
+ *   first step \f$ t \f$ (DownModulationStartCost).
  *
  * - If the output is split into three bands by the breakpoints
  *   \f$ P^b_1 < P^b_2 \f$ (PowerBands), the output of a stable instant stays
@@ -82,7 +106,9 @@
  *   NuclearUnitBlock.
  *
  * <b>The labels.</b> The label of an on-state entering \f$ t + 1 \f$ is
- * the tuple \f$ ( \varpi , n^{lk} , k , n^M , n^{dd} , n^{su} ) \f$. Its
+ * the tuple \f$ ( \varpi , n^{lk} , k , n^M , n^{dd} , n^{su} , n^{sw} )
+ * \f$, with the bit \f$ g \f$ in the mode \f$ \mathrm{dn} \f$ (see below).
+ * Its
  * first component is the mode \f$ \varpi \f$, which is \f$ \mathrm{st} \f$
  * (stable, i.e., not in the middle of a modulation), \f$ \mathrm{up} \f$ or
  * \f$ \mathrm{dn} \f$ (in the middle of an upward or downward modulation).
@@ -94,9 +120,10 @@
  * comes the band \f$ k \f$ of the output (for \f$ \varpi \in \{ \mathrm{up} ,
  * \mathrm{dn} \} \f$, the band the modulation left), which exists only if the
  * output is banded, and finally the numbers of modulations, deep decreases
- * and start-ups in the day of \f$ t + 1 \f$, each of which exists only if the
- * corresponding limit is given. For an off-state, the label is
- * \f$ ( n^{lk} , n^M , n^{dd} , n^{su} ) \f$. Let
+ * and start-ups in the day of \f$ t + 1 \f$ and that of start-ups in its
+ * week, each of which exists only if the corresponding limit is given. For
+ * an off-state, the label is \f$ ( n^{lk} , n^M , n^{dd} , n^{su} , n^{sw} )
+ * \f$. Let
  * \f$ n^{lk-} = \max\{ n^{lk} - 1 , 0 \} \f$, let \f$ \Pi_k \f$ be the range
  * of the output in band \f$ k \f$ (the closed interval between its
  * breakpoints, or everything if the output is not banded), and read
@@ -116,11 +143,11 @@
  *       \mbox{(ii)} \\
  *     ( \mathrm{st} , 0 , k ) & [ -\Delta^-_t , 0 ] &
  *       ( \mathrm{st} , \tau^M - 1 , k - 1 ) , \; n^M + 1 & \Pi_{k-1} &
- *       c^-_t & \mbox{(iii)} \\
+ *       c^-_t + c^{s-}_t & \mbox{(iii)} \\
  *     ( \mathrm{st} , 0 , k ) & \{ \Delta^+_t \} & ( \mathrm{up} , 1 , k ) ,
  *       \; n^M + 1 & \Pi_k & 0 & \mbox{(ii), (iv)} \\
  *     ( \mathrm{st} , 0 , k ) & \{ -\Delta^-_t \} & ( \mathrm{dn} , 1 , k ) ,
- *       \; n^M + 1 & \Pi_k & c^-_t & \mbox{(iii), (iv)} \\
+ *       \; n^M + 1 & \Pi_k & c^-_t + c^{s-}_t & \mbox{(iii), (iv)} \\
  *     ( \mathrm{up} , n^{lk} , k ) & \{ \Delta^+_t \} & ( \mathrm{up} , n^{lk}
  *       + 1 , k ) & \Pi_k & 0 & n^{lk} + 1 < L^M \\
  *     ( \mathrm{up} , n^{lk} , k ) & [ 0 , \Delta^+_t ] &
@@ -133,7 +160,8 @@
  * \f]
  * where the moves that start a modulation need \f$ n^M < N^M \f$. Move (i) is
  * the single move that replaces (ii) and (iii) when the direction does not
- * matter (\f$ L^M = 1 \f$, no down cost, no deep decrease and no band); when
+ * matter (\f$ L^M = 1 \f$, no cost of the downward steps or modulations, no
+ * deep decrease and no band); when
  * the output is banded (ii) needs \f$ k < 3 \f$ and (iii) needs
  * \f$ k > 1 \f$, and (iv) needs \f$ L^M > 1 \f$. In the first row the window
  * is the stability ramp, intersected with the ramp of the step; a window
@@ -146,18 +174,37 @@
  * costs \f$ c^{dd}_t \f$ more, needs \f$ n^{dd} < N^{dd} \f$ and adds 1 to
  * \f$ n^{dd} \f$. The second one is restricted to a decrease of at least
  * \f$ \tilde\Delta_t \f$ and to \f$ p^{ac}_t \geq \tilde p_t \f$, and the
- * third one to a decrease of at most \f$ \tilde\Delta_t \f$. At their common
- * boundary the cheaper move, which is not a deep decrease since
- * \f$ c^{dd}_t \geq 0 \f$, prevails, as the strict inequalities of the deep
- * decrease require. A shut-down is allowed only from mode
- * \f$ \mathrm{st} \f$, and it drops the band. An idle instant decreases
- * \f$ n^{lk} \f$ by one, and the counters are reset when a new day begins.
+ * third one to a decrease of at most \f$ \tilde\Delta_t \f$. The three are
+ * closed, hence a step on their common boundary may take the deep move or
+ * not, which is the closure of the strict inequalities of the deep decrease
+ * (see above): with DeepDecreaseCount 0 the move that is not deep, cheaper
+ * since \f$ c^{dd}_t \geq 0 \f$, prevails there. The split is not made when
+ * the window does not exceed a decrease of \f$ \tilde\Delta_t \f$ (the deep
+ * part would be a decrease of exactly \f$ \tilde\Delta_t \f$, which is not
+ * the limit of deep ones), unless a fixed Variable imposes the deep
+ * decrease. The moves (ii), (iii) and (iv) that start a modulation have the
+ * tag of a first step, and those that start a downward one cost
+ * \f$ c^{s-}_t \f$ more, as the table says; the cost of every move is that
+ * of its tag [see NuclearRules::tag_cost()]. If a deep decrease is counted
+ * once per downward modulation (and \f$ L^M > 1 \f$), the labels of mode
+ * \f$ \mathrm{dn} \f$ also say whether the modulation has had its deep
+ * decrease, which is the bit \f$ g \f$: the deep move sets it in the
+ * landing label, and from a label that has it the moves are not split, none
+ * of them being a deep decrease; the label of a modulation that ends drops
+ * it. A shut-down is allowed only
+ * from mode \f$ \mathrm{st} \f$, and it drops the band. An idle instant
+ * decreases \f$ n^{lk} \f$ by one, and the counters are reset when a new day
+ * begins.
  * Finally, a start-up at \f$ t \f$ from the off-state
- * \f$ ( n^{lk} , n^M , n^{dd} , n^{su} ) \f$ needs \f$ n^{su} < N^{su} \f$
- * and lands in \f$ ( \mathrm{st} , \max\{ n^{lk-} , \tau^v - 1 \} , k ) \f$
- * with \f$ n^{su} + 1 \f$, one state for each band \f$ k \f$ with the range
+ * \f$ ( n^{lk} , n^M , n^{dd} , n^{su} , n^{sw} ) \f$ needs \f$ n^{su} <
+ * N^{su} \f$ and \f$ n^{sw} < N^{sw} \f$ and lands in \f$ ( \mathrm{st} ,
+ * \max\{ n^{lk-} , \tau^v - 1 \} , k ) \f$ with \f$ n^{su} + 1 \f$ and
+ * \f$ n^{sw} + 1 \f$, the counter \f$ n^{sw} \f$ of the start-ups of the
+ * week being reset when a new week begins, as those of the day are when a
+ * new day begins, one state for each band \f$ k \f$ with the range
  * \f$ \Pi_k \f$ of the start-up power. Initially, the label is \f$ (
- * \mathrm{st} , \max\{ \tau^M - \tau^M_0 , 0 \} , k_0 , 0 , 0 , 0 ) \f$, with
+ * \mathrm{st} , \max\{ \tau^M - \tau^M_0 , 0 \} , k_0 , 0 , 0 , 0 , 0 )
+ * \f$, with
  * \f$ k_0 \f$ the lowest band that contains InitialPower. Note that the
  * lockout runs in calendar time, i.e., also along the off instants, and
  * therefore it encodes the window of \f$ \tau^M \f$ instants between two
@@ -173,8 +220,8 @@
  * NuclearUnitBlock, it cannot have started upwards from the highest band nor
  * downwards from the lowest one (and, as there, it is not required that it
  * could land within \f$ L^M \f$ steps after the horizon). A start-up resets
- * the counters of the day of its landing label when \f$ t + 1 \f$ begins a
- * new day, as the moves do.
+ * the counters of the day (of the week) of its landing label when
+ * \f$ t + 1 \f$ begins a new day (week), as the moves do.
  *
  * <b>Domination.</b> A label is at least as good as another one [see
  * label_dominates()] if it has the same mode and the same band, and a lockout
@@ -183,13 +230,34 @@
  * middle of a modulation, in the same band, is also at least as good as the
  * latter, since it continues the modulation by the same move and ends it by
  * the move of a modulation of one step, with the same window, cost and
- * range. By (1), such a label allows any sequence of moves, start-ups and
+ * range. When the downward modulations have a cost \f$ c^{s-} \f$, starting
+ * one at \f$ t + 1 \f$ costs \f$ c^{s-}_{t+1} \f$ more than continuing it:
+ * the stable label is then at least as good as one in the middle of a
+ * downward modulation up to that offset, i.e., a state of the latter is
+ * pruned where the value function of a state of the former plus
+ * \f$ c^{s-}_{t+1} \f$ is not larger [see label_dominance(),
+ * label_offset()]. A label in the middle of a downward modulation that has
+ * had its deep decrease is not dominated by a stable one, whose modulation
+ * would count it again. A label of mode
+ * \f$ \mathrm{dn} \f$ that has had its deep decrease is at least as good
+ * as one that has not. By (1), such a label allows any sequence of moves,
+ * start-ups and
  * shut-downs of the other one, landing again in labels at least as good, as
  * the pruning of the dynamic programs requires. Furthermore, the labels are
- * kept in a canonical form [see canon()]: the counter \f$ n^M \f$ is set to
- * 0 when it can no longer bind in the day, two starts being at least
- * \f$ \tau^M \f$ instants apart, and the lockout is set to 0 when no
- * modulation can start any more in the day and it expires within it; and
+ * kept in a canonical form [see canon()]: the counter \f$ n^{dd} \f$ is set
+ * to 0 when it can no longer bind in the day, i.e., when \f$ N^{dd} -
+ * n^{dd} \f$ is at least the number of instants left in it, or when no deep
+ * decrease can happen any more in it (no stable instant can have one, the
+ * label is not in a downward modulation that may still have one, and no
+ * modulation can start in the rest of the day); the counter \f$ n^M \f$ is
+ * set to 0 when it can no longer bind in the day, two starts being at least
+ * \f$ \tau^M \f$ instants apart, and to \f$ \min\{ n^M , 1 \} \f$ in the
+ * middle of a modulation, which is just as unbinding and keeps the
+ * domination by a stable label above; the lockout is set to 0 when no
+ * modulation can start any more in the day and it expires within it; the
+ * counters \f$ n^{su} \f$ and \f$ n^{sw} \f$ are set to 0 when they can no
+ * longer bind in the day and in the week, two start-ups being at least
+ * \f$ \tau^+ + \tau^- \f$ instants apart (each time taken at least 1); and
  * the steps of a modulation are not counted when \f$ L^M \f$ cannot bind,
  * i.e., when it is at least \f$ \lfloor W / \Delta \rfloor + 1 \f$, with
  * \f$ W \f$ the widest band (the range of the output without bands) and
@@ -197,8 +265,9 @@
  * continuations, and the states that differ only in them compare both ways.
  * The pruning by domination is applied with the trimming of the domains [see
  * trim_domination()]. For the bounding of ThermalUnitExtDPSolver, the
- * moves cost at least \f$ \min\{ 0 , c^-_t , c^{dd}_t , c^-_t + c^{dd}_t \}
- * \f$ [see min_move_cost()], and a state can keep its output to the end if
+ * moves cost at least the smallest of 0 and of the sums of \f$ c^-_t \f$
+ * with \f$ c^{dd}_t \f$ and \f$ c^{s-}_t \f$, or of \f$ c^{dd}_t \f$ alone
+ * [see min_move_cost()], and a state can keep its output to the end if
  * its mode is \f$ \mathrm{st} \f$, the window of the stable move contains 0
  * at all the instants and no Variable of the rules is fixed to 1 after it
  * [see can_hold()], the stable move keeping the output in its band.
@@ -219,7 +288,9 @@
  * fixed to 1, and a fixed \f$ \delta'_t \f$, \f$ \delta''_t \f$,
  * \f$ s^M_t \f$, \f$ e_t \f$ or \f$ b^k_t \f$ (save the fixings to 0 at
  * \f$ t = 0 \f$ of a unit off before the horizon), are instead refused [see
- * load_fixings()]: the labels do not read the latter, and in the rows the
+ * load_fixings()], and so is a fixed \f$ h_t \f$ or \f$ s^-_t \f$ (the deep
+ * decrease done in a downward modulation and its start) [see
+ * reads_group()]: the labels do not read the latter, and in the rows the
  * former is the cost and the count of a deep decrease at \f$ t \f$
  * whatever the unit does there, which is not a move of this program. The
  * spinning reserves, the reactive power and the design variable are
@@ -227,8 +298,10 @@
  * reserve band are those of the ramps of the step also at a stable instant,
  * since a change of the output due to the reserve is not a modulation.
  * Finally, the schedule is recovered with \f$ m_t = 1 \f$ exactly at the
- * on instants reached by a move with modulation and \f$ d_t = 1 \f$ at
- * those reached by a downward one.
+ * on instants reached by a move with modulation, \f$ d_t = 1 \f$ at
+ * those reached by a downward one and \f$ \delta_t = 1 \f$ at those
+ * reached by a deep decrease; the other Variable of the rules follow from
+ * them [see NuclearUnitBlock::set_solution()].
  *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n
@@ -258,7 +331,11 @@
 
 #include "NuclearUnitBlock.h"
 
+#include "NuclearRules.h"
+
 #include <algorithm>
+
+#include <type_traits>
 
 /*--------------------------------------------------------------------------*/
 /*----------------------------- NAMESPACE ----------------------------------*/
@@ -292,6 +369,9 @@ class NuclearUnitRules : public Algo
 
  using Index = Block::Index;
 
+ static_assert( std::is_same_v< NuclearRules::Index , Index > ,
+                "the Index of NuclearRules is not Block::Index" );
+
 /*--------------------------------------------------------------------------*/
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -310,8 +390,8 @@ class NuclearUnitRules : public Algo
 /*--------------------------------------------------------------------------*/
  /// packs the schedule, the modulation included, into a Solution
  /** Returns a NuclearUnitBlockSolution, i.e., what Algo::get_Solution()
-  * returns plus the modulation and downward indicators of the optimal
-  * schedule. */
+  * returns plus the modulation, downward and deep-decrease indicators of
+  * the optimal schedule. */
 
  [[nodiscard]] Solution * get_Solution( Configuration * solc = nullptr )
   override;
@@ -380,182 +460,92 @@ class NuclearUnitRules : public Algo
  void load_fixings( void ) override;
 
  /// a Variable of the rules fixed to 1 at \p t [see load_fixings()]
- bool forced_on( Index t ) const override { return( on_forced( t ) ); }
+ bool forced_on( Index t ) const override {
+  return( f_rules.on_forced( t ) );
+  }
 
  /// the groups of the base solver plus those of the operating rules
  bool reads_group( const std::string & name ) const override;
 
 /*--------------------------------------------------------------------------*/
- // the labels of the states [see the file comment]
+ // the labels of the states [see the file comment], those of the rules
+ // [see NuclearRules]
 
  bool has_labels( void ) const override { return( true ); }
 
- Index on_labels( void ) const override {
-  return( f_ncore * f_ncount );
-  }
+ Index on_labels( void ) const override { return( f_rules.on_labels() ); }
 
  Index off_labels( void ) const override {
-  return( ( lockout_max() + 1 ) * f_nc * f_na * f_nv );
+  return( f_rules.off_labels() );
   }
 
- Index init_label( void ) const override;
+ Index init_label( void ) const override {
+  return( f_rules.init_label( initial_power ) );
+  }
 
  void on_moves( Index t , Index lab ,
-                std::vector< OnMove > & mv ) const override;
+                std::vector< OnMove > & mv ) const override {
+  f_rules.on_moves( t , lab , delta_ramp_up[ t ] , delta_ramp_down[ t ] ,
+                    mv );
+  }
 
- Index shut_label( Index t , Index lab ) const override;
+ Index shut_label( Index t , Index lab ) const override {
+  return( f_rules.shut_label( t , lab ) );
+  }
 
- Index idle_label( Index t , Index e , Index k ) const override;
+ Index idle_label( Index t , Index e , Index k ) const override {
+  return( f_rules.idle_label( t , e , k ) );
+  }
 
- Index start_label( Index t , Index e ) const override;
+ Index start_label( Index t , Index e ) const override {
+  return( f_rules.start_label( t , e ) );
+  }
 
  void start_labels( Index t , Index e ,
                     std::vector< std::pair< Index ,
                                  std::pair< double , double > > > & ls )
-  const override;
+  const override { f_rules.start_labels( t , e , ls ); }
 
- bool label_dominates( Index a , Index b ) const override;
+ bool label_dominates( Index a , Index b ) const override {
+  return( f_rules.label_dominates( a , b ) );
+  }
+
+ int label_dominance( Index a , Index b ) const override {
+  return( f_rules.label_dominance( a , b ) );
+  }
+
+ double label_offset( Index t ) const override {
+  return( f_rules.label_offset( t ) );
+  }
 
  bool trim_domination( void ) const override { return( true ); }
 
- double min_move_cost( Index t ) const override;
+ double min_move_cost( Index t ) const override {
+  return( f_rules.min_move_cost( t ) );
+  }
 
  bool can_hold( Index t , Index lab ) const override;
 
- double tag_cost( Index t , int tag ) const override;
-
-/*--------------------------------------------------------------------------*/
- /// the lockout a modulation leaves behind, \f$ \tau^M - 1 \f$
- Index mod_lockout( void ) const {
-  return( std::max( f_mod_interval , Index( 2 ) ) - 1 );
-  }
-
-/*--------------------------------------------------------------------------*/
- /// the largest lockout a label may carry,
- /// \f$ \max\{ \tau^M , \tau^v \} - 1 \f$
- /** The largest value the lockout of a label can take: \f$ \tau^M - 1 \f$
-  * after the end of a modulation [see mod_lockout()] and \f$ \tau^v - 1 \f$
-  * after a start-up, \f$ \tau^v \f$ being the stability that follows one
-  * [see NuclearUnitBlock::get_stability_after_start_up()]. It is the range
-  * of the lockout in the encoding of the labels, and nothing else. */
-
- Index lockout_max( void ) const {
-  return( std::max( mod_lockout() + 1 , f_stab_start ) - 1 );
-  }
-
- /// the band the output p belongs to, the lowest one at a breakpoint, 0 if
- /// the output is not banded (the bands are numbered 0, 1, 2 here and
- /// 1, 2, 3 in the file comment)
- Index band_of( double p ) const {
-  if( f_bands.empty() )
-   return( 0 );
-  return( ( p <= f_bands[ 0 ] ) ? 0 : ( ( p <= f_bands[ 1 ] ) ? 1 : 2 ) );
-  }
-
-/*--------------------------------------------------------------------------*/
- /// the day of the time instant t
- Index day( Index t ) const { return( f_day_length ? t / f_day_length : 0 ); }
-
- /// a label, decoded: the mode \f$ \varpi \f$ (0 stable, 1 up, 2 down),
- /// the lockout or the steps \f$ n^{lk} \f$, the counters of the day
- /// \f$ n^M \f$, \f$ n^{dd} \f$, \f$ n^{su} \f$ and the band \f$ k \f$
- struct Label {
-  int mode;
-  Index lk;
-  Index c , a , s;
-  Index b{};   ///< the band of the output, or the one a modulation left
-  };
-
- /// encode an on-label
- Index on_code( const Label & l ) const {
-  const Index core = ( l.mode == 0 ) ? l.lk :
-   lockout_max() + l.lk + ( l.mode == 2 ? f_max_mod_length - 1 : 0 );
-  return( core + f_ncore * count_code( l ) );
-  }
-
- /// encode an off-label (always stable, and with no band, an off unit
- /// having no output)
- Index off_code( const Label & l ) const {
-  return( l.lk + ( lockout_max() + 1 ) *
-                 ( l.c + f_nc * ( l.a + f_na * l.s ) ) );
-  }
-
- /// decode an on-label
- Label on_label( Index lab ) const;
-
- /// the canonical form of a label entering t1: the counter of the
- /// modulations is set to 0 when its limit can no longer bind in the day of
- /// t1, and the lockout to 0 when it expires within the day and no further
- /// modulation can start in it; the two forms have the same continuations
- void canon( Label & l , Index t1 ) const;
-
- /// decode an off-label
- Label off_label( Index e ) const;
-
- /// the counters part of a label
- Index count_code( const Label & l ) const {
-  return( l.b + f_nband * ( l.c + f_nc * ( l.a + f_na * l.s ) ) );
+ double tag_cost( Index t , int tag ) const override {
+  return( f_rules.tag_cost( t , tag ) );
   }
 
 /*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED FIELDS OF THE CLASS -----------------------*/
 /*--------------------------------------------------------------------------*/
 
- Index f_mod_interval{ 2 };            ///< \f$ \tau^M \f$ (ModulationTime)
- int f_init_modulation{ 2 };           ///< \f$ \tau^M_0 \f$ (InitModulation)
- std::vector< double > mod_ramp_up;    ///< \f$ \Delta^{M+}_t \f$
- std::vector< double > mod_ramp_down;  ///< \f$ \Delta^{M-}_t \f$
-
- Index f_max_mod_length{ 1 };          ///< \f$ L^M \f$ (2 if it cannot bind)
- bool f_len_binds{ true };             ///< whether \f$ L^M \f$ may bind
- int f_mod_per_day{ -1 };              ///< \f$ N^M \f$, -1 if unlimited
- int f_deep_per_day{ -1 };             ///< \f$ N^{dd} \f$, -1 if unlimited
- int f_starts_per_day{ -1 };           ///< \f$ N^{su} \f$, -1 if unlimited
- Index f_day_length{ 0 };              ///< \f$ T^{day} \f$, 0 = horizon
- bool f_direction{ false };            ///< true if the direction matters
- std::vector< double > f_down_cost;    ///< \f$ c^-_t \f$ (empty = 0)
- std::vector< double > f_deep_thr;     ///< \f$ \tilde p_t \f$ (empty = none)
- std::vector< double > f_deep_grad;    ///< \f$ \tilde\Delta_t \f$
- std::vector< double > f_deep_cost;    ///< \f$ c^{dd}_t \f$ (empty = 0)
-
- /// \f$ \tau^v \f$, the instants of stability that begin with a start-up
- Index f_stab_start{};
-
- /// the two breakpoints that split the output into bands, empty if there
- /// are no bands [see NuclearUnitBlock::get_power_bands()]
- std::vector< double > f_bands;
-
- /// the number of bands: 3 with the breakpoints, 1 without
- Index f_nband{ 1 };
-
- /// the fixed Variable \f$ m_t \f$, \f$ d_t \f$ and \f$ \delta_t \f$ of the
- /// operating rules [see load_fixings()]: -1 where free, 0 or 1 where
- /// fixed, empty if none of them is fixed
- std::vector< signed char > f_fix_mod;
- std::vector< signed char > f_fix_down;  ///< as f_fix_mod, for \f$ d_t \f$
- std::vector< signed char > f_fix_deep;  ///< the same, for \f$ \delta_t \f$
+ /// the operating rules of the unit: their data, the labels of the states
+ /// and the moves out of them, filled by load_parameters() out of
+ /// NuclearUnitBlock::rules_of() and, for the fixed Variable of the rules,
+ /// by load_fixings()
+ NuclearRules f_rules;
 
  /// the last instant at which a Variable of the rules is fixed to 1 [see
- /// on_forced()], -1 if there is none
+ /// NuclearRules::on_forced()], -1 if there is none
  int f_last_forced{ -1 };
 
  /// true if the window of the stable move contains 0 at every instant
  bool f_can_stay{ true };
-
- /// true if a Variable of the operating rules is fixed to 1 at t, which
- /// needs the unit on at t and not starting up at t
- bool on_forced( Index t ) const {
-  auto one = [ t ]( const std::vector< signed char > & f ) {
-   return( ( ! f.empty() ) && ( f[ t ] == 1 ) );
-   };
-  return( one( f_fix_mod ) || one( f_fix_down ) || one( f_fix_deep ) );
-  }
-
- Index f_ncore{ 2 };   ///< number of (mode, lockout or steps) pairs
- Index f_nc{ 1 };      ///< range of the counter of the modulations
- Index f_na{ 1 };      ///< range of the counter of the deep decreases
- Index f_nv{ 1 };      ///< range of the counter of the start-ups
- Index f_ncount{ 1 };  ///< f_nband * f_nc * f_na * f_nv
 
 /*--------------------------------------------------------------------------*/
 

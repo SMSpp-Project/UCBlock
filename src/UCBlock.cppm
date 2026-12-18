@@ -38,7 +38,6 @@ module;
 #include "NuclearUnitExtDPSolver.h"
 #include "OTSNetworkBlock.h"
 #include "SlackUnitBlock.h"
-#include "ThermalUnitDPSolver.h"
 #include "UCBlock.h"
 #include "UCBlockModel.h"
 
@@ -112,6 +111,9 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::NetworkBlockSbstMod;
  using SMSpp_di_unipi_it::NetworkBlockSolution;
  using SMSpp_di_unipi_it::deserialize_local_dim;
+
+ // NuclearRules.h
+ using SMSpp_di_unipi_it::NuclearRules;
 
  // NuclearUnitBlock.h
  using SMSpp_di_unipi_it::NuclearUnitBlock;

@@ -118,6 +118,7 @@ target_sources(${modName} PRIVATE
         src/BatteryUnitBlock.cpp
         src/ConversionUnitBlock.cpp
         src/NuclearUnitBlock.cpp
+        src/NuclearUnitBlockForms.cpp
         src/ThermalUnitBlock.cpp
         src/ThermalUnitDPSolverBase.cpp
         src/ThermalUnitDPSolver.cpp
@@ -235,7 +236,7 @@ endif ()
 # The archive man0euvre holds the two largest cases of Man0euVRE, which only
 # the tests labelled berlin read [see batch-man0euvre in the tests], so that
 # the others do not download them.
-set(DATA_VERSION 2026-12-02b)
+set(DATA_VERSION 2026-12-17b)
 set(DATA_PROJECT 14857791)
 set(DATA_PREFIX uc)
 set(DATA_FORMATS nc4 man0euvre)

@@ -17,14 +17,16 @@ generated `.nc4` go to the standard `data/nc4/` location and are not committed.
 json2netCDF/
 ├── json2nc4.jl                 # the JSON -> SMS++ netCDF converter
 ├── gen-all-nc4                 # bash driver: (re)convert every JSON -> .nc4
-├── gen-nuclear             # bash driver: the standalone nuclear units of
+├── gen-nuclear                 # bash driver: the standalone nuclear units of
 │                               #   the tests of the nuclear operating rules
-├── gen-nuclear-scaling         # bash driver: the same units at the day, week
-│                               #   and month horizons
+├── gen-nuclear-scaling         # bash driver: the nuclear units of the
+│                               #   fleets at the day, two days, week and
+│                               #   month horizons
 ├── gen-nuclear-uc              # bash driver: the single-bus UCBlock of
 │                               #   nuclear and thermal units
 ├── Project.toml / Manifest.toml # pinned env for the converter (JSON+NCDatasets)
-└── instances_singlebus/        # the JSON source instances (sb_*.json)
+├── instances_singlebus/        # the JSON source instances (sb_*.json)
+└── instances_singlebus_nuclear/ # the JSON of the fleets with nuclear units
 ```
 
 The committed `Project.toml` + `Manifest.toml` pin only the converter's
@@ -47,7 +49,8 @@ distributed from, not committed). The number of periods is therefore
 ## The converter
 
 `json2nc4.jl` reads a single-bus thermal UC JSON instance (schema
-`v4.0-singlebus-reserve`) and writes an `UCBlock` `netCDF` with:
+`v4.0-singlebus-reserve`, or `v4.1-singlebus-reserve-reactive-nuclear` for
+the fleets with units of type `Nuclear`) and writes an `UCBlock` `netCDF` with:
 
 - one `ThermalUnitBlock` per generator (all on node 0);
 - `ActivePowerDemand` on the single node;
@@ -82,8 +85,12 @@ change its output, and the modulation data (`--mod-time`, `--mod-frac`). The
 operating rules of `NuclearUnitBlock` are added by further options (see
 `julia json2nc4.jl` with no argument for the list): the longest modulation,
 the length of a day and the daily limits on the modulations and the
-start-ups, the deep decreases and their daily limit, the costs of the
-downward modulation steps and of the deep decreases, spinning reserves, a
+start-ups, the length of a week and the weekly limit on the start-ups, the
+deep decreases (their threshold as a fraction of the range or of
+`MaxPower`, their gradient, possibly 0, whether they are counted at every
+instant or once per downward modulation) and their daily limit, the costs
+of the downward modulation steps, of the deep decreases and of a downward
+modulation, paid once at its first step, spinning reserves, a
 commitment-gated reactive box and the number of periods. Each of them is only
 written when it differs from its default, so that the default output does not
 change.
@@ -100,18 +107,30 @@ of periods of production and would keep the unit from ever cycling; and
 the deep decreases, whose defaults (`0.4` of the range and `0.8` of the ramp)
 make them too deep for the optimum to ever use one at a short horizon.
 
+`--edf` sets the values of the nuclear units of EDF: a stable output for 2
+hours after a modulation (`ModulationTime 9` at 15 minutes), modulations at
+the full ramp only, 4 modulations and 2 deep decreases a day, the deep
+decreases below 45% of `MaxPower` whatever their speed and counted once per
+modulation, 1 start-up a week, the bands of the reserve and 3 instants of
+stability after a start-up; the options given with it change any of these.
+The cost of a downward modulation is the field `down_mod_start_cost` of
+the data, unless `--down-start-cost` gives it.
+
 `./gen-nuclear` builds with them the instances of the test battery
 of the nuclear operating rules under `data/nc4/1UC_Data/nuclear/48/`, in
-eight families of rules, and `./gen-nuclear-scaling` the same units at the
-horizons of one day, one week and one month, under
-`data/nc4/1UC_Data/nuclear/{96,672,2976}/`, in the two regimes of the load:
-the family `e4`, which the unit follows while on throughout, and the family
-`e7`, whose trough lies below the minimum power.
+ten families of rules, and the family `x1`, the nuclear unit of the 10-unit
+day fleets with the values of EDF, under `data/nc4/1UC_Data/nuclear/96/`;
+`./gen-nuclear-scaling` writes the nuclear units of the 50-unit fleets with
+the values of EDF at the horizons of one day, two days, one week and one
+month, under `data/nc4/1UC_Data/nuclear/{96,192,672,2976}/`, in the families
+`base`, which the unit follows while on throughout, `cyc`, whose trough
+lies below the minimum power, and `w2`, `cyc` with 2 start-ups a week.
 
 ### Nuclear UCBlock
 
 With `--nuclear` the converter writes one `UCBlock` whose units are
-`NuclearUnitBlock`, with the same operating-rule options as above. With
+`NuclearUnitBlock`, with the same operating-rule options as above: those of
+type `Nuclear` in the data, or all of them if there is none. With
 `--nuclear-share F` only the largest units, whose capacity is at least `F`
 of the fleet's, are nuclear, while the others stay `ThermalUnitBlock` and
 balance the load around the nuclear output; `--bands-reserve` makes the low
@@ -119,9 +138,21 @@ and the high band of each nuclear unit as wide as the primary plus secondary
 reserve it offers at full output, and `--mod-length 0` gives each nuclear
 unit the longest modulation that never binds, so that the length of a
 modulation is only set by its ramps and its bands. `./gen-nuclear-uc` builds
-with them the single-bus instances of the 50-unit fleets, 45% of whose
-capacity is nuclear, at the three horizons under
+with `--edf` the single-bus instances of the 50-unit fleets of
+`instances_singlebus_nuclear/` at the three horizons under
 `data/nc4/UC_singlebus-nuclear/`.
+
+The fleets of `instances_singlebus_nuclear/` come from the generator with a
+nuclear technology modelled on the French fleet: a unit of 900, 1300, 1450
+or 1650 MW (drawn with the weights 32, 20, 4 and 1 of the series), the
+minimum power of its series (180, 260 and 370 MW, 25% for the largest),
+ramps of 30 MW/min (900 MW) or 40 MW/min, minimum up and down times of 24
+hours, a fuel cost of 8-12 EUR/MWh, and a cost of 4000 for a downward
+modulation on a third of the nuclear units of a fleet. The nuclear units
+are drawn until their capacity is at least a share of that of the fleet
+(0.3 for the 10-unit fleets of a day, i.e., one unit, 0.45 for the 50-unit
+ones), and replace base units of at least the same capacity; they come
+first in the fleet.
 
 `--nuclear-share` and `--bands-reserve` also apply to `--nuclear-single`:
 the standalone files are then the nuclear units of the fleet that

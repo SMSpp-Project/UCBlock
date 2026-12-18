@@ -332,6 +332,14 @@ class ThermalUnitDPSolverBase : public Solver
   ~ReadUnlock() { if( b ) b->read_unlock(); }
  };
 
+ /// releases the lock that the owner \p id holds on the Block \p b, if
+ /// \p b is not nullptr, however the scope ends, a throw included
+ struct WriteUnlock {
+  Block * b;
+  void * id;
+  ~WriteUnlock() { if( b ) b->unlock( id ); }
+ };
+
  /// the reusable storage of the operations on PQFun of one thread
  /** The Solver keeps one for the work it does itself [see f_scratch], and
   * each economic dispatch solver of ThermalUnitDPSolver one for the worker
@@ -356,6 +364,8 @@ class ThermalUnitDPSolverBase : public Solver
  /// what a Modification changes [see invalidate()]
  enum change_kind {
   eCosts ,      ///< the costs of the power at each instant
+  eFixedCosts , ///< the start-up, shut-down, constant and reactive costs
+  eDesign ,     ///< the cost of building the unit [see design_value()]
   eStructure ,  ///< anything else the DP is built on
   eHistory      ///< the initial state or the fixings
   };
@@ -372,7 +382,9 @@ class ThermalUnitDPSolverBase : public Solver
 
  /// what the DP has computed is invalid after a change of the kind \p what
  /** Called by guts_of_process_modifications() after it has read the new
-  * data: each DP drops the stages that depend on them. */
+  * data: each DP drops the stages that depend on them. With eDesign the
+  * schedule found stays optimal, and only its value changes, which is
+  * design_value() of f_raw_value. */
  virtual void invalidate( change_kind what ) = 0;
 
  /// process the queue of Modifications
@@ -521,6 +533,18 @@ class ThermalUnitDPSolverBase : public Solver
   * reserves in \p pr and \p sr and returns \f$ g_t( p , H ) \f$. */
  double reserve_alloc_band( Index t , double p , double H ,
                             double & pr , double & sr ) const;
+
+ /// the reserve band of the on instant \p i of the schedule \p p , \p u
+ /** The band \f$ H \f$ of (3) at the power \p p [ i ] of the schedule:
+  * the room of the power below the cap of the role of \p i in its on-run
+  * (\f$ P^{su}_i \f$ at a start-up, \f$ P^{sd}_{i+1} \f$ if it shuts down
+  * at \p i + 1, \f$ P^{mx}_i \f$ otherwise) and above \f$ P^{mn}_i \f$,
+  * narrowed by the ramps of the move from the power at \p i - 1, or from
+  * InitialPower at 0, if the unit is on there; it is the band the DP
+  * prices, hence that of the reserves of the schedule it recovers [see
+  * recover_schedule()], and it is never negative. */
+ double reserve_band( Index i , const std::vector< double > & p ,
+                      const std::vector< bool > & u ) const;
 
  /// the reserve term of an instant with no ramp coupling, as a PQFun
  /** Returns the convex piecewise linear function
@@ -738,6 +762,35 @@ class ThermalUnitDPSolverBase : public Solver
                              double win_up = std::nan( "" ) ,
                              double win_down = std::nan( "" ) ) const;
 
+ /// what reserve_corr_argmin() reads of a PQFun when no reserve is rewarded
+ /** The ends of the domain of a PQFun and its first minimiser, piece by
+  * piece [see dom_argmin()]: when no reserve cost is negative at \f$ t \f$
+  * the minimiser of (4) only depends on them, and a solver may keep them in
+  * place of the function for its backward pass. */
+ struct DomArgmin {
+  double left;    ///< the left end of the domain
+  double right;   ///< the right end of the domain
+  double argmin;  ///< the first minimiser
+  };
+
+ /// the DomArgmin of a nonempty PQFun
+ static DomArgmin dom_argmin( const PQFun & F );
+
+ /// whether some reserve cost is negative at \p t
+ bool reserve_rewarded( Index t ) const {
+  return( ( ( ! primary_reserve_cost.empty() ) &&
+            ( primary_reserve_cost[ t ] < 0 ) ) ||
+          ( ( ! secondary_reserve_cost.empty() ) &&
+            ( secondary_reserve_cost[ t ] < 0 ) ) );
+  }
+
+ /// reserve_corr_argmin() from the DomArgmin of F, at an instant at which
+ /// no reserve is rewarded [see reserve_rewarded()]
+ static double reserve_corr_argmin( const DomArgmin & d , double ramp_up ,
+                                    double ramp_down , double p ,
+                                    double win_up = std::nan( "" ) ,
+                                    double win_down = std::nan( "" ) );
+
 /*--------------------------------------------------------------------------*/
 /*---------------- PIECEWISE-QUADRATIC FUNCTION HELPERS --------------------*/
 /*--------------------------------------------------------------------------*/
@@ -895,15 +948,16 @@ class ThermalUnitDPSolverBase : public Solver
   * is not below its graph). */
  static void hull_with_point( PQFun & H , double x0 , double y0 );
 
- /// the intervals of [ a , b ] where G is not larger than F
+ /// the intervals of [ a , b ] where G + off is not larger than F
  /** The intervals of \f$ [ a , b ] \f$ (within the domains of both) where
-  * \f$ G \leq F \f$, up to a tolerance, in increasing order and merged when
-  * contiguous. On each segment on which both are a single quadratic piece
-  * the difference is a quadratic, whose sign changes at most at its two
-  * roots. */
+  * \f$ G + o \leq F \f$, \f$ o \f$ being \p off, up to a tolerance, in
+  * increasing order and merged when contiguous. On each segment on which
+  * both are a single quadratic piece the difference is a quadratic, whose
+  * sign changes at most at its two roots. */
  static void not_larger( const PQFun & F , const PQFun & G , double a ,
                          double b ,
-                         std::vector< std::pair< double , double > > & out );
+                         std::vector< std::pair< double , double > > & out ,
+                         double off = 0 );
 
 /*--------------------------------------------------------------------------*/
  /// the scratch of prune_states(), one for each list being pruned at a time
@@ -920,6 +974,14 @@ class ThermalUnitDPSolverBase : public Solver
   /// right ends [see prune_states()]
   std::vector< std::size_t > gofs , gidx;
   std::vector< double > gleft , gpmax;
+  /// the next position in gidx of a state that is kept, and the position
+  /// of each state
+  std::vector< std::size_t > gnxt , gpos;
+  /// the groups whose label dominates that of the k-th one, dk[ dofs[ k ]
+  /// ] , ... , dk[ dofs[ k + 1 ] - 1 ]
+  std::vector< std::size_t > dofs , dk;
+  /// the left and right ends of the domain of each state
+  std::vector< double > dl , dr;
   };
 
  /// the counters of prune_states()
@@ -934,31 +996,44 @@ class ThermalUnitDPSolverBase : public Solver
  /** Marks in \p ws.keep the states of the list whose value functions are
   * \p F (in parallel with the data of the caller) that the domination keeps:
   * a state \f$ i \f$ is removed if a state \f$ j \f$ whose label is at least
-  * as good [see label_dominates()], and which \p gate( j , i ) allows, is
+  * as good [see label_dominance()], and which \p gate( j , i ) allows, is
   * not larger on the whole domain of \f$ i \f$ (up to \p domeps), or at the
-  * point of a domain narrower than \f$ 10^{-9} \f$; if trim_domination(),
+  * point of a domain narrower than \f$ 10^{-9} \f$, its value function
+  * being raised by \p off2 where label_dominance() is 2; if
+  * trim_domination(),
   * \f$ i \f$ also loses the part of its domain where such a \f$ j \f$ is not
   * larger, what remains being one or two intervals, i.e., one or two states,
   * each with the restriction of the (convex) function of \f$ i \f$. The
   * argument is pointwise in the power, and the states so removed are
   * dominated downstream too. A state is only compared with the states whose
-  * label dominates its own and whose domain meets its own, in increasing
-  * order: the others change nothing. The states added by the trimming are
-  * appended to \p F, and \p split( i , m ) appends the data of the caller of
-  * the new state, a copy of \f$ i \f$ whose minimum and minimiser are
-  * \p m; \p shrink( i , m ) is called when the domain of \f$ i \f$ is
-  * trimmed. The label of state \f$ i \f$ is \p lab_of( i ); whether a label
-  * dominates another one is asked once for each pair, the answers being
-  * kept in \p gcache, by the codes of the labels (\p NL of them), if it is
-  * not nullptr, and otherwise in \p ws for the call. The caller compacts its
-  * lists by \p ws.keep. */
+  * label dominates its own and whose domain meets its own: first with those
+  * whose domain contains its own, the only ones that can remove it before
+  * it is trimmed, and then, if it is kept, with all of them in increasing
+  * order, for the trimming; a pair is not trimmed when the minimum of
+  * \f$ j \f$ on the overlap exceeds the larger value of \f$ i \f$ at its
+  * ends (up to a relative \f$ 10^{-9} \f$), which bounds \f$ i \f$ there
+  * by convexity. The others change nothing. The states added by the
+  * trimming are appended to \p F, and \p split( i , m ) appends the data of
+  * the caller of the new state, a copy of \f$ i \f$ whose minimum and
+  * minimiser are \p m; \p shrink( i , m ) is called when the domain of
+  * \f$ i \f$ is trimmed. The label of state \f$ i \f$ is \p lab_of( i );
+  * how a label dominates another one is asked once for each pair, the
+  * answers being kept in \p gcache, by the codes of the labels (\p NL of
+  * them), if it is not nullptr, and otherwise in \p ws for the call. A pair
+  * \f$ ( j , i ) \f$ for which \p settled( j , i ) is true is not compared:
+  * the caller knows that \f$ j \f$ neither removes nor trims \f$ i \f$
+  * (e.g., because their predecessors did not either, and the same function
+  * has been added to both). The caller compacts its lists by \p ws.keep. */
 
- template< class LabOf , class Gate , class Split , class Shrink >
+ template< class LabOf , class Gate , class Split , class Shrink ,
+           class Settled = bool ( * )( std::size_t , std::size_t ) >
  void prune_states( Scratch & scr , std::vector< PQFun > & F ,
                     LabOf lab_of , Gate gate ,
                     Split split , Shrink shrink , PruneScratch & ws ,
                     std::vector< signed char > * gcache , Index NL ,
-                    double domeps , PruneCount & cnt ) {
+                    double domeps , double off2 , PruneCount & cnt ,
+                    Settled settled = []( std::size_t , std::size_t ) {
+                     return( false ); } ) {
   const bool trim = trim_domination();
   ws.keep.assign( F.size() , 1 );
   auto & keep = ws.keep;
@@ -989,12 +1064,19 @@ class ThermalUnitDPSolverBase : public Solver
    ws.lid[ i ] = lab_id( lab_of( i ) );
    ws.members[ ws.lid[ i ] ].push_back( i );
    }
+  // the ends of the domains, in parallel with F
+  const std::size_t n0 = F.size();
+  ws.dl.resize( n0 );
+  ws.dr.resize( n0 );
+  for( std::size_t i = 0 ; i < n0 ; ++i ) {
+   ws.dl[ i ] = F[ i ].front().left;
+   ws.dr[ i ] = F[ i ].back().right;
+   }
   // the states of each group sorted by the left end of their domain, with
   // the running maximum of the right ends: those whose domain meets [ c , d
   // ] are among the ones from the first whose running maximum reaches c to
   // the last whose left end is not beyond d, since the domains only shrink
   // below; the states that the trimming appends to a group are seen apart
-  const std::size_t n0 = F.size();
   ws.gofs.assign( K + 1 , 0 );
   for( std::size_t k = 0 ; k < K ; ++k )
    ws.gofs[ k + 1 ] = ws.gofs[ k ] + ws.members[ k ].size();
@@ -1006,23 +1088,83 @@ class ThermalUnitDPSolverBase : public Solver
    std::copy( ws.members[ k ].begin() , ws.members[ k ].end() , b );
    std::sort( b , ws.gidx.begin() + ws.gofs[ k + 1 ] ,
               [ & ]( std::size_t x , std::size_t y ) {
-               return( F[ x ].front().left < F[ y ].front().left );
+               return( ws.dl[ x ] < ws.dl[ y ] );
                } );
    double mx = - TUEDPINF;
    for( std::size_t p = ws.gofs[ k ] ; p < ws.gofs[ k + 1 ] ; ++p ) {
-    ws.gleft[ p ] = F[ ws.gidx[ p ] ].front().left;
-    ws.gpmax[ p ] = mx = std::max( mx , F[ ws.gidx[ p ] ].back().right );
+    ws.gleft[ p ] = ws.dl[ ws.gidx[ p ] ];
+    ws.gpmax[ p ] = mx = std::max( mx , ws.dr[ ws.gidx[ p ] ] );
     }
    }
-  const auto ldom = [ & ]( std::size_t kj , std::size_t ki ) {
+  // the removed states are skipped in the order of the groups: gnxt[ p ]
+  // leads from the position p in gidx to the next one of a state that is
+  // still kept, gpos is the position of each state
+  ws.gnxt.resize( n0 + 1 );
+  ws.gpos.resize( n0 );
+  for( std::size_t p = 0 ; p <= n0 ; ++p )
+   ws.gnxt[ p ] = p;
+  for( std::size_t p = 0 ; p < n0 ; ++p )
+   ws.gpos[ ws.gidx[ p ] ] = p;
+  const auto gfind = [ & ]( std::size_t p ) {
+   std::size_t r = p;
+   while( ws.gnxt[ r ] != r )
+    r = ws.gnxt[ r ];
+   while( ws.gnxt[ p ] != r ) {
+    const std::size_t nx = ws.gnxt[ p ];
+    ws.gnxt[ p ] = r;
+    p = nx;
+    }
+   return( r );
+   };
+  const auto kill = [ & ]( std::size_t x ) {
+   keep[ x ] = 0;
+   if( x < n0 )
+    ws.gnxt[ ws.gpos[ x ] ] = ws.gpos[ x ] + 1;
+   };
+  // how the label of kj dominates that of ki [see label_dominance()]
+  const auto kind = [ & ]( std::size_t kj , std::size_t ki ) -> int {
    if( ! cache )
-    return( label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) );
+    return( label_dominance( ws.labs[ kj ] , ws.labs[ ki ] ) );
    signed char & d = glob ? ( *gcache )[ std::size_t( ws.labs[ kj ] ) * NL +
                                          ws.labs[ ki ] ]
                           : ws.ldom[ kj * K + ki ];
    if( d < 0 )
-    d = label_dominates( ws.labs[ kj ] , ws.labs[ ki ] ) ? 1 : 0;
-   return( d > 0 );
+    d = static_cast< signed char >(
+                       label_dominance( ws.labs[ kj ] , ws.labs[ ki ] ) );
+   return( d );
+   };
+  // the domination 2 counts only with a finite offset
+  const bool with2 = ( off2 < TUEDPINF );
+  const auto ldom = [ & ]( std::size_t kj , std::size_t ki ) {
+   const int k = kind( kj , ki );
+   return( ( k == 1 ) || ( with2 && ( k == 2 ) ) );
+   };
+  // the candidates are those whose label dominates: their offset is 0 save
+  // where the domination 2 has a positive one, which is only then looked up
+  // pair by pair
+  const bool shift = with2 && ( off2 > 0 );
+  const auto off_of = [ & ]( std::size_t j , std::size_t i ) {
+   return( ( shift && ( kind( ws.lid[ j ] , ws.lid[ i ] ) == 2 ) ) ? off2
+                                                                   : 0.0 );
+   };
+  // the groups whose label dominates that of each group, listed once for
+  // the call if there are not too many groups
+  const bool dlist = ( K <= 1024 );
+  if( dlist ) {
+   ws.dofs.assign( K + 1 , 0 );
+   ws.dk.clear();
+   for( std::size_t ki = 0 ; ki < K ; ++ki ) {
+    for( std::size_t kj = 0 ; kj < K ; ++kj )
+     if( ldom( kj , ki ) )
+      ws.dk.push_back( kj );
+    ws.dofs[ ki + 1 ] = ws.dk.size();
+    }
+   }
+  // whether the domain of j contains that of i, which is_dominated_by()
+  // requires up to its tolerance
+  const auto contains = [ & ]( std::size_t j , std::size_t i ) {
+   return( ( ws.dl[ j ] <= ws.dl[ i ] + 1e-12 ) &&
+           ( ws.dr[ j ] >= ws.dr[ i ] - 1e-12 ) );
    };
   for( std::size_t i = 0 ; i < F.size() ; ++i ) {
    if( ! keep[ i ] ) continue;
@@ -1032,29 +1174,27 @@ class ThermalUnitDPSolverBase : public Solver
    // the pieces of two equal functions (which shift by the ramps and are
    // clamped to the bounds, and hence land as slivers of different bits at
    // the same bound), find each one smaller somewhere and keep them all
-   const bool point = ( F[ i ].back().right - F[ i ].front().left <= 1e-9 );
-   const double xi = 0.5 * ( F[ i ].front().left + F[ i ].back().right );
+   const double ci = ws.dl[ i ] , di = ws.dr[ i ];
+   const bool point = ( di - ci <= 1e-9 );
+   const double xi = 0.5 * ( ci + di );
    const double fi = point ? eval( F[ i ] , xi ) : 0.0;
    // the candidates: the states there are now whose label dominates that
    // of i and whose domain meets that of i (which can only shrink in the
    // loop), then those that the trimming of i adds at the end of the list
-   const double ci = F[ i ].front().left , di = F[ i ].back().right;
    ws.cand.clear();
    const auto meets = [ & ]( std::size_t j ) {
-    return( keep[ j ] && ( j != i ) &&
-            ( F[ j ].back().right >= ci - 1e-9 ) &&
-            ( F[ j ].front().left <= di + 1e-9 ) );
+    return( keep[ j ] && ( j != i ) && ( ws.dr[ j ] >= ci - 1e-9 ) &&
+            ( ws.dl[ j ] <= di + 1e-9 ) );
     };
-   for( std::size_t k = 0 ; k < K ; ++k ) {
-    if( ! ldom( k , ws.lid[ i ] ) )
-     continue;
+   const auto collect = [ & ]( std::size_t k ) {
     const auto lb = ws.gleft.begin() , pb = ws.gpmax.begin();
     const std::size_t e = std::upper_bound( lb + ws.gofs[ k ] ,
                                             lb + ws.gofs[ k + 1 ] ,
                                             di + 1e-9 ) - lb;
-    for( std::size_t p = std::lower_bound( pb + ws.gofs[ k ] , pb + e ,
-                                           ci - 1e-9 ) - pb ;
-         p < e ; ++p )
+    for( std::size_t p = gfind( std::lower_bound( pb + ws.gofs[ k ] ,
+                                                  pb + e , ci - 1e-9 ) -
+                                pb ) ;
+         p < e ; p = gfind( p + 1 ) )
      if( meets( ws.gidx[ p ] ) )
       ws.cand.push_back( ws.gidx[ p ] );
     const auto & mk = ws.members[ k ];
@@ -1062,9 +1202,38 @@ class ThermalUnitDPSolverBase : public Solver
          ++q )
      if( meets( mk[ q ] ) )
       ws.cand.push_back( mk[ q ] );
+    };
+   if( dlist )
+    for( std::size_t q = ws.dofs[ ws.lid[ i ] ] ;
+         q < ws.dofs[ ws.lid[ i ] + 1 ] ; ++q )
+     collect( ws.dk[ q ] );
+   else
+    for( std::size_t k = 0 ; k < K ; ++k )
+     if( ldom( k , ws.lid[ i ] ) )
+      collect( k );
+   // first, whether a candidate removes i before any trimming, which does
+   // not depend on their order; only those whose domain contains that of i
+   // can. This is all the domination does without trimming
+   if( ! point ) {
+    for( const std::size_t j : ws.cand ) {
+     if( ( ! contains( j , i ) ) || ( ! gate( j , i ) ) || settled( j , i ) )
+      continue;
+     ++cnt.pairs;
+     if( is_dominated_by( F[ i ] , F[ j ] , domeps - off_of( j , i ) ) ) {
+      kill( i );
+      ++cnt.dominated;
+      break;
+      }
+     }
+    if( ( ! keep[ i ] ) || ( ! trim ) )
+     continue;
     }
+   // then the candidates in increasing order trim i, and remove it if what
+   // is left of i is dominated; a candidate of the list has already been
+   // compared with i as long as i is not trimmed
    std::sort( ws.cand.begin() , ws.cand.end() );
    const std::size_t n_old = F.size();
+   bool cut = false;
    for( std::size_t c = 0 ; ; ++c ) {
     std::size_t j;
     if( c < ws.cand.size() )
@@ -1078,26 +1247,40 @@ class ThermalUnitDPSolverBase : public Solver
      }
     if( j == i ) continue;
     if( ! keep[ j ] ) continue;
-    if( ! gate( j , i ) )
+    if( ( ! gate( j , i ) ) || settled( j , i ) )
      continue;
     ++cnt.pairs;
-    if( is_dominated_by( F[ i ] , F[ j ] , domeps ) ||
-        ( point && ( eval( F[ j ] , xi ) <= fi ) ) ) {
-     keep[ i ] = 0;
+    const double off = off_of( j , i );
+    if( point ) {
+     if( is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ||
+         ( eval( F[ j ] , xi ) + off <= fi ) ) {
+      kill( i );
+      ++cnt.dominated;
+      break;
+      }
+     continue;
+     }
+    if( ( cut || ( j >= n_old ) ) && contains( j , i ) &&
+        is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ) {
+     kill( i );
      ++cnt.dominated;
      break;
      }
-    if( point )
-     continue;
     if( ! trim )
      continue;
     // the part of the domain of i where j is not larger
-    const double li = F[ i ].front().left , ri = F[ i ].back().right;
-    const double oa = std::max( li , F[ j ].front().left );
-    const double ob = std::min( ri , F[ j ].back().right );
+    const double li = ws.dl[ i ] , ri = ws.dr[ i ];
+    const double oa = std::max( li , ws.dl[ j ] );
+    const double ob = std::min( ri , ws.dr[ j ] );
     if( ob - oa <= 1e-9 )
      continue;
-    not_larger( F[ i ] , F[ j ] , oa , ob , ws.cover );
+    // none if the minimum of j on the overlap exceeds the values of i at
+    // its ends, the larger of which is the maximum of i there (i is convex)
+    const double mi = std::max( eval( F[ i ] , oa ) , eval( F[ i ] , ob ) );
+    if( min_over( F[ j ] , oa , ob ).first + off >
+        mi + 1e-9 * std::max( 1.0 , std::abs( mi ) ) )
+     continue;
+    not_larger( F[ i ] , F[ j ] , oa , ob , ws.cover , off );
     if( ws.cover.empty() )
      continue;
     // what remains of [ li , ri ]: its first part stays in i, the others
@@ -1119,7 +1302,7 @@ class ThermalUnitDPSolverBase : public Solver
     if( ri > from + narrow( from , ri ) )
      ws.rest.emplace_back( from , ri );
     if( ws.rest.empty() ) {       // dominated on the whole domain
-     keep[ i ] = 0;
+     kill( i );
      ++cnt.dominated;
      break;
      }
@@ -1134,6 +1317,8 @@ class ThermalUnitDPSolverBase : public Solver
       }
      const auto vp = min_over( Fr , ws.rest[ k ].first ,
                                ws.rest[ k ].second );
+     ws.dl.push_back( Fr.front().left );
+     ws.dr.push_back( Fr.back().right );
      F.push_back( std::move( Fr ) );
      split( i , vp );
      keep.push_back( 1 );
@@ -1143,9 +1328,12 @@ class ThermalUnitDPSolverBase : public Solver
      }
     clamp_domain( F[ i ] , ws.rest[ 0 ].first , ws.rest[ 0 ].second );
     if( F[ i ].empty() ) {
-     keep[ i ] = 0;
+     kill( i );
      break;
      }
+    ws.dl[ i ] = F[ i ].front().left;
+    ws.dr[ i ] = F[ i ].back().right;
+    cut = true;
     shrink( i , min_over( F[ i ] , ws.rest[ 0 ].first ,
                           ws.rest[ 0 ].second ) );
     }
@@ -1394,6 +1582,21 @@ class ThermalUnitDPSolverBase : public Solver
   * function is pointwise not larger [see ThermalUnitExtDPSolver]. */
  virtual bool label_dominates( Index a , Index b ) const { return( true ); }
 
+ /// how label \p a dominates label \p b: 0 not, 1 as label_dominates(),
+ /// 2 up to the offset label_offset()
+ /** 1 if label_dominates( a , b ), and 2 if an on-state with label \p a at
+  * \f$ t \f$ does what one with label \p b does at the price of an extra
+  * cost of label_offset( \f$ t \f$ ) at most, so that it prunes it where its
+  * value function plus that offset is not larger [see prune_states()];
+  * 0 otherwise. The default has no offset. */
+ virtual int label_dominance( Index a , Index b ) const {
+  return( label_dominates( a , b ) ? 1 : 0 );
+  }
+
+ /// the offset of the domination 2 of label_dominance() among the states
+ /// of the instant \p t, i.e., for the moves into \p t + 1
+ virtual double label_offset( Index t ) const { return( 0 ); }
+
  /// true if the domination may also trim the domain of a state
  /** If true, an on-state loses the part of its domain where another one,
   * whose label and run-length allow it to prune it, is not larger (the
@@ -1401,9 +1604,9 @@ class ThermalUnitDPSolverBase : public Solver
   * into two states. This matters when the domains of the value functions
   * are narrow and shifted with respect to each other, e.g., with moves at
   * the full ramp; for a thermal unit, whose value functions span the whole
-  * reachable range, it is f_trim_dom, false unless the Solver sets it [see
+  * reachable range, it is false unless the Solver says otherwise [see
   * ThermalUnitExtDPSolver::intTrimDomination]. */
- virtual bool trim_domination( void ) const { return( f_trim_dom ); }
+ virtual bool trim_domination( void ) const { return( false ); }
 
  /// a lower bound on the cost of the moves into instant \p t
  /** Not larger than the cost of any move out of any label into \p t; the
@@ -1483,6 +1686,8 @@ class ThermalUnitDPSolverBase : public Solver
  // -- design (investment) --------------------------------------------- //
  bool   has_design{ false };  ///< true iff the unit has an investment cost
  double design_cost{ 0 };     ///< design variable objective coefficient
+ /// the value of the best schedule last given to design_value()
+ double f_raw_value{ TUEDPINF };
  bool   design_on{ false };   ///< the design decision computed by run_DP()
 
  // -- fixed Variable handling ----------------------------------------- //
@@ -1496,9 +1701,6 @@ class ThermalUnitDPSolverBase : public Solver
  bool fixed_to_max{ false };    ///< "FixToMaximum" of the unit is positive
  bool f_must_build{ false };    ///< commitment fixed ON, or design fixed to 1
  bool f_no_build{ false };      ///< the design variable is fixed to 0
-
- /// whether the domination of a thermal unit trims [see trim_domination()]
- bool f_trim_dom{ false };
 
  double eps{ 1e-10 };         ///< numerical tolerance
 

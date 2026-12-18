@@ -12,6 +12,9 @@
   "v4.0-singlebus-reserve"). The network / OTS part of the framework is
   intentionally ignored: instances have a single node and a single nodal
   balance, so no DCNetworkBlock / OTSNetworkBlock and no lines are written.
+  The fleets of schema "v4.1-singlebus-reserve-reactive-nuclear" also have
+  units of type "Nuclear", with the per-unit field `down_mod_start_cost`:
+  with --nuclear (or --nuclear-single) those units are NuclearUnitBlocks.
 
   The produced file conforms to the SMS++ UCBlock format with:
     - one ThermalUnitBlock per generator (all on node 0);
@@ -53,13 +56,18 @@ taken by decreasing MaxPower (the first one in the file first on a tie), and
 the shortest such prefix whose capacity is at least `nuclear_share` times
 that of the fleet is made of NuclearUnitBlocks, the other units staying
 ThermalUnitBlocks, which balance the load around the nuclear output. See
-`nuclear_units`.
+`nuclear_units`. With `nuclear_share` = 0 the nuclear units are those of
+type "Nuclear" in the data, or every unit if there is none.
+
+The cost of a downward modulation (`DownModulationStartCost`) is the keyword
+`down_start_cost` if given, otherwise the field `down_mod_start_cost` of the
+unit in the data, if any.
 """
 function convert_json_to_nc4(json_path::String, nc_path::String;
                              nuclear::Bool = false, mod_time::Int = 8,
                              mod_frac::Float64 = 0.25,
                              su_frac::Float64 = 1.0,
-                             nuclear_share::Float64 = 1.0, rules...)
+                             nuclear_share::Float64 = 0.0, rules...)
 
     data = JSON.parsefile(json_path)
 
@@ -94,8 +102,13 @@ function convert_json_to_nc4(json_path::String, nc_path::String;
     primary_rho   = haskey(th, "primary_rho")   ? Float64.(th["primary_rho"])   : zeros(n_gen)
     secondary_rho = haskey(th, "secondary_rho") ? Float64.(th["secondary_rho"]) : zeros(n_gen)
 
-    # the units that are NuclearUnitBlocks
-    is_nuclear = nuclear ? nuclear_units(p_max, nuclear_share) : falses(n_gen)
+    # the units that are NuclearUnitBlocks, and the cost of their downward
+    # modulations
+    by_type = nuclear_share <= 0 && any(typed_nuclear(th))
+    is_nuclear = !nuclear ? falses(n_gen) :
+                 by_type ? typed_nuclear(th) :
+                 nuclear_units(p_max, nuclear_share > 0 ? nuclear_share : 1.0)
+    rules = down_start_costs(th, n_gen; rules...)
 
     # --- demand: single load = total system demand -----------------------
     # loads.profile is a 1-element list whose entry is the length-n_periods
@@ -240,7 +253,8 @@ function convert_json_to_nc4(json_path::String, nc_path::String;
                     mod_frac * ramp_down[g]
                 def_nuclear_rules(ug, p_min[g], p_max[g], ramp_up[g], ramp_down[g];
                                   reserve_mw = (primary_rho[g] + secondary_rho[g]) *
-                                               p_max[g], rules...)
+                                               p_max[g],
+                                  unit_rules(rules, g)...)
             end
         end
 
@@ -251,7 +265,7 @@ function convert_json_to_nc4(json_path::String, nc_path::String;
         blk.attrib["dt_hours"]    = Float64(get(meta, "dt_hours", 1.0))
         haskey(meta, "horizon") && (blk.attrib["horizon"] = meta["horizon"])
         haskey(meta, "seed")    && (blk.attrib["seed"]    = meta["seed"])
-        nuclear && nuclear_share < 1 &&
+        nuclear && (by_type || 0 < nuclear_share < 1) &&
             (blk.attrib["n_nuclear"] = count(is_nuclear))
     end  # NCDataset
 
@@ -393,6 +407,35 @@ function nuclear_units(p_max::Vector{Float64}, share::Float64)
 end
 
 """
+    typed_nuclear(th) -> BitVector
+
+The units of type "Nuclear" in the thermal block `th` of the data (none if
+the data have no type).
+"""
+typed_nuclear(th) = haskey(th, "type") ? BitVector(th["type"] .== "Nuclear") :
+                                         falses(length(th["p_min"]))
+
+"""
+    down_start_costs(th, n; rules...) -> Dict
+
+The keywords `rules` with `down_start_cost` turned into a vector over the `n`
+units: the keyword if given, the same for every unit, otherwise the field
+`down_mod_start_cost` of the data, otherwise 0. `unit_rules` gives back the
+keywords of one unit.
+"""
+function down_start_costs(th, n::Int; rules...)
+    d = Dict{Symbol,Any}(rules)
+    d[:down_start_cost] =
+        haskey(d, :down_start_cost) ? fill(Float64(d[:down_start_cost]), n) :
+        haskey(th, "down_mod_start_cost") ?
+            Float64.(th["down_mod_start_cost"]) : zeros(n)
+    return d
+end
+
+unit_rules(d::Dict{Symbol,Any}, g::Int) =
+    Dict{Symbol,Any}(k => (k == :down_start_cost ? v[g] : v) for (k, v) in d)
+
+"""
     off_ramp(b, p_min, p_max, ramp_up, ramp_down) -> Float64
 
 The threshold `b` moved, if needed, so that neither its distance from
@@ -439,11 +482,18 @@ the original model:
   zeroed, so that it does start up inside the horizon;
 - `day_length`, `mods_per_day`, `starts_per_day`: `DayLength` and the daily
   limits on the modulations and the start-ups (-1 = unlimited);
+- `starts_per_week`, `week_length`: the weekly limit on the start-ups (-1 =
+  unlimited) and `WeekLength` (0 = not written, i.e., 7 days, or the
+  horizon if there are no days);
 - `deep`: add the deep decreases, with threshold `MinPower + deep_frac
-  (MaxPower - MinPower)` and gradient `deep_grad DeltaRampDown`, and
-  `deeps_per_day` of them at most per day (-1 = unlimited);
-- `down_cost`, `deep_cost`: the cost of a downward modulation step and of a
-  deep decrease (0 = none).
+  (MaxPower - MinPower)`, or `deep_pn MaxPower` if `deep_pn` > 0, and
+  gradient `deep_grad DeltaRampDown` (0 = no condition on the speed), and
+  `deeps_per_day` of them at most per day (-1 = unlimited); with
+  `deep_count` = 1 a deep decrease is counted once per downward modulation
+  (`DeepDecreaseCount`, 0 = at every instant that meets the conditions);
+- `down_cost`, `deep_cost`, `down_start_cost`: the cost of a downward
+  modulation step, of a deep decrease and of a downward modulation, paid
+  once at its first step (0 = none).
 
 The breakpoints and the deep-decrease threshold are kept away from the whole
 numbers of ramps from `MinPower` and `MaxPower` by `off_ramp`.
@@ -454,9 +504,12 @@ function def_nuclear_rules(grp, p_min::Float64, p_max::Float64,
                            bands::Float64 = 0.0, reserve_mw::Float64 = 0.0,
                            day_length::Int = 0,
                            mods_per_day::Int = -1, starts_per_day::Int = -1,
+                           starts_per_week::Int = -1, week_length::Int = 0,
                            deep::Bool = false, deeps_per_day::Int = -1,
-                           deep_frac::Float64 = 0.4, deep_grad::Float64 = 0.8,
-                           down_cost::Float64 = 0.0, deep_cost::Float64 = 0.0)
+                           deep_frac::Float64 = 0.4, deep_pn::Float64 = 0.0,
+                           deep_grad::Float64 = 0.8, deep_count::Int = 0,
+                           down_cost::Float64 = 0.0, deep_cost::Float64 = 0.0,
+                           down_start_cost::Float64 = 0.0)
     mod_length == 0 &&
         (mod_length = floor(Int, (p_max - p_min) / min(ramp_up, ramp_down)) + 1)
     mod_length != 1 &&
@@ -480,19 +533,31 @@ function def_nuclear_rules(grp, p_min::Float64, p_max::Float64,
         (defVar(grp, "ModulationsPerDay", UInt32, ())[:] = UInt32(mods_per_day))
     starts_per_day >= 0 &&
         (defVar(grp, "StartUpsPerDay", UInt32, ())[:] = UInt32(starts_per_day))
+    starts_per_week >= 0 &&
+        (defVar(grp, "StartUpsPerWeek", UInt32, ())[:] =
+             UInt32(starts_per_week))
+    week_length > 0 &&
+        (defVar(grp, "WeekLength", UInt32, ())[:] = UInt32(week_length))
     if deep
+        thr = deep_pn > 0 ? deep_pn * p_max :
+                            p_min + deep_frac * (p_max - p_min)
         defVar(grp, "DeepDecreaseThreshold", Float64, ())[:] =
-            off_ramp(p_min + deep_frac * (p_max - p_min), p_min, p_max,
-                     ramp_up, ramp_down)
+            off_ramp(thr, p_min, p_max, ramp_up, ramp_down)
         defVar(grp, "DeepDecreaseGradient", Float64, ())[:] =
             deep_grad * ramp_down
         deeps_per_day >= 0 &&
             (defVar(grp, "DeepDecreasesPerDay", UInt32, ())[:] = UInt32(deeps_per_day))
         deep_cost > 0 &&
             (defVar(grp, "DeepDecreaseCost", Float64, ())[:] = deep_cost)
+        deep_count != 0 &&
+            (defVar(grp, "DeepDecreaseCount", UInt32, ())[:] =
+                 UInt32(deep_count))
     end
     down_cost > 0 &&
         (defVar(grp, "DownModulationCost", Float64, ())[:] = down_cost)
+    down_start_cost > 0 &&
+        (defVar(grp, "DownModulationStartCost", Float64, ())[:] =
+             down_start_cost)
     return nothing
 end
 
@@ -545,20 +610,25 @@ the default output is unchanged:
   is worth thousands of periods of production can still afford to cycle;
 - `day_length`, `mods_per_day`, `starts_per_day`: `DayLength` and the daily
   limits on the modulations and the start-ups (-1 = unlimited);
-- `deep`: add the deep decreases, with threshold `MinPower + deep_frac
-  (MaxPower - MinPower)` and gradient `deep_grad DeltaRampDown`, and
-  `deeps_per_day` of them at most per day (-1 = unlimited);
-- `down_cost`, `deep_cost`: the cost of a downward modulation step and of a
-  deep decrease (0 = none);
+- `starts_per_week`, `week_length`: the weekly limit on the start-ups (-1 =
+  unlimited) and `WeekLength` (0 = not written);
+- `deep`, `deeps_per_day`, `deep_frac`, `deep_pn`, `deep_grad`,
+  `deep_count`: the deep decreases (see `def_nuclear_rules`);
+- `down_cost`, `deep_cost`, `down_start_cost`: the cost of a downward
+  modulation step, of a deep decrease and of a downward modulation (0 =
+  none; `down_start_cost`, if not given, from the data, see
+  `down_start_costs`);
 - `reserve`: primary and secondary spinning reserve (`PrimaryRho = 0.05`,
-  `SecondaryRho = 0.08`, or those of the data with `nuclear_share`);
+  `SecondaryRho = 0.08`, or those of the data with `nuclear_share` or with
+  units of type "Nuclear");
 - `reactive`: a commitment-gated reactive box (`[-1, 1]` when off, widened by
   `[-0.3, 0.45] MaxPower` when on);
 - `nuclear_share`: if positive, the units are not the first `n_units` but
   those that a fleet with this nuclear share makes nuclear (see
   `nuclear_units`), with the reserve participation of the data, so that
   each file is a unit of the fleet of `--nuclear --nuclear-share` (the file
-  name carries its index in the fleet);
+  name carries its index in the fleet); if 0 and the data have units of
+  type "Nuclear", the units are those, in the same way;
 - `suffix`: appended to the name of each file.
 
 Returns the list of written file paths.
@@ -570,14 +640,20 @@ function emit_nuclear_single_tubs(json_path::String, outdir::String;
                                   bands::Float64 = 0.0, day_length::Int = 0,
                                   mods_per_day::Int = -1,
                                   starts_per_day::Int = -1,
+                                  starts_per_week::Int = -1,
+                                  week_length::Int = 0,
                                   init_off::Bool = false,
                                   swing::Float64 = 0.0,
                                   su_frac::Float64 = 1.0,
                                   deep::Bool = false, deeps_per_day::Int = -1,
                                   deep_frac::Float64 = 0.4,
+                                  deep_pn::Float64 = 0.0,
                                   deep_grad::Float64 = 0.8,
+                                  deep_count::Int = 0,
                                   down_cost::Float64 = 0.0,
                                   deep_cost::Float64 = 0.0,
+                                  down_start_cost::Union{Nothing,Float64} =
+                                      nothing,
                                   reserve::Bool = false,
                                   reactive::Bool = false,
                                   nuclear_share::Float64 = 0.0,
@@ -618,11 +694,15 @@ function emit_nuclear_single_tubs(json_path::String, outdir::String;
     # the units: the first `n_units`, or, with `nuclear_share`, those that
     # the fleet makes nuclear (see `nuclear_units`), which then keep the
     # reserve participation of the data, as in the fleet
+    by_type = nuclear_share <= 0 && any(typed_nuclear(th))
     units = nuclear_share > 0 ? findall(nuclear_units(p_max, nuclear_share)) :
-                                collect(1:min(n_units, n_gen))
+            by_type ? findall(typed_nuclear(th)) :
+                      collect(1:min(n_units, n_gen))
+    dsc = down_start_costs(th, n_gen; (down_start_cost === nothing ? () :
+                           (; down_start_cost))...)[:down_start_cost]
     rho1 = fill(0.05, n_gen)
     rho2 = fill(0.08, n_gen)
-    if nuclear_share > 0
+    if nuclear_share > 0 || by_type
         haskey(th, "primary_rho") && haskey(th, "secondary_rho") ||
             error("json2nc4: --nuclear-share needs primary_rho and " *
                   "secondary_rho in $json_path")
@@ -694,9 +774,11 @@ function emit_nuclear_single_tubs(json_path::String, outdir::String;
             def_nuclear_rules(blk, p_min[g], p_max[g], ramp_up[g], ramp_down[g];
                               mod_length, stab_start, bands,
                               reserve_mw = (rho1[g] + rho2[g]) * p_max[g],
-                              day_length, mods_per_day, starts_per_day, deep,
-                              deeps_per_day, deep_frac, deep_grad,
-                              down_cost, deep_cost)
+                              day_length, mods_per_day, starts_per_day,
+                              starts_per_week, week_length, deep,
+                              deeps_per_day, deep_frac, deep_pn, deep_grad,
+                              deep_count, down_cost, deep_cost,
+                              down_start_cost = dsc[g])
             if reserve
                 rho1[g] > 0.0 &&
                     (defVar(blk, "PrimaryRho",   Float64, ())[:] = rho1[g])
@@ -749,7 +831,8 @@ Options (nuclear modes; the operating rules of NuclearUnitBlock):
                       plus secondary reserve of the unit at full output
                       (PrimaryRho + SecondaryRho times MaxPower)
   --nuclear-share F   only the largest units, whose capacity is at least F
-                      of the fleet's, are nuclear, default 1; with
+                      of the fleet's, are nuclear, default those of type
+                      Nuclear in the data, or all if there is none; with
                       --nuclear-single the files are those units, with the
                       reserve participation of the data
   --init-off          the unit enters the horizon off
@@ -759,20 +842,47 @@ Options (nuclear modes; the operating rules of NuclearUnitBlock):
   --day-length D      periods of a day (DayLength), default the horizon
   --mods-per-day C    modulations per day, default unlimited
   --starts-per-day V  start-ups per day, default unlimited
+  --starts-per-week V start-ups per week, default unlimited
+  --week-length W     periods of a week (WeekLength), default 7 days
   --deep              add the deep decreases
   --deeps-per-day A   deep decreases per day, default unlimited
   --deep-frac F       the threshold of the deep decreases at F of the range
                       above MinPower, default 0.4
+  --deep-pn F         the threshold of the deep decreases at F of MaxPower,
+                      instead of --deep-frac
   --deep-grad F       the gradient of the deep decreases at F of the ramp
-                      down, default 0.8
+                      down (0 = no condition on the speed), default 0.8
+  --deep-count-mod    a deep decrease is counted once per downward
+                      modulation (DeepDecreaseCount 1)
   --down-cost X       cost of a downward modulation step, default 0
   --deep-cost X       cost of a deep decrease, default 0
+  --down-start-cost X cost of a downward modulation, paid at its first step,
+                      default the field down_mod_start_cost of the unit in
+                      the data, or 0
+  --edf               the values of EDF, which the options that follow
+                      or precede it change: --mod-time 9 --mod-frac 0
+                      --mod-length 0 --stab-start 3 --bands-reserve
+                      --day-length 96 --mods-per-day 4 --deep
+                      --deeps-per-day 1 --deep-pn 0.45 --deep-grad 0
+                      --deep-count-mod --starts-per-week 1
 Options (--nuclear-single only):
   --periods N         keep the first N periods only
   --reserve           primary and secondary spinning reserve
   --reactive          commitment-gated reactive power box
   --suffix S          appended to the name of each file
 """
+
+# the operating rules of the preset --edf, those of a nuclear unit of EDF:
+# a stable output for 8 instants (2 hours at 15 minutes) after a modulation,
+# whose length only the ramps and the bands set, 4 modulations and 2 deep
+# decreases a day, the deep decreases below 45% of MaxPower whatever their
+# speed and counted once per modulation, 1 start-up a week, 3 instants of
+# stability after a start-up and the bands of the reserve; ModulationTime 9
+# and a modulation ramp of 0 are set in main()
+const EDF_RULES = (mod_length = 0, stab_start = 3, bands = -1.0,
+                   day_length = 96, mods_per_day = 4, deep = true,
+                   deeps_per_day = 2, deep_pn = 0.45, deep_grad = 0.0,
+                   deep_count = 1, starts_per_week = 1)
 
 function main()
     if length(ARGS) < 1
@@ -785,8 +895,9 @@ function main()
     nuclear = false
     single_dir = ""
     thermal_single_dir = ""
-    mod_time = 8
-    mod_frac = 0.25
+    mod_time = nothing
+    mod_frac = nothing
+    edf = false
     n_units = 5
     rules = Dict{Symbol,Any}()
     i = 1
@@ -836,6 +947,18 @@ function main()
             rules[:deep_frac] = parse(Float64, ARGS[i += 1])
         elseif a == "--deep-grad"
             rules[:deep_grad] = parse(Float64, ARGS[i += 1])
+        elseif a == "--deep-pn"
+            rules[:deep_pn] = parse(Float64, ARGS[i += 1])
+        elseif a == "--deep-count-mod"
+            rules[:deep_count] = 1
+        elseif a == "--starts-per-week"
+            rules[:starts_per_week] = parse(Int, ARGS[i += 1])
+        elseif a == "--week-length"
+            rules[:week_length] = parse(Int, ARGS[i += 1])
+        elseif a == "--down-start-cost"
+            rules[:down_start_cost] = parse(Float64, ARGS[i += 1])
+        elseif a == "--edf"
+            edf = true
         elseif a == "--down-cost"
             rules[:down_cost] = parse(Float64, ARGS[i += 1])
         elseif a == "--deep-cost"
@@ -857,6 +980,15 @@ function main()
     if isempty(positional)
         print(stderr, USAGE); exit(1)
     end
+
+    # the values of EDF, under the options given
+    if edf
+        rules = merge(Dict{Symbol,Any}(pairs(EDF_RULES)), rules)
+        mod_time === nothing && (mod_time = 9)
+        mod_frac === nothing && (mod_frac = 0.0)
+    end
+    mod_time === nothing && (mod_time = 8)
+    mod_frac === nothing && (mod_frac = 0.25)
     json_path = positional[1]
     if !isfile(json_path)
         println(stderr, "Error: file not found: $json_path")
@@ -901,7 +1033,7 @@ function main()
         print(stderr, USAGE); exit(1)
     end
     su_frac = pop!(rules, :su_frac, 1.0)
-    nuclear_share = pop!(rules, :nuclear_share, 1.0)
+    nuclear_share = pop!(rules, :nuclear_share, 0.0)
     convert_json_to_nc4(json_path, nc_path;
                         nuclear = nuclear, mod_time = mod_time,
                         mod_frac = mod_frac, su_frac = su_frac,

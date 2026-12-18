@@ -187,7 +187,19 @@
  * with different labels are never merged into their pointwise minimum, which
  * would not be convex. A state is only compared with the states whose label
  * dominates its own and whose domain meets its own, which are the only ones
- * that can remove a part of it. The surviving states are typically few, and
+ * that can remove a part of it, and not with those that keep the relation
+ * of their predecessors. A state reached by a move of window \f$ \{ 0 \}
+ * \f$ (e.g., the stable move of a nuclear unit whose output is constant
+ * between two modulations) out of a state at \f$ t - 1 \f$ whose domain it
+ * keeps has the function of the latter plus one that only depends on
+ * \f$ p \f$ and on the move. Hence, if two such states with the same move
+ * come from states that could be compared at \f$ t - 1 \f$ and that the
+ * domination did not trim there, then neither removes nor trims the other
+ * at \f$ t \f$, unless the one that may be dominated has been trimmed at
+ * \f$ t \f$ by a third state; the pair is not compared. Since a pair is
+ * only skipped when the comparison would find nothing, the states that
+ * survive are the same, up to the rounding. The surviving states are
+ * typically few, and
  * therefore the time usually grows much slower than in the worst case (as
  * about \f$ T^{1.7} \f$ on single units of 96 to 2976 periods, against
  * about \f$ T^2 \f$ for ThermalUnitDPSolver); however, in the worst case
@@ -368,6 +380,11 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   *
   * - pieces: the quadratic pieces of the value functions of the kept states;
   *
+  * - pieces_at: the same pieces, instant by instant (pieces_at[ t ] of the
+  *   states kept at t, whose number is the size of the lists at t), so that
+  *   they can be read after the solve, when the value functions are no
+  *   longer stored [see f_dom];
+  *
   * - peak: the largest number of on-states kept at an instant;
   *
   * - pairs: the pairs of states whose run-lengths and labels allow the
@@ -394,6 +411,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   unsigned long long dominated = 0;
   unsigned long long trimmed = 0;
   unsigned long long bounded = 0;
+  std::vector< unsigned long long > pieces_at;
   };
 
  /// the counters of the last run of the dynamic program
@@ -466,7 +484,13 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    * schedule is removed, by the bound of the suffix and, as intCBMinStates
    * and intWCtg say, by those of completion_bound() and of
    * build_ramp_ctg(); 0: no bound, the states are only removed by the
-   * domination (intWCtg and intCBMinStates are then ignored). */
+   * domination (intWCtg and intCBMinStates are then ignored); any other
+   * value is 1. The name is that of the parameter of ThermalUnitDPSolver,
+   * whose meaning is another one: there it is the order in which the graph
+   * of the on-intervals is searched by the bounds, 0 (its default) being no
+   * search by bounds at all and 2 the best-first one [see
+   * ThermalUnitDPSolver::intBoundPrune]; a BlockSolverConfig that attaches
+   * both Solvers sets it for each of them on its own. */
   intDomination ,     ///< which states may dominate the others
   /**< 1 (default): a state may be dominated by one of a run that reaches
    * the minimum up time no later, i.e., either past the minimum up time or
@@ -562,7 +586,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   * Once the Modification queue is drained, compute() only re-runs the
   * stages that have been invalidated (i.e., only those strictly after
   * the current stage value). Modifications that change input data reset
-  * stage to start, forcing a full re-execution. */
+  * stage to start, forcing a full re-execution, except those of the cost
+  * of building the unit, which only change f_best_cost [see invalidate()].
+  */
  enum stage_value {
   start = 0 ,     ///< nothing computed (or parameters have changed)
   loaded_OK = 1 , ///< parameters loaded from ThermalUnitBlock (reserved)
@@ -624,6 +650,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 
  /// drops the stages that the change \p what invalidates
  void invalidate( change_kind what ) override;
+
+ /// whether the domination trims the domains [see intTrimDomination]
+ bool trim_domination( void ) const override { return( f_trim_dom ); }
 
 /*--------------------------------------------------------------------------*/
 
@@ -701,7 +730,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /** f_F[ t ], f_tau[ t ], f_on[ t ] and f_link[ t ] have the same length:
   * f_F[ t ][ i ] is the value function of the on-state at t with run-length
   * f_tau[ t ][ i ] and label f_link[ t ][ i ].lab. Only the states that are
-  * reachable and that the pruning keeps are stored. */
+  * reachable and that the pruning keeps are stored, and f_F[ t ] is empty
+  * once its functions have been released [see f_dom]. */
  std::vector< std::vector< PQFun > > f_F;
  std::vector< std::vector< Index > > f_tau;
 
@@ -710,6 +740,15 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 
  /// the label and the predecessor of each on-state, parallel to f_F[ t ]
  std::vector< std::vector< OnLink > > f_link;
+
+ /// what the backward pass reads of f_F[ t ] when it is released
+ /** When no reserve is rewarded at t + 1, the backward pass only reads the
+  * domain and the first minimiser of each function of f_F[ t ]
+  * [see reserve_corr_argmin()]: run_DP() keeps them in f_dom[ t ], parallel
+  * to f_tau[ t ], and gives the storage of f_F[ t ] back to the pool as soon
+  * as the instant t + 1 is done, f_F[ t ] being then empty. Otherwise
+  * f_dom[ t ] is empty. */
+ std::vector< std::vector< DomArgmin > > f_dom;
 
  // -- allocation pooling for run_DP() ---------------------------------- //
  // The per-step build buffers m_new_* are swapped into
@@ -734,6 +773,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  int f_wctg_min{ 4 };   ///< intWCtgMinStates
  int f_cb_min{ 0 };     ///< intCBMinStates
  bool f_bound_prune{ true };  ///< intBoundPrune
+ bool f_trim_dom{ false };    ///< intTrimDomination
  bool f_dom_young{ true };    ///< intDomination
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
@@ -741,6 +781,12 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   m_start_labs;   ///< scratch for on_moves()
  /// scratch of the domination [see prune_states()]
  PruneScratch m_prune;
+ /// whether each on-state of an instant keeps the order of its predecessor
+ /// with respect to the others that do [see run_DP()]
+ std::vector< char > m_carried;
+ /// whether each on-state of the instant being pruned, and of the one
+ /// before it, has been trimmed by the domination [see run_DP()]
+ std::vector< char > m_shrunk , m_shrunk_prev;
  /// whether a label dominates another one, by their codes, for all the runs
  /// until the parameters are loaded again (empty with too many labels)
  std::vector< signed char > m_ldom_g;

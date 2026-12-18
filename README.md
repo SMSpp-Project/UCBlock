@@ -151,7 +151,9 @@ This builds the following folders:
 
 - [data/nc4/1UC_Data](data/nc4/1UC_Data), which contains instances of the
   single-unit thermal UC problem, `ThermalUnitBlock`, useful to test
-  specialised approaches such as the `ThermalUnitDPSolver` for
+  specialised approaches such as the `ThermalUnitDPSolver`, and of the
+  nuclear one, `NuclearUnitBlock`, among which, in `edf`, the test `Block`s
+  of the nuclear unit of EDF
 
 - [data/nc4/EC_Data](data/nc4/EC_Data), which contains instances of UC
   related to the optimal design of Energy Communities (and hence in

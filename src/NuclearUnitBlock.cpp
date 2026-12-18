@@ -147,11 +147,15 @@ static void check_modulation_ramps( const std::string & fn ,
 
 NuclearUnitBlock::~NuclearUnitBlock()
 {
+ Constraint::clear( v_form_rows );
  Constraint::clear( Nuclear_cuts );
  Constraint::clear( DeepDownLink );
  Constraint::clear( DeepLinkConst );
  Constraint::clear( DeepDropConst );
  Constraint::clear( DeepLowConst );
+ Constraint::clear( DeepOnceConst );
+ Constraint::clear( DownModStartLink );
+ Constraint::clear( StartUpsPerWeekConst );
  Constraint::clear( DeepDecreasesPerDayConst );
  Constraint::clear( StartUpsPerDayConst );
  Constraint::clear( ModulationsPerDayConst );
@@ -237,6 +241,18 @@ void NuclearUnitBlock::deserialize( const netCDF::NcGroup & group )
  if( ::deserialize( group , tmp , "DayLength" ) )
   f_day_length = Index( std::max( tmp , 0 ) );
 
+ f_start_ups_per_week = -1;
+ if( ::deserialize( group , tmp , "StartUpsPerWeek" ) )
+  f_start_ups_per_week = std::max( tmp , 0 );
+
+ f_week_length = 0;
+ if( ::deserialize( group , tmp , "WeekLength" ) )
+  f_week_length = Index( std::max( tmp , 0 ) );
+
+ f_deep_decrease_count = 0;
+ if( ::deserialize( group , tmp , "DeepDecreaseCount" ) )
+  f_deep_decrease_count = tmp;
+
  // a vector that is not provided, or is all 0 when 0 is the default, is
  // kept empty
  auto opt_vec = [ & ]( const std::string & name , std::vector< double > & v ,
@@ -262,6 +278,7 @@ void NuclearUnitBlock::deserialize( const netCDF::NcGroup & group )
   }
 
  opt_vec( "DownModulationCost" , v_down_modulation_cost , false );
+ opt_vec( "DownModulationStartCost" , v_down_mod_start_cost , false );
  opt_vec( "DeepDecreaseThreshold" , v_deep_threshold , true );
  opt_vec( "DeepDecreaseGradient" , v_deep_gradient , true );
  opt_vec( "DeepDecreaseCost" , v_deep_cost , false );
@@ -297,7 +314,8 @@ std::vector< std::string > NuclearUnitBlock::expected_vars( void )
    "StabilityAfterStartUp" , "PowerBands" , "ModulationsPerDay" ,
    "StartUpsPerDay" , "DeepDecreasesPerDay" , "DayLength" ,
    "DownModulationCost" , "DeepDecreaseThreshold" , "DeepDecreaseGradient" ,
-   "DeepDecreaseCost"
+   "DeepDecreaseCost" , "DownModulationStartCost" , "StartUpsPerWeek" ,
+   "WeekLength" , "DeepDecreaseCount"
    };
 
  auto ret = ThermalUnitBlock::expected_vars();
@@ -375,10 +393,20 @@ void NuclearUnitBlock::check_data_consistency( void ) const
    throw( std::invalid_argument( fn + ": DownModulationCost at time " +
                                  std::to_string( t ) + " is < 0" ) );
 
+ for( Index t = 0 ; t < v_down_mod_start_cost.size() ; ++t )
+  if( v_down_mod_start_cost[ t ] < 0 )
+   throw( std::invalid_argument( fn + ": DownModulationStartCost at time " +
+                                 std::to_string( t ) + " is < 0" ) );
+
  for( Index t = 0 ; t < v_deep_gradient.size() ; ++t )
-  if( v_deep_gradient[ t ] <= 0 )
+  if( v_deep_gradient[ t ] < 0 )
    throw( std::invalid_argument( fn + ": DeepDecreaseGradient at time " +
-                                 std::to_string( t ) + " is <= 0" ) );
+                                 std::to_string( t ) + " is < 0" ) );
+
+ if( ( f_deep_decrease_count != 0 ) && ( f_deep_decrease_count != 1 ) )
+  throw( std::invalid_argument( fn + ": DeepDecreaseCount is " +
+                                std::to_string( f_deep_decrease_count ) +
+                                ", but it must be 0 or 1" ) );
 
  for( Index t = 0 ; t < v_deep_cost.size() ; ++t )
   if( v_deep_cost[ t ] < 0 )
@@ -406,10 +434,79 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
  if( ( ! stvv ) && f_BlockConfig )
   stvv = f_BlockConfig->f_static_variables_Configuration;
  if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) ) {
-  f_tight_rules = sci->f_value & TightRules;
-  f_tight_ramp = sci->f_value & TightRamp;
-  f_tight_cuts = f_tight_rules && ( sci->f_value & TightCuts );
+  const int wf = sci->f_value;
+  f_tight_rules = wf & TightRules;
+  f_tight_ramp = wf & TightRamp;
+  f_window_cuts = wf & TightCuts;
+  f_rules_form = wf & RulesFormMsk;
+  f_stab_single = wf & StartUpStabSingle;
+  f_deep_f1 = wf & DeepByF1Rows;
+  f_reach = wf & ReachRows;
+  f_run_reach = wf & RunReach;
+  f_run_rules = wf & RunRules;
+  f_band_persp = wf & BandPersp;
+  f_band_config = wf & BandConfig;
+  f_coupled_stab = wf & CoupledStab;
+  f_case_persp = wf & CasePersp;
+  f_cont_se = wf & ContStartEnd;
   }
+
+ // each bit of the rules needs a formulation that has what it is written on
+ // [see generate_abstract_constraints()]
+ static const std::string fn =
+                       "NuclearUnitBlock::generate_abstract_variables: ";
+ if( f_rules_form > JZForm )
+  throw( std::logic_error( fn + "unknown formulation of the operating rules " +
+                           std::to_string( f_rules_form >> 8 ) ) );
+ const bool f1 = ( f_rules_form == F1Form );
+ const bool compact = ( ! f1 ) && ( ! graph_form( f_rules_form ) );
+ // F2A is F2 with a flow added, and so it is for the bits of F2
+ const bool f2 = ( f_rules_form == F2Form ) || ( f_rules_form == F2AForm );
+ // the formulations with the starts, the ends and the turn-off row
+ const bool layer = f2 || ( f_rules_form == F0Form ) ||
+                    ( f_rules_form == F3aForm );
+ const auto base = get_formulation();
+ const bool net = ( base == ptForm ) || ( base == DPForm ) ||
+                  ( base == SUForm ) || ( base == SDForm ) ||
+                  ( base == SUSDForm );
+
+ if( ( f_tight_rules || f_tight_ramp ) && ( ! f1 ) )
+  throw( std::logic_error( fn + "TightRules and TightRamp need F1" ) );
+ // TightCuts separates the tight rows of F1, and the window rows of F2, F3a
+ // and F2A
+ if( f_window_cuts && ( f1 ? ( ! f_tight_rules )
+                           : ( ! ( f2 || ( f_rules_form == F3aForm ) ) ) ) )
+  throw( std::logic_error( fn + "TightCuts needs F1 with TightRules, or "
+                                "F2, F3a or F2A" ) );
+ f_tight_cuts = f1 && f_window_cuts;
+ if( f1 )
+  f_window_cuts = false;
+ if( ( f_stab_single || f_deep_f1 || f_reach ) && ( ! compact ) )
+  throw( std::logic_error( fn + "StartUpStabSingle, DeepByF1Rows and "
+                                "ReachRows need F0, F2, F3a, F4, F2A or JZ" ) );
+ // F0 and JZ write the deep decreases by the rows of F1 only
+ if( ( f_rules_form == F0Form ) || ( f_rules_form == JZForm ) )
+  f_deep_f1 = true;
+ if( f_run_reach && ( ! net ) )
+  throw( std::logic_error( fn + "RunReach needs the pt, DP, SU, SD or SUSD "
+                                "formulation of the thermal part" ) );
+ if( f_run_rules && ( ( f_rules_form != F2Form ) || ( ! net ) ||
+                      ( base == ptForm ) ) )
+  throw( std::logic_error( fn + "RunRules needs F2 and the DP, SU, SD or "
+                                "SUSD formulation of the thermal part" ) );
+ if( f_band_persp && ( ! has_perspective_cuts() ) )
+  throw( std::logic_error( fn + "BandPersp needs the Perspective Cuts" ) );
+ if( f_case_persp && ( ! has_perspective_cuts() ) )
+  throw( std::logic_error( fn + "CasePersp needs the Perspective Cuts" ) );
+ if( f_band_config && ( f_rules_form != F2Form ) )
+  throw( std::logic_error( fn + "BandConfig needs F2" ) );
+ if( f_coupled_stab && ( ! layer ) )
+  throw( std::logic_error( fn + "CoupledStab needs F0, F2, F3a or F2A" ) );
+ // the starts and the ends are integer at the integer points by the
+ // turn-off row, which the lazy constraints only give to the integer ones
+ if( f_cont_se && ( ( ! layer ) || f_window_cuts ) )
+  throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
+                                "and the rows of the stability written" ) );
 
  // Modulation Variable- - - - - - - - - - - - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -444,9 +541,10 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
    v_modulation[ t++ ].is_fixed( true , eNoMod );
    }
 
- // the downward modulation Variable, if the direction matters: fixed to 0
- // wherever the modulation is
- if( has_modulation_direction() ) {
+ // the downward modulation Variable, if the direction matters (always in
+ // the compact formulations other than the default one, whose rows are
+ // written by direction): fixed to 0 wherever the modulation is
+ if( has_modulation_direction() || compact ) {
   v_modulation_down.resize( f_time_horizon );
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
    v_modulation_down[ t ].set_type( ColVariable::kBinary );
@@ -461,7 +559,8 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
  // the modulation start Variable, if a modulation may last more than one
  // instant and either the modulations per day are limited or the tight rows
  // are used, which are written on it
- if( ( f_max_modulation_length > 1 ) &&
+ if( ( f_rules_form == F1Form ) &&
+     ( f_max_modulation_length > 1 ) &&
      ( f_tight_rules || f_tight_cuts || ( f_modulations_per_day >= 0 ) ) ) {
   v_modulation_start.resize( f_time_horizon );
   for( auto & var : v_modulation_start )
@@ -485,25 +584,63 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   }
 
  // the deep-decrease Variable: at t = 0 there is no deep decrease unless
- // the unit is on at the beginning
+ // the unit is on at the beginning; the two auxiliary ones only exist if
+ // the rows (29)-(31) are written
  if( has_deep_decrease() ) {
+  const bool aux = ( f_rules_form == F1Form ) || f_deep_f1;
   v_deep.resize( f_time_horizon );
-  v_deep_drop.resize( f_time_horizon );
-  v_deep_low.resize( f_time_horizon );
+  if( aux ) {
+   v_deep_drop.resize( f_time_horizon );
+   v_deep_low.resize( f_time_horizon );
+   }
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
    v_deep[ t ].set_type( ColVariable::kBinary );
-   v_deep_drop[ t ].set_type( ColVariable::kBinary );
-   v_deep_low[ t ].set_type( ColVariable::kBinary );
+   if( aux ) {
+    v_deep_drop[ t ].set_type( ColVariable::kBinary );
+    v_deep_low[ t ].set_type( ColVariable::kBinary );
+    }
    }
   if( f_InitUpDownTime <= 0 )
-   for( auto v : { & v_deep , & v_deep_drop , & v_deep_low } ) {
-    ( *v )[ 0 ].set_value( 0.0 );
-    ( *v )[ 0 ].is_fixed( true , eNoMod );
-    }
+   for( auto v : { & v_deep , & v_deep_drop , & v_deep_low } )
+    if( ! v->empty() ) {
+     ( *v )[ 0 ].set_value( 0.0 );
+     ( *v )[ 0 ].is_fixed( true , eNoMod );
+     }
   add_static_variable( v_deep , "deep_nuclear" );
-  add_static_variable( v_deep_drop , "deep_drop_nuclear" );
-  add_static_variable( v_deep_low , "deep_low_nuclear" );
+  if( aux ) {
+   add_static_variable( v_deep_drop , "deep_drop_nuclear" );
+   add_static_variable( v_deep_low , "deep_low_nuclear" );
+   }
   }
+
+ // the deep decrease done in the downward modulation in progress, if it is
+ // counted once per modulation and the labels of the flows do not say it:
+ // no modulation is in progress at the beginning of the horizon, which a
+ // row says [see build_deep_once_rows()]
+ if( deep_once() && ( ! graph_form( f_rules_form ) ) ) {
+  v_deep_done.resize( f_time_horizon );
+  for( auto & var : v_deep_done )
+   var.set_type( ColVariable::kPosUnitary );
+  add_static_variable( v_deep_done , "deep_done_nuclear" );
+  }
+
+ // the starts of the downward modulations in the default formulation, if
+ // these have a cost
+ if( f1 && ( ! v_down_mod_start_cost.empty() ) ) {
+  v_mod_start_dn.resize( f_time_horizon );
+  for( auto & var : v_mod_start_dn )
+   var.set_type( ColVariable::kPosUnitary );
+  add_static_variable( v_mod_start_dn , "m_start_dn_nuclear" );
+  }
+
+ // the Variable of the formulations of the rules other than the default one
+ if( f_rules_form != F1Form )
+  generate_form_variables();
+
+ // the copies of the rules on the runs of the thermal part
+ if( f_run_rules )
+  generate_copy_variables();
+
  } // end( NuclearUnitBlock::generate_abstract_variables )
 
 /*--------------------------------------------------------------------------*/
@@ -515,6 +652,14 @@ void NuclearUnitBlock::build_rows( bool generate_ZOConstraints )
  // [see ThermalUnitBlock::build_rows()]: those below are written with the
  // same methods, so that they are generated and compared alike
  ThermalUnitBlock::build_rows( generate_ZOConstraints );
+
+ // the formulations of the rules other than the default one have rows of
+ // their own, the move of the output included
+ if( f_rules_form != F1Form ) {
+  build_form_rows();
+  build_run_rows();
+  return;
+  }
 
  // important information from the base class:
  // - if f_InitUpDownTime > 0 then the unit was on before the initial time
@@ -726,6 +871,11 @@ void NuclearUnitBlock::build_rows( bool generate_ZOConstraints )
  add_rows( ModulationConst , "ModulationConst_Nuclear" );
 
  generate_operating_rules();
+
+ // the rows on the runs of the thermal part and on the bands, in the groups
+ // of the formulations of the rules [see form_group()]
+ f_form_group = 0;
+ build_run_rows();
 
  } // end( NuclearUnitBlock::build_rows )
 /*--------------------------------------------------------------------------*/
@@ -954,191 +1104,7 @@ void NuclearUnitBlock::generate_operating_rules( void )
    }
   }
 
- // the bands of the output - - - - - - - - - - - - - - - - - - - - - - - -
- // b^1_t + b^2_t + b^3_t = u_t : one band per on instant, none when off;
- // the output is always in its band:
- //   p_t >= Pmin b^1 + B_1 b^2 + B_2 b^3 , p_t <= B_1 b^1 + B_2 b^2 + Pmax b^3
- // with e_t = m_t ( 1 - m_{t+1} ) the last step of a modulation; the band
- // only changes there, hence the steps of a modulation that precede the
- // last one keep the output in the band of origin, and the last one lands
- // in an adjacent band:
- //   b^k_t - b^k_{t-1} <= e_t + ( 1 - u_{t-1} ) , and the other way round
- //   b^k_t + b^k_{t-1} <= 2 - e_t , b^1_t + b^3_{t-1} <= 1 , and vice versa
- // and it moves in the direction of the modulation, a step that does not
- // decrease the output leaving the unit no lower than it found it:
- //   b^k_t + b^{k+1}_{t-1} <= 1 + d_t , b^{k+1}_t + b^k_{t-1} <= 2 - d_t
- // which matters where the landing power is a breakpoint of the bands and
- // both of them would hold it
- if( has_power_bands() ) {
-  const double B1 = v_power_bands[ 0 ] , B2 = v_power_bands[ 1 ];
-  auto band = [ & ]( Index k , Index t ) { return( & v_band[ k * T + t ] ); };
-
-  BandChoice.reserve( T );
-  BandPower.reserve( 2 * T );
-
-  // the rows of instant t, whose number depends on t: the inner vectors
-  // are reserved to their largest size, so that no row moves
-  ModulationEndLink.resize( T );
-  BandKeep.resize( T );
-  BandMove.resize( T );
-  for( Index t = 0 ; t < T ; ++t ) {
-   ModulationEndLink[ t ].reserve( 3 );
-   BandKeep[ t ].reserve( 6 );
-   BandMove[ t ].reserve( 11 );
-   }
-
-  for( Index t = 0 ; t < T ; ++t ) {
-   // the operational bounds, as in the rows of ThermalUnitBlock
-   const double pmin = get_operational_min_power( t );
-   const double pmax = get_operational_max_power( t );
-
-   row( BandChoice , { coeff_pair( band( 0 , t ) , 1.0 ) ,
-                       coeff_pair( band( 1 , t ) , 1.0 ) ,
-                       coeff_pair( band( 2 , t ) , 1.0 ) ,
-                       coeff_pair( & v_commitment[ t ] , -1.0 ) } , 0 , 0 );
-
-   row( BandPower , { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
-                      coeff_pair( band( 0 , t ) , - pmin ) ,
-                      coeff_pair( band( 1 , t ) , - B1 ) ,
-                      coeff_pair( band( 2 , t ) , - B2 ) } , 0 , INF );
-   row( BandPower , { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
-                      coeff_pair( band( 0 , t ) , - B1 ) ,
-                      coeff_pair( band( 1 , t ) , - B2 ) ,
-                      coeff_pair( band( 2 , t ) , - pmax ) } , -INF , 0 );
-
-   // e_t = m_t ( 1 - m_{t+1} ), the last step of a modulation
-   row( ModulationEndLink[ t ] , { coeff_pair( & v_modulation_end[ t ] ,
-					       1.0 ) ,
-                              coeff_pair( & v_modulation[ t ] , -1.0 ) } ,
-        -INF , 0 );
-   if( t + 1 < T ) {
-    row( ModulationEndLink[ t ] ,
-         { coeff_pair( & v_modulation_end[ t ] , 1.0 ) ,
-           coeff_pair( & v_modulation[ t + 1 ] , 1.0 ) } , -INF , 1 );
-    row( ModulationEndLink[ t ] ,
-         { coeff_pair( & v_modulation_end[ t ] , 1.0 ) ,
-           coeff_pair( & v_modulation[ t ] , -1.0 ) ,
-           coeff_pair( & v_modulation[ t + 1 ] , 1.0 ) } , 0 , INF );
-    }
-   // at the last instant of the horizon a modulation may be still in
-   // progress, exactly as it may in the DP: e_{T-1} is then free below
-   // m_{T-1}, and the band changes there or does not. A modulation that
-   // the horizon cuts, however, still owes its last step, hence it may
-   // only have L^M - 1 of them:
-   // sum_{h=T-L^M}^{T-1} m_h - e_{T-1} <= L^M - 1
-   // which for L^M = 1 says that a single-step modulation always ends
-   else {
-    LinearFunction::v_coeff_pair cf;
-    for( Index h = ( T >= L ? T - L : 0 ) ; h < T ; ++h )
-     cf.push_back( coeff_pair( & v_modulation[ h ] , 1.0 ) );
-    cf.push_back( coeff_pair( & v_modulation_end[ T - 1 ] , -1.0 ) );
-    row( ModulationEndLink[ t ] , std::move( cf ) , -INF , double( L - 1 ) );
-    }
-
-   if( ! t ) {
-    // the instant 0 has the (constant) band of the initial power, if the
-    // unit is on at the beginning; if it is off, the band it restarts in
-    // is free
-    if( f_InitUpDownTime <= 0 )
-     continue;
-    const Index b0 = ( f_InitialPower <= B1 ) ? 0 :
-                     ( ( f_InitialPower <= B2 ) ? 1 : 2 );
-    // ... and if it shuts down at 0 it has no band at all, which is what
-    // the term in the commitment leaves room for
-    for( Index k = 0 ; k < 3 ; ++k ) {
-     const double d0 = ( k == b0 ) ? 1.0 : 0.0;
-     row( BandKeep[ t ] , { coeff_pair( band( k , 0 ) , 1.0 ) ,
-                       coeff_pair( & v_modulation_end[ 0 ] , -1.0 ) } ,
-          -INF , d0 );
-     // d0 - b^k_0 <= e_0 + ( 1 - u_0 ): the band is the initial one unless
-     // a modulation ends at 0, and the unit that shuts down there has none
-     row( BandKeep[ t ] , { coeff_pair( band( k , 0 ) , -1.0 ) ,
-                       coeff_pair( & v_modulation_end[ 0 ] , -1.0 ) ,
-                       coeff_pair( & v_commitment[ 0 ] , 1.0 ) } ,
-          -INF , 1 - d0 );
-     row( BandMove[ t ] , { coeff_pair( band( k , 0 ) , 1.0 ) ,
-                       coeff_pair( & v_modulation_end[ 0 ] , 1.0 ) } ,
-          -INF , 2 - d0 );
-     }
-    if( b0 == 2 )
-     row( BandMove[ t ] , { coeff_pair( band( 0 , 0 ) , 1.0 ) } , -INF , 0 );
-    if( b0 == 0 )
-     row( BandMove[ t ] , { coeff_pair( band( 2 , 0 ) , 1.0 ) } , -INF , 0 );
-    // the band it may move to is the one the direction points at
-    if( b0 > 0 )
-     row( BandMove[ t ] , { coeff_pair( band( b0 - 1 , 0 ) , 1.0 ) ,
-                       coeff_pair( & v_modulation_down[ 0 ] , -1.0 ) } ,
-          -INF , 0 );
-    if( b0 < 2 )
-     row( BandMove[ t ] , { coeff_pair( band( b0 + 1 , 0 ) , 1.0 ) ,
-                       coeff_pair( & v_modulation_down[ 0 ] , 1.0 ) } ,
-          -INF , 1 );
-    // no step up from the top band, no step down from the bottom one [see
-    // the rows of t >= 1 below]
-    if( b0 == 2 )
-     row( BandMove[ t ] , { coeff_pair( & v_modulation[ 0 ] , 1.0 ) ,
-                       coeff_pair( & v_modulation_down[ 0 ] , -1.0 ) } ,
-          -INF , 0 );
-    if( b0 == 0 )
-     row( BandMove[ t ] , { coeff_pair( & v_modulation_down[ 0 ] , 1.0 ) } ,
-          -INF , 0 );
-    continue;
-    }
-
-   for( Index k = 0 ; k < 3 ; ++k ) {
-    // the band does not change, unless a modulation ends or the unit was
-    // off (in which case the band it restarts in is free)
-    row( BandKeep[ t ] , { coeff_pair( band( k , t ) , 1.0 ) ,
-                      coeff_pair( band( k , t - 1 ) , -1.0 ) ,
-                      coeff_pair( & v_modulation_end[ t ] , -1.0 ) ,
-                      coeff_pair( & v_commitment[ t - 1 ] , 1.0 ) } ,
-         -INF , 1 );
-    row( BandKeep[ t ] , { coeff_pair( band( k , t - 1 ) , 1.0 ) ,
-                      coeff_pair( band( k , t ) , -1.0 ) ,
-                      coeff_pair( & v_modulation_end[ t ] , -1.0 ) ,
-                      coeff_pair( & v_commitment[ t ] , 1.0 ) } , -INF , 1 );
-    // when a modulation ends the band does change
-    row( BandMove[ t ] , { coeff_pair( band( k , t ) , 1.0 ) ,
-                      coeff_pair( band( k , t - 1 ) , 1.0 ) ,
-                      coeff_pair( & v_modulation_end[ t ] , 1.0 ) } ,
-         -INF , 2 );
-    }
-   // and it moves to an adjacent band, never across the whole range
-   row( BandMove[ t ] , { coeff_pair( band( 0 , t ) , 1.0 ) ,
-                     coeff_pair( band( 2 , t - 1 ) , 1.0 ) } , -INF , 1 );
-   row( BandMove[ t ] , { coeff_pair( band( 2 , t ) , 1.0 ) ,
-                     coeff_pair( band( 0 , t - 1 ) , 1.0 ) } , -INF , 1 );
-   // ... in the direction the modulation has: the unit ends a step that
-   // does not decrease its output no lower than it began it, and a step
-   // that does not increase it no higher
-   for( Index k = 0 ; k + 1 < 3 ; ++k ) {
-    row( BandMove[ t ] , { coeff_pair( band( k , t ) , 1.0 ) ,
-                      coeff_pair( band( k + 1 , t - 1 ) , 1.0 ) ,
-                      coeff_pair( & v_modulation_down[ t ] , -1.0 ) } ,
-         -INF , 1 );
-    row( BandMove[ t ] , { coeff_pair( band( k + 1 , t ) , 1.0 ) ,
-                      coeff_pair( band( k , t - 1 ) , 1.0 ) ,
-                      coeff_pair( & v_modulation_down[ t ] , 1.0 ) } ,
-         -INF , 2 );
-    }
-   // a step leaves the band the unit is in towards an adjacent one, hence
-   // none goes up from the top band or down from the bottom one: within the
-   // horizon this follows from the rows above, but a modulation that the
-   // horizon cuts does not land, and it would escape them
-   //   m_t - d_t + b^3_{t-1} <= 1 , d_t + b^1_{t-1} <= 1
-   row( BandMove[ t ] , { coeff_pair( & v_modulation[ t ] , 1.0 ) ,
-                     coeff_pair( & v_modulation_down[ t ] , -1.0 ) ,
-                     coeff_pair( band( 2 , t - 1 ) , 1.0 ) } , -INF , 1 );
-   row( BandMove[ t ] , { coeff_pair( & v_modulation_down[ t ] , 1.0 ) ,
-                     coeff_pair( band( 0 , t - 1 ) , 1.0 ) } , -INF , 1 );
-   }
-
-  add_rows( BandChoice , "BandChoice_Nuclear" );
-  add_rows( BandPower , "BandPower_Nuclear" );
-  add_rows( ModulationEndLink , "ModulationEnd_Nuclear" );
-  add_rows( BandKeep , "BandKeep_Nuclear" );
-  add_rows( BandMove , "BandMove_Nuclear" );
-  }
+ build_band_rows( true );
 
  // stability after a start-up - - - - - - - - - - - - - - - - - - - - - - -
  // a unit that starts up at t cannot begin a modulation before t + A, i.e.,
@@ -1200,82 +1166,27 @@ void NuclearUnitBlock::generate_operating_rules( void )
   add_rows( StartUpsPerDayConst , "StartUpsPerDay_Nuclear" );
   }
 
- // deep decreases - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
- // p_t + pd_t dd''_t >= pd_t ,
- // p_{t-1} - p_t - G_t dd'_t <= Dd_t with G_t = ( max{ D-_t , SD_t } -
- // Dd_t )^+ ,
- // dd_t - dd'_t - dd''_t - u_t >= -2
- // for the instants with an on predecessor (t = 0 only if on at the start)
- if( has_deep_decrease() ) {
-  const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
-  DeepLowConst.reserve( T );
-  DeepDropConst.reserve( T );
-  DeepLinkConst.reserve( T );
-  for( Index t = t0 ; t < T ; ++t ) {
-   const double pd = v_deep_threshold[ t ];
-   const double Dd = v_deep_gradient[ t ];
-   // the decrease is at most max{ D-_t , SD_t } [see above]
-   const double Pm = std::max( v_DeltaRampDown[ t ] , v_ShutDownLimit[ t ] );
-   // the output of an on unit is at least its minimum power, hence the tight
-   // form p_t + ( pd - Pmin )^+ dd''_t - pd u_t >= 0, which the off unit
-   // (p_t = 0) satisfies with any dd''_t; without the commitment the
-   // coefficient of dd''_t has to be the whole pd, which is weaker
-   if( f_tight_rules )
-    row( DeepLowConst ,
-         { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
-           coeff_pair( & v_deep_low[ t ] ,
-                       std::max( pd - get_operational_min_power( t ) ,
-                                 0.0 ) ) ,
-           coeff_pair( & v_commitment[ t ] , - pd ) } , 0 , INF );
-   else
-    row( DeepLowConst , { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
-                          coeff_pair( & v_deep_low[ t ] , pd ) } , pd , INF );
+ // start-ups per week, and the starts of the downward modulations - - - -
+ build_week_rows();
+ if( ! v_mod_start_dn.empty() ) {
+  // a maximal sequence of downward steps is one modulation, the stability
+  // forbidding a step right after the end of one: s^-_t >= d_t - d_{t-1};
+  // with L^M = 1 every downward step is a modulation, s^-_t >= d_t, which
+  // is the same at the integer points and stronger in the relaxation
+  DownModStartLink.reserve( T );
+  const bool single = ( f_max_modulation_length <= 1 );
+  for( Index t = 0 ; t < T ; ++t ) {
    LinearFunction::v_coeff_pair cf;
-   if( t )
-    cf.push_back( coeff_pair( & v_active_power[ t - 1 ] , 1.0 ) );
-   cf.push_back( coeff_pair( & v_active_power[ t ] , -1.0 ) );
-   cf.push_back( coeff_pair( & v_deep_drop[ t ] ,
-                             - std::max( Pm - Dd , 0.0 ) ) );
-   row( DeepDropConst , std::move( cf ) , -INF ,
-        Dd - ( t ? 0 : f_InitialPower ) );
-   row( DeepLinkConst , { coeff_pair( & v_deep[ t ] , 1.0 ) ,
-                          coeff_pair( & v_deep_drop[ t ] , -1.0 ) ,
-                          coeff_pair( & v_deep_low[ t ] , -1.0 ) ,
-                          coeff_pair( & v_commitment[ t ] , -1.0 ) } ,
-        -2 , INF );
+   cf.push_back( coeff_pair( & v_mod_start_dn[ t ] , 1.0 ) );
+   cf.push_back( coeff_pair( & v_modulation_down[ t ] , -1.0 ) );
+   if( t && ( ! single ) )
+    cf.push_back( coeff_pair( & v_modulation_down[ t - 1 ] , 1.0 ) );
+   row( DownModStartLink , std::move( cf ) , 0 , INF );
    }
-  add_rows( DeepLowConst , "DeepLow_Nuclear" );
-  add_rows( DeepDropConst , "DeepDrop_Nuclear" );
-  add_rows( DeepLinkConst , "DeepLink_Nuclear" );
-
-  // a decrease by at least the deep gradient is larger than what a stable
-  // instant allows, hence a deep decrease is a downward modulation step:
-  // dd_t <= d_t (<= m_t when the direction does not matter)
-  if( f_tight_rules ) {
-   DeepDownLink.reserve( T );
-   for( Index t = t0 ; t < T ; ++t )
-    if( v_deep_gradient[ t ] > v_modulation_ramp_down[ t ] )
-     row( DeepDownLink ,
-          { coeff_pair( & v_deep[ t ] , 1.0 ) ,
-            coeff_pair( dir ? & v_modulation_down[ t ] : & v_modulation[ t ] ,
-                        -1.0 ) } , -INF , 0 );
-   if( ! DeepDownLink.empty() )
-    add_rows( DeepDownLink , "DeepDownLink_Nuclear" );
-   }
-
-  if( f_deep_decreases_per_day >= 0 ) {
-   DeepDecreasesPerDayConst.reserve( days.size() );
-   for( auto [ d0 , d1 ] : days ) {
-    LinearFunction::v_coeff_pair cf;
-    for( Index t = d0 ; t < d1 ; ++t )
-     cf.push_back( coeff_pair( & v_deep[ t ] , 1.0 ) );
-    row( DeepDecreasesPerDayConst , std::move( cf ) , -INF ,
-         double( f_deep_decreases_per_day ) );
-    }
-   add_rows( DeepDecreasesPerDayConst ,
-                          "DeepDecreasesPerDay_Nuclear" );
-   }
+  add_rows( DownModStartLink , "DownModulationStart_Nuclear" );
   }
+
+ build_deep_rows_f1( days );
  // the rows that are separated are those written on the start Variable,
  // which only exists if a modulation may last more than one instant
  if( generating_rows() ) {
@@ -1291,12 +1202,456 @@ void NuclearUnitBlock::generate_operating_rules( void )
 
 /*--------------------------------------------------------------------------*/
 
+void NuclearUnitBlock::build_band_rows( bool end_link , bool keep_move )
+{
+ if( ! has_power_bands() )
+  return;
+
+ const Index T = f_time_horizon;
+ const Index L = f_max_modulation_length;
+ const double INF = Inf< double >();
+
+ // append the row lhs <= sum coeff * var <= rhs [see push_row()]
+ auto row = [ & ]( std::vector< FRowConstraint > & rows ,
+                   LinearFunction::v_coeff_pair && cf , double lhs ,
+                   double rhs ) {
+  push_row( rows , std::move( cf ) , lhs , rhs );
+  };
+
+ // the bands of the output - - - - - - - - - - - - - - - - - - - - - - - -
+ // b^1_t + b^2_t + b^3_t = u_t : one band per on instant, none when off;
+ // the output is always in its band:
+ //   p_t >= Pmin b^1 + B_1 b^2 + B_2 b^3 , p_t <= B_1 b^1 + B_2 b^2 + Pmax b^3
+ // with e_t = m_t ( 1 - m_{t+1} ) the last step of a modulation; the band
+ // only changes there, hence the steps of a modulation that precede the
+ // last one keep the output in the band of origin, and the last one lands
+ // in an adjacent band:
+ //   b^k_t - b^k_{t-1} <= e_t + ( 1 - u_{t-1} ) , and the other way round
+ //   b^k_t + b^k_{t-1} <= 2 - e_t , b^1_t + b^3_{t-1} <= 1 , and vice versa
+ // and it moves in the direction of the modulation, a step that does not
+ // decrease the output leaving the unit no lower than it found it:
+ //   b^k_t + b^{k+1}_{t-1} <= 1 + d_t , b^{k+1}_t + b^k_{t-1} <= 2 - d_t
+ // which matters where the landing power is a breakpoint of the bands and
+ // both of them would hold it
+ const double B1 = v_power_bands[ 0 ] , B2 = v_power_bands[ 1 ];
+ auto band = [ & ]( Index k , Index t ) { return( & v_band[ k * T + t ] ); };
+
+ BandChoice.reserve( T );
+ BandPower.reserve( 2 * T );
+
+ // the rows of instant t, whose number depends on t: the inner vectors
+ // are reserved to their largest size, so that no row moves
+ if( end_link )
+  ModulationEndLink.resize( T );
+ if( keep_move ) {
+  BandKeep.resize( T );
+  BandMove.resize( T );
+  }
+ for( Index t = 0 ; t < T ; ++t ) {
+  if( end_link )
+   ModulationEndLink[ t ].reserve( 3 );
+  if( keep_move ) {
+   BandKeep[ t ].reserve( 6 );
+   BandMove[ t ].reserve( 11 );
+   }
+  }
+
+ for( Index t = 0 ; t < T ; ++t ) {
+  // the operational bounds, as in the rows of ThermalUnitBlock
+  const double pmin = get_operational_min_power( t );
+  const double pmax = get_operational_max_power( t );
+
+  row( BandChoice , { coeff_pair( band( 0 , t ) , 1.0 ) ,
+                      coeff_pair( band( 1 , t ) , 1.0 ) ,
+                      coeff_pair( band( 2 , t ) , 1.0 ) ,
+                      coeff_pair( & v_commitment[ t ] , -1.0 ) } , 0 , 0 );
+
+  row( BandPower , { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
+                     coeff_pair( band( 0 , t ) , - pmin ) ,
+                     coeff_pair( band( 1 , t ) , - B1 ) ,
+                     coeff_pair( band( 2 , t ) , - B2 ) } , 0 , INF );
+  row( BandPower , { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
+                     coeff_pair( band( 0 , t ) , - B1 ) ,
+                     coeff_pair( band( 1 , t ) , - B2 ) ,
+                     coeff_pair( band( 2 , t ) , - pmax ) } , -INF , 0 );
+
+  // e_t = m_t ( 1 - m_{t+1} ), the last step of a modulation, in the
+  // default formulation (in the other ones e_t is defined by the ends of
+  // the modulations, see build_compact_rows())
+  if( end_link ) {
+   row( ModulationEndLink[ t ] ,
+        { coeff_pair( & v_modulation_end[ t ] , 1.0 ) ,
+          coeff_pair( & v_modulation[ t ] , -1.0 ) } , -INF , 0 );
+   if( t + 1 < T ) {
+    row( ModulationEndLink[ t ] ,
+         { coeff_pair( & v_modulation_end[ t ] , 1.0 ) ,
+           coeff_pair( & v_modulation[ t + 1 ] , 1.0 ) } , -INF , 1 );
+    row( ModulationEndLink[ t ] ,
+         { coeff_pair( & v_modulation_end[ t ] , 1.0 ) ,
+           coeff_pair( & v_modulation[ t ] , -1.0 ) ,
+           coeff_pair( & v_modulation[ t + 1 ] , 1.0 ) } , 0 , INF );
+    }
+   // at the last instant of the horizon a modulation may be still in
+   // progress, exactly as it may in the DP: e_{T-1} is then free below
+   // m_{T-1}, and the band changes there or does not. A modulation that
+   // the horizon cuts, however, still owes its last step, hence it may
+   // only have L^M - 1 of them:
+   // sum_{h=T-L^M}^{T-1} m_h - e_{T-1} <= L^M - 1
+   // which for L^M = 1 says that a single-step modulation always ends
+   else {
+    LinearFunction::v_coeff_pair cf;
+    for( Index h = ( T >= L ? T - L : 0 ) ; h < T ; ++h )
+     cf.push_back( coeff_pair( & v_modulation[ h ] , 1.0 ) );
+    cf.push_back( coeff_pair( & v_modulation_end[ T - 1 ] , -1.0 ) );
+    row( ModulationEndLink[ t ] , std::move( cf ) , -INF ,
+         double( L - 1 ) );
+    }
+   }
+
+  // the configurations of F3b keep and move the band
+  if( ! keep_move )
+   continue;
+
+  if( ! t ) {
+   // the instant 0 has the (constant) band of the initial power, if the
+   // unit is on at the beginning; if it is off, the band it restarts in
+   // is free
+   if( f_InitUpDownTime <= 0 )
+    continue;
+   const Index b0 = ( f_InitialPower <= B1 ) ? 0 :
+                    ( ( f_InitialPower <= B2 ) ? 1 : 2 );
+   // ... and if it shuts down at 0 it has no band at all, which is what
+   // the term in the commitment leaves room for
+   for( Index k = 0 ; k < 3 ; ++k ) {
+    const double d0 = ( k == b0 ) ? 1.0 : 0.0;
+    row( BandKeep[ t ] , { coeff_pair( band( k , 0 ) , 1.0 ) ,
+                      coeff_pair( & v_modulation_end[ 0 ] , -1.0 ) } ,
+         -INF , d0 );
+    // d0 - b^k_0 <= e_0 + ( 1 - u_0 ): the band is the initial one unless
+    // a modulation ends at 0, and the unit that shuts down there has none
+    row( BandKeep[ t ] , { coeff_pair( band( k , 0 ) , -1.0 ) ,
+                      coeff_pair( & v_modulation_end[ 0 ] , -1.0 ) ,
+                      coeff_pair( & v_commitment[ 0 ] , 1.0 ) } ,
+         -INF , 1 - d0 );
+    row( BandMove[ t ] , { coeff_pair( band( k , 0 ) , 1.0 ) ,
+                      coeff_pair( & v_modulation_end[ 0 ] , 1.0 ) } ,
+         -INF , 2 - d0 );
+    }
+   if( b0 == 2 )
+    row( BandMove[ t ] , { coeff_pair( band( 0 , 0 ) , 1.0 ) } , -INF , 0 );
+   if( b0 == 0 )
+    row( BandMove[ t ] , { coeff_pair( band( 2 , 0 ) , 1.0 ) } , -INF , 0 );
+   // the band it may move to is the one the direction points at
+   if( b0 > 0 )
+    row( BandMove[ t ] , { coeff_pair( band( b0 - 1 , 0 ) , 1.0 ) ,
+                      coeff_pair( & v_modulation_down[ 0 ] , -1.0 ) } ,
+         -INF , 0 );
+   if( b0 < 2 )
+    row( BandMove[ t ] , { coeff_pair( band( b0 + 1 , 0 ) , 1.0 ) ,
+                      coeff_pair( & v_modulation_down[ 0 ] , 1.0 ) } ,
+         -INF , 1 );
+   // no step up from the top band, no step down from the bottom one [see
+   // the rows of t >= 1 below]
+   if( b0 == 2 )
+    row( BandMove[ t ] , { coeff_pair( & v_modulation[ 0 ] , 1.0 ) ,
+                      coeff_pair( & v_modulation_down[ 0 ] , -1.0 ) } ,
+         -INF , 0 );
+   if( b0 == 0 )
+    row( BandMove[ t ] , { coeff_pair( & v_modulation_down[ 0 ] , 1.0 ) } ,
+         -INF , 0 );
+   continue;
+   }
+
+  for( Index k = 0 ; k < 3 ; ++k ) {
+   // the band does not change, unless a modulation ends or the unit was
+   // off (in which case the band it restarts in is free)
+   row( BandKeep[ t ] , { coeff_pair( band( k , t ) , 1.0 ) ,
+                     coeff_pair( band( k , t - 1 ) , -1.0 ) ,
+                     coeff_pair( & v_modulation_end[ t ] , -1.0 ) ,
+                     coeff_pair( & v_commitment[ t - 1 ] , 1.0 ) } ,
+        -INF , 1 );
+   row( BandKeep[ t ] , { coeff_pair( band( k , t - 1 ) , 1.0 ) ,
+                     coeff_pair( band( k , t ) , -1.0 ) ,
+                     coeff_pair( & v_modulation_end[ t ] , -1.0 ) ,
+                     coeff_pair( & v_commitment[ t ] , 1.0 ) } , -INF , 1 );
+   // when a modulation ends the band does change
+   row( BandMove[ t ] , { coeff_pair( band( k , t ) , 1.0 ) ,
+                     coeff_pair( band( k , t - 1 ) , 1.0 ) ,
+                     coeff_pair( & v_modulation_end[ t ] , 1.0 ) } ,
+        -INF , 2 );
+   }
+  // and it moves to an adjacent band, never across the whole range
+  row( BandMove[ t ] , { coeff_pair( band( 0 , t ) , 1.0 ) ,
+                    coeff_pair( band( 2 , t - 1 ) , 1.0 ) } , -INF , 1 );
+  row( BandMove[ t ] , { coeff_pair( band( 2 , t ) , 1.0 ) ,
+                    coeff_pair( band( 0 , t - 1 ) , 1.0 ) } , -INF , 1 );
+  // ... in the direction the modulation has: the unit ends a step that
+  // does not decrease its output no lower than it began it, and a step
+  // that does not increase it no higher
+  for( Index k = 0 ; k + 1 < 3 ; ++k ) {
+   row( BandMove[ t ] , { coeff_pair( band( k , t ) , 1.0 ) ,
+                     coeff_pair( band( k + 1 , t - 1 ) , 1.0 ) ,
+                     coeff_pair( & v_modulation_down[ t ] , -1.0 ) } ,
+        -INF , 1 );
+   row( BandMove[ t ] , { coeff_pair( band( k + 1 , t ) , 1.0 ) ,
+                     coeff_pair( band( k , t - 1 ) , 1.0 ) ,
+                     coeff_pair( & v_modulation_down[ t ] , 1.0 ) } ,
+        -INF , 2 );
+   }
+  // a step leaves the band the unit is in towards an adjacent one, hence
+  // none goes up from the top band or down from the bottom one: within the
+  // horizon this follows from the rows above, but a modulation that the
+  // horizon cuts does not land, and it would escape them
+  //   m_t - d_t + b^3_{t-1} <= 1 , d_t + b^1_{t-1} <= 1
+  row( BandMove[ t ] , { coeff_pair( & v_modulation[ t ] , 1.0 ) ,
+                    coeff_pair( & v_modulation_down[ t ] , -1.0 ) ,
+                    coeff_pair( band( 2 , t - 1 ) , 1.0 ) } , -INF , 1 );
+  row( BandMove[ t ] , { coeff_pair( & v_modulation_down[ t ] , 1.0 ) ,
+                    coeff_pair( band( 0 , t - 1 ) , 1.0 ) } , -INF , 1 );
+  }
+
+ add_rows( BandChoice , "BandChoice_Nuclear" );
+ add_rows( BandPower , "BandPower_Nuclear" );
+ if( end_link )
+  add_rows( ModulationEndLink , "ModulationEnd_Nuclear" );
+ if( keep_move ) {
+  add_rows( BandKeep , "BandKeep_Nuclear" );
+  add_rows( BandMove , "BandMove_Nuclear" );
+  }
+
+ }  // end( NuclearUnitBlock::build_band_rows )
+
+/*--------------------------------------------------------------------------*/
+
+void NuclearUnitBlock::build_deep_rows_f1(
+                 const std::vector< std::pair< Index , Index > > & days )
+{
+ if( ! has_deep_decrease() )
+  return;
+
+ const Index T = f_time_horizon;
+ const bool dir = ! v_modulation_down.empty();
+ const double INF = Inf< double >();
+
+ // append the row lhs <= sum coeff * var <= rhs [see push_row()]
+ auto row = [ & ]( std::vector< FRowConstraint > & rows ,
+                   LinearFunction::v_coeff_pair && cf , double lhs ,
+                   double rhs ) {
+  push_row( rows , std::move( cf ) , lhs , rhs );
+  };
+
+ // deep decreases - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+ // p_t + pd_t dd''_t >= pd_t ,
+ // p_{t-1} - p_t - G_t dd'_t <= Dd_t with G_t = ( max{ D-_t , SD_t } -
+ // Dd_t )^+ ,
+ // dd_t - dd'_t - dd''_t - u_t >= -2
+ // for the instants with an on predecessor (t = 0 only if on at the start)
+ const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
+ DeepLowConst.reserve( T );
+ DeepDropConst.reserve( T );
+ DeepLinkConst.reserve( T );
+ for( Index t = t0 ; t < T ; ++t ) {
+  const double pd = v_deep_threshold[ t ];
+  const double Dd = v_deep_gradient[ t ];
+  // the decrease is at most max{ D-_t , SD_t } [see above]
+  const double Pm = std::max( v_DeltaRampDown[ t ] , v_ShutDownLimit[ t ] );
+  // the output of an on unit is at least its minimum power, hence the tight
+  // form p_t + ( pd - Pmin )^+ dd''_t - pd u_t >= 0, which the off unit
+  // (p_t = 0) satisfies with any dd''_t; without the commitment the
+  // coefficient of dd''_t has to be the whole pd, which is weaker
+  if( f_tight_rules )
+   row( DeepLowConst ,
+        { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
+          coeff_pair( & v_deep_low[ t ] ,
+                      std::max( pd - get_operational_min_power( t ) ,
+                                0.0 ) ) ,
+          coeff_pair( & v_commitment[ t ] , - pd ) } , 0 , INF );
+  else
+   row( DeepLowConst , { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
+                         coeff_pair( & v_deep_low[ t ] , pd ) } , pd , INF );
+  LinearFunction::v_coeff_pair cf;
+  if( t )
+   cf.push_back( coeff_pair( & v_active_power[ t - 1 ] , 1.0 ) );
+  cf.push_back( coeff_pair( & v_active_power[ t ] , -1.0 ) );
+  cf.push_back( coeff_pair( & v_deep_drop[ t ] ,
+                            - std::max( Pm - Dd , 0.0 ) ) );
+  row( DeepDropConst , std::move( cf ) , -INF ,
+       Dd - ( t ? 0 : f_InitialPower ) );
+  // counted once per downward modulation, the deep decrease is not counted
+  // again where the modulation has had it already
+  LinearFunction::v_coeff_pair cl = { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+                                      coeff_pair( & v_deep_drop[ t ] , -1.0 ) ,
+                                      coeff_pair( & v_deep_low[ t ] , -1.0 ) ,
+                                      coeff_pair( & v_commitment[ t ] , -1.0 ) };
+  if( ! v_deep_done.empty() )
+   cl.push_back( coeff_pair( & v_deep_done[ t ] , 1.0 ) );
+  row( DeepLinkConst , std::move( cl ) , -2 , INF );
+  }
+ add_rows( DeepLowConst , "DeepLow_Nuclear" );
+ add_rows( DeepDropConst , "DeepDrop_Nuclear" );
+ add_rows( DeepLinkConst , "DeepLink_Nuclear" );
+
+ // a decrease by more than the deep gradient is larger than what a stable
+ // instant allows, hence a deep decrease is a downward modulation step:
+ // dd_t <= d_t (<= m_t when the direction does not matter)
+ if( f_tight_rules ) {
+  DeepDownLink.reserve( T );
+  for( Index t = t0 ; t < T ; ++t )
+   if( v_deep_gradient[ t ] >= v_modulation_ramp_down[ t ] )
+    row( DeepDownLink ,
+         { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+           coeff_pair( dir ? & v_modulation_down[ t ] : & v_modulation[ t ] ,
+                       -1.0 ) } , -INF , 0 );
+  if( ! DeepDownLink.empty() )
+   add_rows( DeepDownLink , "DeepDownLink_Nuclear" );
+  }
+
+ if( f_deep_decreases_per_day >= 0 ) {
+  DeepDecreasesPerDayConst.reserve( days.size() );
+  for( auto [ d0 , d1 ] : days ) {
+   LinearFunction::v_coeff_pair cf;
+   for( Index t = d0 ; t < d1 ; ++t )
+    cf.push_back( coeff_pair( & v_deep[ t ] , 1.0 ) );
+   row( DeepDecreasesPerDayConst , std::move( cf ) , -INF ,
+        double( f_deep_decreases_per_day ) );
+   }
+  add_rows( DeepDecreasesPerDayConst ,
+                         "DeepDecreasesPerDay_Nuclear" );
+  }
+
+ build_deep_once_rows();
+
+ }  // end( NuclearUnitBlock::build_deep_rows_f1 )
+
+/*--------------------------------------------------------------------------*/
+
+void NuclearUnitBlock::build_deep_once_rows( void )
+{
+ if( v_deep_done.empty() )
+  return;
+
+ const Index T = f_time_horizon;
+ const double INF = Inf< double >();
+
+ auto row = [ & ]( LinearFunction::v_coeff_pair && cf , double lhs ,
+                   double rhs ) {
+  push_row( DeepOnceConst , std::move( cf ) , lhs , rhs );
+  };
+
+ // the modulation in progress at t is downward and was at t - 1, which then
+ // was a step of the same one (the stability forbids a step right after
+ // the end of a modulation), and it has had its deep decrease if it had it
+ // before t - 1 or at t - 1: h_t <= d_t , h_t <= d_{t-1} ,
+ // h_t <= h_{t-1} + dd_{t-1}, and h_0 <= 0. Where the starts s^-_t of the
+ // downward modulations exist, the first two are the single
+ // h_t <= d_t - s^-_t (= d_{t-1} - f^-_t in the flow formulations), a
+ // modulation that has had its deep decrease not starting at t. A
+ // modulation has at most L^M steps and contains t, hence the deep decrease
+ // it has had is in the last L^M - 1 instants,
+ // h_t <= sum_{ k = t - L^M + 1 }^{ t - 1 } dd_k , written for t >= L^M
+ // (for t < L^M the recursion above gives it); with L^M = 2 it is
+ // h_t <= dd_{t-1}, which makes the recursion redundant
+ const Index L = std::max( f_max_modulation_length , Index( 2 ) );
+ const bool has_s = ! v_mod_start_dn.empty();
+ DeepOnceConst.reserve( 8 * T + 1 );
+ row( { coeff_pair( & v_deep_done[ 0 ] , 1.0 ) } , -INF , 0 );
+ for( Index t = 1 ; t < T ; ++t ) {
+  ColVariable * h = & v_deep_done[ t ];
+  if( has_s )
+   row( { coeff_pair( h , 1.0 ) ,
+          coeff_pair( & v_modulation_down[ t ] , -1.0 ) ,
+          coeff_pair( & v_mod_start_dn[ t ] , 1.0 ) } , -INF , 0 );
+  else {
+   row( { coeff_pair( h , 1.0 ) ,
+          coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -INF , 0 );
+   row( { coeff_pair( h , 1.0 ) ,
+          coeff_pair( & v_modulation_down[ t - 1 ] , -1.0 ) } , -INF , 0 );
+   }
+  if( ( L > 2 ) || ( t < L ) )
+   row( { coeff_pair( h , 1.0 ) ,
+          coeff_pair( & v_deep_done[ t - 1 ] , -1.0 ) ,
+          coeff_pair( & v_deep[ t - 1 ] , -1.0 ) } , -INF , 0 );
+  if( t >= L ) {
+   LinearFunction::v_coeff_pair cf;
+   cf.reserve( L );
+   cf.push_back( coeff_pair( h , 1.0 ) );
+   for( Index k = t - L + 1 ; k < t ; ++k )
+    cf.push_back( coeff_pair( & v_deep[ k ] , -1.0 ) );
+   row( std::move( cf ) , -INF , 0 );
+   }
+  }
+
+ // with the indicators of (29)-(31), a deep decrease only where both of
+ // its conditions hold, at least at their boundary: dd_t <= dd'_t ,
+ // dd_t <= dd''_t , p_t <= pd_t dd''_t + P^mx_t ( 1 - dd''_t ) and
+ // p_{t-1} - p_t >= Dd_t dd'_t - M_t ( 1 - dd'_t ), the increase of the
+ // output being at most M_t = min{ P^mx_t , max{ D+_t , P^su_t } } by the
+ // rows (3) and (1); so the deep decrease that (69) reads is one
+ if( ! v_deep_drop.empty() ) {
+  const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
+  for( Index t = t0 ; t < T ; ++t ) {
+   const double pd = v_deep_threshold[ t ];
+   const double Dd = v_deep_gradient[ t ];
+   const double up = get_operational_max_power( t );
+   const double M = std::min( up , std::max( v_DeltaRampUp[ t ] ,
+                                             v_StartUpLimit[ t ] ) );
+   // where the ramp down does not exceed the gradient, no step of an on
+   // unit decreases the output by more than it, and the closure of the
+   // deep decreases is empty: dd_t <= 0 there, as in the split of F2 and
+   // as in the dynamic programs [see deep_once()]
+   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+          coeff_pair( & v_deep_drop[ t ] ,
+                      ( Dd < v_DeltaRampDown[ t ] ) ? -1.0 : 0.0 ) } ,
+        -INF , 0 );
+   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+          coeff_pair( & v_deep_low[ t ] , -1.0 ) } , -INF , 0 );
+   row( { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
+          coeff_pair( & v_deep_low[ t ] , std::max( up - pd , 0.0 ) ) } ,
+        -INF , up );
+   LinearFunction::v_coeff_pair cf;
+   if( t )
+    cf.push_back( coeff_pair( & v_active_power[ t - 1 ] , 1.0 ) );
+   cf.push_back( coeff_pair( & v_active_power[ t ] , -1.0 ) );
+   cf.push_back( coeff_pair( & v_deep_drop[ t ] , - ( Dd + M ) ) );
+   row( std::move( cf ) , - M - ( t ? 0 : f_InitialPower ) , INF );
+   }
+  }
+
+ add_rows( DeepOnceConst , "DeepOnce_Nuclear" );
+
+ }  // end( NuclearUnitBlock::build_deep_once_rows )
+
+/*--------------------------------------------------------------------------*/
+
+void NuclearUnitBlock::build_week_rows( void )
+{
+ if( f_start_ups_per_week < 0 )
+  return;
+
+ // sum_{ t in W , t >= t_0 } v_t <= N^sw for each week W, the row being
+ // absent in a week that ends before t_0
+ const auto weeks = week_ranges();
+ StartUpsPerWeekConst.reserve( weeks.size() );
+ for( auto [ w0 , w1 ] : weeks ) {
+  LinearFunction::v_coeff_pair cf;
+  for( Index t = std::max( w0 , init_t ) ; t < w1 ; ++t )
+   cf.push_back( coeff_pair( & v_start_up[ t - init_t ] , 1.0 ) );
+  if( ! cf.empty() )
+   push_row( StartUpsPerWeekConst , std::move( cf ) , - Inf< double >() ,
+             double( f_start_ups_per_week ) );
+  }
+ add_rows( StartUpsPerWeekConst , "StartUpsPerWeek_Nuclear" );
+
+ }  // end( NuclearUnitBlock::build_week_rows )
+
+/*--------------------------------------------------------------------------*/
+
 void NuclearUnitBlock::generate_dynamic_constraints( Configuration * dycc )
 {
  // the Perspective Cuts of the thermal part
  ThermalUnitBlock::generate_dynamic_constraints( dycc );
 
- if( ! f_tight_cuts )
+ if( ! ( f_tight_cuts || f_window_cuts ) )
   return;
 
  const Index T = f_time_horizon;
@@ -1313,6 +1668,24 @@ void NuclearUnitBlock::generate_dynamic_constraints( Configuration * dycc )
   one.front().set_function( new LinearFunction( std::move( cf ) ) , eNoMod );
   add_dynamic_constraints( Nuclear_cuts , one , eNoBlck );
   };
+
+ // the rows of F2 on the stability and on the longest modulation
+ if( f_window_cuts ) {
+  for( Index k = 0 ; k < v_window_rows.size() ; ++k ) {
+   if( v_window_done[ k ] )
+    continue;
+   const auto & [ cf , rhs ] = v_window_rows[ k ];
+   double lhs = 0;
+   for( const auto & [ x , a ] : cf )
+    lhs += a * x->get_value();
+   if( lhs > rhs + tol * std::max( 1.0 , std::abs( rhs ) ) ) {
+    auto c = cf;
+    cut( std::move( c ) , rhs );
+    v_window_done[ k ] = 1;
+    }
+   }
+  return;
+  }
 
  for( Index t = 0 ; t < T ; ++t ) {
   // at most one start in any tau^M instants
@@ -1391,47 +1764,61 @@ void NuclearUnitBlock::set_solution( void )
    v_modulation_start[ t ].set_value( std::max( m - mp , 0.0 ) );
    }
 
- // the deep decreases: the output is low, the drop is at least the deep
- // gradient, and the unit is on; the instant before the first one is the
- // initial power, and an initially off unit has no predecessor to drop from
- if( ! v_deep.empty() ) {
+ // the deep decrease done in the downward modulation in progress:
+ // h_t = d_{t-1} d_t ( h_{t-1} or \delta_{t-1} ), \delta_t being the
+ // counted ones
+ auto bit = []( const std::vector< ColVariable > & v , Index t ) {
+  return( v[ t ].get_value() > 0.5 );
+  };
+ if( ! v_deep_done.empty() ) {
+  v_deep_done[ 0 ].set_value( 0 );
+  for( Index t = 1 ; t < f_time_horizon ; ++t )
+   v_deep_done[ t ].set_value(
+    ( bit( v_modulation_down , t - 1 ) && bit( v_modulation_down , t ) &&
+      ( ( v_deep_done[ t - 1 ].get_value() > 0.5 ) || bit( v_deep , t - 1 ) ) )
+    ? 1 : 0 );
+  }
+
+ // the two indicators of the deep decreases, \delta_t being given (by the
+ // Solver that wrote the schedule, which paid for it): the rows force each
+ // to 1 as soon as its condition holds (the output below the threshold, the
+ // drop above the gradient), and \delta_t to 1 when both do at an on
+ // instant; at a deep decrease both are 1, and otherwise each is 1 when its
+ // condition holds, save that when both hold at an on instant without a
+ // deep decrease (which a Solver only allows within its tolerance) the one
+ // nearer to its boundary, relative to the quantity compared, is taken as
+ // not holding. The instant before the first one is the initial power, and
+ // an initially off unit has no predecessor to drop from
+ if( ( ! v_deep.empty() ) && ( ! v_deep_drop.empty() ) ) {
   const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
    if( t < t0 ) {
-    v_deep[ t ].set_value( 0 );
     v_deep_drop[ t ].set_value( 0 );
     v_deep_low[ t ].set_value( 0 );
     continue;
     }
    const double p = Pi[ t ].get_value();
    const double pp = t ? Pi[ t - 1 ].get_value() : f_InitialPower;
-   const bool on = Ci[ t ].get_value() > 0.5;
-   // the rows force each indicator to 1 as soon as its condition holds (the
-   // output below the threshold, the drop above the gradient), and the deep
-   // decrease to 1 when both do. A Solver satisfies the rows to its own
-   // tolerance, hence its output may sit that little below the threshold, or
-   // its drop that little above the gradient, without a deep decrease being
-   // paid for: the deep decrease is marked only when both conditions hold by
-   // more than a margin relative to the quantity compared, and otherwise,
-   // when both hold at an on instant, the nearer to its boundary is taken as
-   // not holding, so that the rows are satisfied in any case (at an off
-   // instant they are with both indicators at 1)
-   const double ptol = 1e-6 * std::max( 1.0 , v_deep_threshold[ t ] );
-   const double dtol = 1e-6 * std::max( 1.0 , v_deep_gradient[ t ] );
-   const double under = v_deep_threshold[ t ] - p;
-   const double over = pp - p - v_deep_gradient[ t ];
-   const bool deep = on && ( under > ptol ) && ( over > dtol );
-   bool low = under > 0;
-   bool drop = over > 0;
+   // where the modulation has had its deep decrease the conditions need
+   // not exclude each other
+   const bool on = ( Ci[ t ].get_value() > 0.5 ) &&
+                   ( v_deep_done.empty() ||
+                     ( v_deep_done[ t ].get_value() < 0.5 ) );
+   const bool deep = v_deep[ t ].get_value() > 0.5;
+   const double under = ( v_deep_threshold[ t ] - p ) /
+                        std::max( 1.0 , v_deep_threshold[ t ] );
+   const double over = ( pp - p - v_deep_gradient[ t ] ) /
+                       std::max( 1.0 , v_deep_gradient[ t ] );
+   bool low = deep || ( under > 0 );
+   bool drop = deep || ( over > 0 );
    if( on && low && drop && ( ! deep ) ) {
-    if( over / dtol <= under / ptol )
+    if( over <= under )
      drop = false;
     else
      low = false;
     }
    v_deep_low[ t ].set_value( low ? 1 : 0 );
    v_deep_drop[ t ].set_value( drop ? 1 : 0 );
-   v_deep[ t ].set_value( deep ? 1 : 0 );
    }
   }
 
@@ -1577,6 +1964,20 @@ void NuclearUnitBlock::set_solution( void )
    for( Index k = 0 ; k < 3 ; ++k )
     v_band[ k * T + t ].set_value( ( b[ t ] == k ) ? 1 : 0 );
   }
+
+ // the Variable of the formulation of the rules, if it is not the default
+ // one, from all of the above
+ set_form_solution();
+
+ // the starts of the downward modulations, s^-_t = d_t ( 1 - d_{t-1} ),
+ // the stability forbidding a step right after the end of one
+ if( ( ! v_mod_start_dn.empty() ) && ( ! v_modulation_down.empty() ) )
+  for( Index t = 0 ; t < f_time_horizon ; ++t )
+   v_mod_start_dn[ t ].set_value( ( bit( v_modulation_down , t ) &&
+                                    ( ( t == 0 ) ||
+                                      ! bit( v_modulation_down , t - 1 ) ) )
+                                  ? 1 : 0 );
+
  }  // end( NuclearUnitBlock::set_solution )
 
 /*--------------------------------------------------------------------------*/
@@ -1588,9 +1989,9 @@ void NuclearUnitBlock::generate_objective( Configuration * objc )
 
  ThermalUnitBlock::generate_objective( objc );
 
- // the costs of the downward modulation steps and of the deep decreases are
- // appended after all the Variable of the ThermalUnitBlock [see
- // objective_tail()], in this order
+ // the costs of the downward modulation steps, of the deep decreases and of
+ // the downward modulations are appended after all the Variable of the
+ // ThermalUnitBlock [see objective_tail()], in this order
  DQuadFunction::v_coeff_triple vars;
  v_obj_tail.clear();
  if( ( ! v_modulation_down.empty() ) && ( ! v_down_modulation_cost.empty() ) )
@@ -1604,6 +2005,12 @@ void NuclearUnitBlock::generate_objective( Configuration * objc )
    v_obj_tail.push_back( v_deep_cost[ t ] );
    vars.push_back( std::make_tuple( & v_deep[ t ] , v_obj_tail.back() ,
                                     0.0 ) );
+   }
+ if( ( ! v_mod_start_dn.empty() ) && ( ! v_down_mod_start_cost.empty() ) )
+  for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+   v_obj_tail.push_back( v_down_mod_start_cost[ t ] );
+   vars.push_back( std::make_tuple( & v_mod_start_dn[ t ] ,
+                                    v_obj_tail.back() , 0.0 ) );
    }
  if( ! vars.empty() )
   static_cast< DQuadFunction * >( objective.get_function() )->add_variables(
@@ -1626,7 +2033,8 @@ void NuclearUnitBlock::set_down_modulation_costs( MF_dbl_sp values ,
                          v_down_modulation_cost ,
                          has_mod ? 0 : v_obj_tail.size() ,
                          NuclearUnitBlockMod::eSetModCost ,
-                         issuePMod , issueAMod );
+                         issuePMod , issueAMod ,
+                         "NuclearUnitBlock::set_down_modulation_costs" );
 
  }  // end( NuclearUnitBlock::set_down_modulation_costs( subset ) )
 
@@ -1644,7 +2052,8 @@ void NuclearUnitBlock::set_down_modulation_costs( MF_dbl_sp values ,
  guts_of_set_rule_costs( values , rng , v_down_modulation_cost ,
                          has_mod ? 0 : v_obj_tail.size() ,
                          NuclearUnitBlockMod::eSetModCost ,
-                         issuePMod , issueAMod );
+                         issuePMod , issueAMod ,
+                         "NuclearUnitBlock::set_down_modulation_costs" );
 
  }  // end( NuclearUnitBlock::set_down_modulation_costs )
 
@@ -1664,7 +2073,8 @@ void NuclearUnitBlock::set_deep_decrease_costs( MF_dbl_sp values ,
                          has_deep ? ( has_mod ? f_time_horizon : 0 )
                                   : v_obj_tail.size() ,
                          NuclearUnitBlockMod::eSetDeepCost ,
-                         issuePMod , issueAMod );
+                         issuePMod , issueAMod ,
+                         "NuclearUnitBlock::set_deep_decrease_costs" );
 
  }  // end( NuclearUnitBlock::set_deep_decrease_costs( subset ) )
 
@@ -1683,9 +2093,74 @@ void NuclearUnitBlock::set_deep_decrease_costs( MF_dbl_sp values , Range rng ,
                          has_deep ? ( has_mod ? f_time_horizon : 0 )
                                   : v_obj_tail.size() ,
                          NuclearUnitBlockMod::eSetDeepCost ,
-                         issuePMod , issueAMod );
+                         issuePMod , issueAMod ,
+                         "NuclearUnitBlock::set_deep_decrease_costs" );
 
  }  // end( NuclearUnitBlock::set_deep_decrease_costs )
+
+/*--------------------------------------------------------------------------*/
+
+NuclearUnitBlock::Index NuclearUnitBlock::start_cost_pos( void ) const
+{
+ const bool has_mod = ( ! v_modulation_down.empty() ) &&
+                      ( ! v_down_modulation_cost.empty() );
+ const bool has_deep = ( ! v_deep.empty() ) && ( ! v_deep_cost.empty() );
+ const bool has_start = ( ! v_mod_start_dn.empty() ) &&
+                        ( ! v_down_mod_start_cost.empty() );
+ if( ! has_start )
+  return( v_obj_tail.size() );
+ return( ( has_mod ? f_time_horizon : 0 ) +
+         ( has_deep ? f_time_horizon : 0 ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void NuclearUnitBlock::set_down_modulation_start_costs( MF_dbl_sp values ,
+                                                        Subset && subset ,
+                                                        const bool ordered ,
+                                                        ModParam issuePMod ,
+                                                        ModParam issueAMod )
+{
+ guts_of_set_rule_costs( values , std::move( subset ) , ordered ,
+                         v_down_mod_start_cost , start_cost_pos() ,
+                         NuclearUnitBlockMod::eSetModStartCost ,
+                         issuePMod , issueAMod ,
+                         "NuclearUnitBlock::set_down_modulation_start_costs" );
+
+ }  // end( NuclearUnitBlock::set_down_modulation_start_costs( subset ) )
+
+/*--------------------------------------------------------------------------*/
+
+void NuclearUnitBlock::set_down_modulation_start_costs( MF_dbl_sp values ,
+                                                        Range rng ,
+                                                        ModParam issuePMod ,
+                                                        ModParam issueAMod )
+{
+ guts_of_set_rule_costs( values , rng , v_down_mod_start_cost ,
+                         start_cost_pos() ,
+                         NuclearUnitBlockMod::eSetModStartCost ,
+                         issuePMod , issueAMod ,
+                         "NuclearUnitBlock::set_down_modulation_start_costs" );
+
+ }  // end( NuclearUnitBlock::set_down_modulation_start_costs )
+
+/*--------------------------------------------------------------------------*/
+
+void NuclearUnitBlock::check_rule_costs( MF_dbl_sp values , Index n ,
+                                         const std::string & who )
+{
+ // the rows (14') and (31) bound s^-_t and delta_t only from below, which
+ // a negative cost would push to 1 at every instant, while the dynamic
+ // programs pay them only at the moves: the costs are nonnegative, as
+ // check_data_consistency() requires at load
+ auto vit = values.begin();
+ for( Index i = 0 ; i < n ; ++i , ++vit )
+  if( *vit < 0 )
+   throw( std::invalid_argument( who + ": the cost " + std::to_string( i ) +
+                                 " of the span is " + std::to_string( *vit ) +
+                                 " < 0" ) );
+
+ }  // end( NuclearUnitBlock::check_rule_costs )
 
 /*--------------------------------------------------------------------------*/
 
@@ -1693,17 +2168,22 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
                                                std::vector< double > & cost ,
                                                Index pos , int type ,
                                                ModParam issuePMod ,
-                                               ModParam issueAMod )
+                                               ModParam issueAMod ,
+                                               const std::string & who )
 {
  rng.second = std::min( rng.second , f_time_horizon );
  if( ( rng.second <= rng.first ) || cost.empty() )
   return;
 
  if( values.size() < rng.second - rng.first )
-  throw( std::invalid_argument( "NuclearUnitBlock::set_rule_costs: the span "
-                                "is shorter than the Range" ) );
+  throw( std::invalid_argument( who + ": the span is shorter than the "
+                                "Range" ) );
 
  c_Index sz = rng.second - rng.first;
+ // a value of the data is nonnegative, while one folded in from the
+ // Objective [see objective_tail_change()] is taken as it is
+ if( not_dry_run( issueAMod ) )
+  check_rule_costs( values , sz , who );
  if( std::equal( values.begin() , values.begin() + sz ,
                  cost.begin() + rng.first ) )
   return;                                       // if nothing changes, return
@@ -1734,8 +2214,8 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
    }
   }
 
- if( issue_pmod( issuePMod , ThermalUnitBlockMod::changes_of( type ) ) )
-  Block::add_Modification( std::make_shared< ThermalUnitBlockRngdMod >(
+ if( issue_pmod( issuePMod , NuclearUnitBlockMod::changes_of( type ) ) )
+  Block::add_Modification( std::make_shared< NuclearUnitBlockRngdMod >(
                             this , type , rng ) ,
                            Observer::par2chnl( issuePMod ) );
 
@@ -1749,22 +2229,25 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
                                                std::vector< double > & cost ,
                                                Index pos , int type ,
                                                ModParam issuePMod ,
-                                               ModParam issueAMod )
+                                               ModParam issueAMod ,
+                                               const std::string & who )
 {
  if( subset.empty() || cost.empty() )
   return;
 
  if( values.size() < subset.size() )
-  throw( std::invalid_argument( "NuclearUnitBlock::set_rule_costs: the span "
-                                "is shorter than the Subset" ) );
+  throw( std::invalid_argument( who + ": the span is shorter than the "
+                                "Subset" ) );
+
+ if( not_dry_run( issueAMod ) )   // as in the Range version
+  check_rule_costs( values , subset.size() , who );
 
  std::vector< double > sorted;  // the values in the order of the subset
  if( ! ordered )
   sort_by_index( subset , values , sorted );
 
  if( subset.back() >= cost.size() )
-  throw( std::invalid_argument( "NuclearUnitBlock::set_rule_costs: invalid "
-                                "index in subset" ) );
+  throw( std::invalid_argument( who + ": invalid index in subset" ) );
 
  {   // if nothing changes, return
   auto vit = values.begin();
@@ -1806,8 +2289,8 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
                                   true , un_ModBlock( issueAMod ) );
   }
 
- if( issue_pmod( issuePMod , ThermalUnitBlockMod::changes_of( type ) ) )
-  Block::add_Modification( std::make_shared< ThermalUnitBlockSbstMod >(
+ if( issue_pmod( issuePMod , NuclearUnitBlockMod::changes_of( type ) ) )
+  Block::add_Modification( std::make_shared< NuclearUnitBlockSbstMod >(
                             this , type , std::move( subset ) ) ,
                            Observer::par2chnl( issuePMod ) );
 
@@ -1818,8 +2301,9 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
 void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
                                              Index first , Index last )
 {
- // the appended coefficients are the costs of the downward modulation steps
- // and of the deep decreases, in this order [see generate_objective()]: a
+ // the appended coefficients are the costs of the downward modulation
+ // steps, of the deep decreases and of the downward modulations, in this
+ // order [see generate_objective()]: a
  // change of them is folded into those costs, so that the physical
  // representation follows the abstract one and the Solver that reads the
  // former, i.e., the DP one, hears of it
@@ -1827,11 +2311,14 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
 
  for( Index i = first ; i < last ; ++i )
   if( qf->get_quadratic_coefficient( base + i ) != 0 )
-   throw( std::invalid_argument( "NuclearUnitBlock::add_Modification: the "
-    "costs of the modulation and of the deep decreases have no quadratic "
-    "term" ) );
+   throw( std::invalid_argument( "NuclearUnitBlock::objective_tail_change:"
+    " the costs of the operating rules have no quadratic term" ) );
 
- // the two sections, each of them present only if the unit has both the
+ // a negative coefficient is folded in as it is: the Objective of a unit
+ // inside a decomposition gets the prices of the linking rows, and the
+ // dynamic programs pay it at the moves [see check_rule_costs()]
+
+ // the three sections, each of them present only if the unit has both the
  // variables and a cost of its own
  const bool has_mod = ( ! v_modulation_down.empty() ) &&
                       ( ! v_down_modulation_cost.empty() );
@@ -1861,6 +2348,9 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
  if( has_deep )
   section( has_mod ? f_time_horizon : 0 , v_deep_cost ,
            & NuclearUnitBlock::set_deep_decrease_costs );
+ if( start_cost_pos() < v_obj_tail.size() )
+  section( start_cost_pos() , v_down_mod_start_cost ,
+           & NuclearUnitBlock::set_down_modulation_start_costs );
 
  }  // end( NuclearUnitBlock::objective_tail_change )
 
@@ -1937,6 +2427,45 @@ bool NuclearUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
    && RowConstraint::is_feasible( DeepLinkConst , tol , rel_viol )
    && RowConstraint::is_feasible( DeepDownLink , tol , rel_viol )
    && RowConstraint::is_feasible( Nuclear_cuts , tol , rel_viol )
+   && RowConstraint::is_feasible( v_form_rows , tol , rel_viol )
+   && ColVariable::is_feasible( v_mod_start_up , tol )
+   && ColVariable::is_feasible( v_mod_start_dn , tol )
+   && ColVariable::is_feasible( v_mod_end_up , tol )
+   && ColVariable::is_feasible( v_mod_end_dn , tol )
+   && ColVariable::is_feasible( v_stable_move , tol )
+   && ColVariable::is_feasible( v_last_up , tol )
+   && ColVariable::is_feasible( v_last_dn , tol )
+   && ColVariable::is_feasible( v_start_power , tol )
+   && ColVariable::is_feasible( v_stop_power , tol )
+   && ColVariable::is_feasible( v_full_deep , tol )
+   && ColVariable::is_feasible( v_full_nodeep , tol )
+   && ColVariable::is_feasible( v_last_deep , tol )
+   && ColVariable::is_feasible( v_last_high , tol )
+   && ColVariable::is_feasible( v_last_small , tol )
+   && ColVariable::is_feasible( v_xi_deep , tol )
+   && ColVariable::is_feasible( v_xi_high , tol )
+   && ColVariable::is_feasible( v_xi_small , tol )
+   && ColVariable::is_feasible( v_run , tol )
+   && ColVariable::is_feasible( v_band_cfg , tol )
+   && ColVariable::is_feasible( v_band_up , tol )
+   && ColVariable::is_feasible( v_band_dn , tol )
+   && ColVariable::is_feasible( v_band_su , tol )
+   && ColVariable::is_feasible( v_band_sd , tol )
+   && ColVariable::is_feasible( v_arc , tol )
+   && ColVariable::is_feasible( v_arc_land , tol )
+   && ColVariable::is_feasible( v_arc_dep , tol )
+   && ColVariable::is_feasible( v_ma_flow , tol )
+   && ColVariable::is_feasible( v_cp_mod_up , tol )
+   && ColVariable::is_feasible( v_cp_mod_dn , tol )
+   && ColVariable::is_feasible( v_cp_start_up , tol )
+   && ColVariable::is_feasible( v_cp_start_dn , tol )
+   && ColVariable::is_feasible( v_cp_end_up , tol )
+   && ColVariable::is_feasible( v_cp_end_dn , tol )
+   && ColVariable::is_feasible( v_cp_stable , tol )
+   && ColVariable::is_feasible( v_cp_last_up , tol )
+   && ColVariable::is_feasible( v_cp_last_dn , tol )
+   && ColVariable::is_feasible( v_cp_start_power , tol )
+   && ColVariable::is_feasible( v_cp_stop_power , tol )
    );
 
  }  // end( NuclearUnitBlock::is_feasible )
@@ -2064,28 +2593,26 @@ void NuclearUnitBlock::serialize( netCDF::NcGroup & group ) const
  if( f_day_length )
   ::serialize( group , "DayLength" , netCDF::NcUint() ,
                int( f_day_length ) );
+ if( f_start_ups_per_week >= 0 )
+  ::serialize( group , "StartUpsPerWeek" , netCDF::NcUint() ,
+               f_start_ups_per_week );
+ if( f_week_length )
+  ::serialize( group , "WeekLength" , netCDF::NcUint() ,
+               int( f_week_length ) );
  serialize( "DownModulationCost" , v_down_modulation_cost );
+ serialize( "DownModulationStartCost" , v_down_mod_start_cost );
  serialize( "DeepDecreaseThreshold" , v_deep_threshold );
  serialize( "DeepDecreaseGradient" , v_deep_gradient );
  serialize( "DeepDecreaseCost" , v_deep_cost );
+ if( f_deep_decrease_count && has_deep_decrease() )
+  ::serialize( group , "DeepDecreaseCount" , netCDF::NcUint() ,
+               f_deep_decrease_count );
 
  }  // end( NuclearUnitBlock::serialize )
 
 /*--------------------------------------------------------------------------*/
 /*------------------------ METHODS FOR CHANGING DATA -----------------------*/
-/*----------------------------------------------------------------------------
-
-void NuclearUnitBlock::add_Modification( sp_Mod mod, ChnlName chnl )
-{
- if( mod->concerns_Block() ) {
-  mod->concerns_Block( false );
-  guts_of_add_Modification( mod.get() , chnl );
-  }
-
- Block::add_Modification( mod, chnl );
- }
-
-----------------------------------------------------------------------------*/
+/*--------------------------------------------------------------------------*/
 
 void NuclearUnitBlock::set_modulation_ramp_up( MF_dbl_sp values ,
                  Subset && subset ,
@@ -2325,15 +2852,6 @@ void NuclearUnitBlock::update_initial_power_in_cnstrs( ModParam issueAMod )
 
  }  // end( NuclearUnitBlock::update_initial_power_in_constraints )
 
-/*----------------------------------------------------------------------------
-
-void NuclearUnitBlock::guts_of_add_Modification( p_Mod mod , ChnlName chnl )
-{
-
- }  // end( NuclearUnitBlock::guts_of_add_Modification )
-
-----------------------------------------------------------------------------*/
-
 /*--------------------------------------------------------------------------*/
 /*------------------ METHODS OF NuclearUnitBlockSolution -------------------*/
 /*--------------------------------------------------------------------------*/
@@ -2423,7 +2941,7 @@ void NuclearUnitBlockSolution::write( Block * block )
  // call the method of the base class
  ThermalUnitBlockSolution::write( NUB );
 
- // write the modulation - - - - - - - - - - - - - - - - - - - - - - - - - -
+ // write the modulation and the deep decreases- - - - - - - - - - - - - - -
  if( ! v_modulation.empty() )
   if( auto mi = NUB->get_modulation() )
    for( Index t = 0 ; t < f_time_horizon ; ++t )
@@ -2434,14 +2952,6 @@ void NuclearUnitBlockSolution::write( Block * block )
    for( Index t = 0 ; t < f_time_horizon ; ++t )
     ( mi++ )->set_value( v_modulation_down[ t ] );
 
- // the start of the modulations and the deep decreases follow from what has
- // just been written, which the base class could not know when it derived
- // the thermal auxiliaries
- NUB->set_solution();
-
- // ... unless the deep decreases were saved, in which case they are the
- // ones to use: the rows only force them where the output really falls,
- // hence a Solver may have left one at 1 where deriving it gives 0
  auto wr = [ & ]( const std::vector< double > & v , ColVariable * x ) {
   if( v.empty() || ( ! x ) )
    return;
@@ -2449,6 +2959,14 @@ void NuclearUnitBlockSolution::write( Block * block )
    ( x++ )->set_value( v[ t ] );
   };
  wr( v_deep , NUB->get_deep_decrease() );
+
+ // the Variable that follow from what has just been written, which the
+ // base class could not know when it derived the thermal auxiliaries
+ NUB->set_solution();
+
+ // the two indicators of the deep decreases, if saved, are the ones to use:
+ // the rows only force them where their condition holds, hence a Solver may
+ // have left one at 1 where deriving it gives 0
  wr( v_deep_drop , NUB->get_deep_drop() );
  wr( v_deep_low , NUB->get_deep_low() );
 

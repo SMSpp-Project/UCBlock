@@ -61,8 +61,8 @@ namespace SMSpp_di_unipi_it
 /*--------------------------------------------------------------------------*/
 /// dynamic programming Solver of a NuclearUnitBlock over its on-intervals
 /** The NuclearUnitDPSolver is the ThermalUnitDPSolver whose states are
- * labeled by the mode, the lockout, the band and the counters of the day of
- * the unit [see NuclearUnitRules]; its parameters are those of
+ * labeled by the mode, the lockout, the band and the counters of the day and
+ * of the week of the unit [see NuclearUnitRules]; its parameters are those of
  * ThermalUnitDPSolver (cf. the file comment). */
 
 class NuclearUnitDPSolver : public NuclearUnitRules< ThermalUnitDPSolver >

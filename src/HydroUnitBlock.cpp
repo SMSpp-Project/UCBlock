@@ -495,6 +495,93 @@ void HydroUnitBlock::check_data_consistency( void ) const
 
 /*--------------------------------------------------------------------------*/
 
+std::vector< bool > HydroUnitBlock::get_equality_arcs( void ) const
+{
+ // an arc whose only piece has LinearTerm == 0 releases water without
+ // producing any power: it is a spillage arc. The row of a single-piece
+ // turbine arc with ConstantTerm == 0 is the equality p == LinearTerm * f,
+ // rather than the inequality, when the water that the inequality lets the
+ // turbine release without producing can leave through a spillage arc with
+ // the same effect on the reservoirs; the equality then lets the flow
+ // variable be substituted away. This asks for a spillage arc with the same
+ // StartArc, EndArc and delays as the turbine, for a turbine whose flow is
+ // not bound by anything else than its power (MinFlow == 0 at all instants
+ // and no ramp constraints), and for a spillage arc whose MaxFlow is at
+ // least the sum of the MaxFlow of the turbines relying on it at every
+ // instant; otherwise forcing the equality could change the optimum, or turn
+ // a feasible instance infeasible
+
+ // spill_of[ arc ] is the spillage arc of arc, or Inf< Index >() if the row
+ // of arc is not an equality because of it
+ std::vector< Index > spill_of( f_NumberArcs , Inf< Index >() );
+ if( ( ! v_LinearTerm.empty() ) && v_DeltaRampUp.empty() &&
+     v_DeltaRampDown.empty() ) {
+  auto is_spillage = [ & ]( Index arc ) {
+   return( is_single_piece( arc ) && ( get_first_linear_term( arc ) == 0. ) );
+   };
+
+  for( Index arc = 0 ; arc < f_NumberArcs ; ++arc ) {
+   if( ( ! is_linear_arc( arc ) ) || is_spillage( arc ) )
+    continue;
+
+   bool free_flow = true;
+   for( Index t = 0 ; t < f_time_horizon ; ++t )
+    if( get_min_flow( t , arc ) > 0 ) {
+     free_flow = false;
+     break;
+     }
+   if( ! free_flow )
+    continue;
+
+   for( Index out = 0 ; out < f_NumberArcs ; ++out ) {
+    if( ( out == arc ) || ( ! is_spillage( out ) ) )
+     continue;
+    // without StartArc and EndArc every arc leaves the only reservoir and
+    // the system, and no delay applies
+    if( ( ! v_StartArc.empty() ) &&
+	( ( v_StartArc[ out ] != v_StartArc[ arc ] ) ||
+	  ( v_EndArc[ out ] != v_EndArc[ arc ] ) ||
+	  ( get_uphill_delay( out ) != get_uphill_delay( arc ) ) ||
+	  ( get_downhill_delay( out ) != get_downhill_delay( arc ) ) ) )
+     continue;
+    spill_of[ arc ] = out;
+    break;
+    }
+   }
+
+  // the capacity of each spillage arc, which is dropped as soon as it is
+  // too small at some instant
+  for( Index out = 0 ; out < f_NumberArcs ; ++out ) {
+   bool enough = true;
+   for( Index t = 0 ; enough && ( t < f_time_horizon ) ; ++t ) {
+    double need = 0;
+    for( Index arc = 0 ; arc < f_NumberArcs ; ++arc )
+     if( spill_of[ arc ] == out )
+      need += std::max( get_max_flow( t , arc ) , 0.0 );
+    enough = ( get_max_flow( t , out ) >= need );
+    }
+   if( ! enough )
+    for( auto & s : spill_of )
+     if( s == out )
+      s = Inf< Index >();
+   }
+  }
+
+ // the turbines that the data say produce exactly the power of their only
+ // piece [see deserialize()] have the equality whatever the spillways
+
+ std::vector< bool > equality( f_NumberArcs );
+ for( Index arc = 0 ; arc < f_NumberArcs ; ++arc )
+  equality[ arc ] =
+    ( spill_of[ arc ] < f_NumberArcs ) ||
+    ( ( ! v_ExactFlowToPower.empty() ) && v_ExactFlowToPower[ arc ] );
+
+ return( equality );
+
+ }  // end( HydroUnitBlock::get_equality_arcs )
+
+/*--------------------------------------------------------------------------*/
+
 void HydroUnitBlock::generate_abstract_variables( Configuration * stvv )
 {
  if( variables_generated() )  // variables have already been generated
@@ -517,11 +604,45 @@ void HydroUnitBlock::generate_abstract_variables( Configuration * stvv )
  // flow and Active Power Variable- - - - - - - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
- v_flow_rate.resize( boost::extents[ f_NumberArcs ][ f_time_horizon ] );
- v_active_power.resize( boost::extents[ f_NumberArcs ][ f_time_horizon ] );
+ // only the Variable that neither the data nor the other one already give
+ // are generated; the reserves and the ramps need both
 
- for( Index g = 0 ; g < f_NumberArcs ; ++g )
+ const bool has_reserve = has_primary_reserve() || has_secondary_reserve();
+ const bool has_ramps =
+   ( ! v_DeltaRampUp.empty() ) || ( ! v_DeltaRampDown.empty() );
+ const auto equality = get_equality_arcs();
+
+ v_flow_rate.resize( f_NumberArcs );
+ v_active_power.resize( f_NumberArcs );
+
+ for( Index g = 0 ; g < f_NumberArcs ; ++g ) {
+  const double rho = get_first_linear_term( g );
+  const bool linear = is_linear_arc( g );
+  bool no_flow = true;              // the flow is 0 at every instant
+  bool no_power = true;             // the power is 0 at every instant
+  bool proportional = ( rho > 0 );  // power == rho * flow at every instant,
+				    // within bounds that do not cross
   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+   const auto MinF = get_min_flow( t , g );
+   const auto MaxF = get_max_flow( t , g );
+   const auto MinP = get_min_power( t , g );
+   const auto MaxP = get_max_power( t , g );
+   no_flow &= ( MinF == 0 ) && ( MaxF == 0 );
+   no_power &= ( MinP == 0 ) && ( MaxP == 0 );
+   proportional &=
+     ( equality[ g ] || ( MaxF <= 0 ) ) &&
+     ( std::max( MinP , rho * MinF ) <= std::min( MaxP , rho * MaxF ) );
+   }
+
+  const bool idle = no_flow && no_power && ( ! has_ramps );
+
+  if( has_reserve || ! ( idle || ( linear && no_power && ( rho == 0 ) ) ) )
+   v_active_power[ g ].resize( f_time_horizon );
+
+  if( has_reserve || has_ramps || ! ( idle || ( linear && proportional ) ) )
+   v_flow_rate[ g ].resize( f_time_horizon );
+
+  for( Index t = 0 ; t < v_flow_rate[ g ].size() ; ++t ) {
    v_flow_rate[ g ][ t ].set_type( ColVariable::kContinuous , eNoMod );
    // put sign constraints on the flow variables in accordance to MinFlow
    // and MaxFlow (basically, turbines have >= 0 flows and pumps have <=
@@ -531,7 +652,9 @@ void HydroUnitBlock::generate_abstract_variables( Configuration * stvv )
     v_flow_rate[ g ][ t ].is_positive( true , eNoMod );
    if( get_max_flow( t , g ) <= 0 )
     v_flow_rate[ g ][ t ].is_negative( true , eNoMod );
+   }
 
+  for( Index t = 0 ; t < v_active_power[ g ].size() ; ++t ) {
    v_active_power[ g ][ t ].set_type( ColVariable::kContinuous , eNoMod );
    // put sign constraints on the active power variables in accordance to
    // MinPower and MaxPower
@@ -540,6 +663,7 @@ void HydroUnitBlock::generate_abstract_variables( Configuration * stvv )
    if( get_max_power( t , g ) <= 0 )
     v_active_power[ g ][ t ].is_negative( true , eNoMod );
    }
+  }
 
  add_static_variable( v_flow_rate , "f_hydro" );
  add_static_variable( v_active_power , "p_hydro" );
@@ -618,6 +742,15 @@ void HydroUnitBlock::generate_abstract_constraints( Configuration * stcc )
 
  using maFRC2 = boost::multi_array< FRowConstraint , 2 >;
 
+ // adds coef times the flow of arc l at t to vars, by the Variable that gives
+ // it: the flow, or the power over the LinearTerm, or none if it is 0
+ auto add_flow = [ this , &vars ]( Index l , Index t , double coef ) {
+  if( auto f = get_flow_rate( l , t ) )
+   vars.push_back( std::make_pair( f , coef ) );
+  else if( auto p = get_active_power( l , t ) )
+   vars.push_back( std::make_pair( p , coef / get_first_linear_term( l ) ) );
+  };
+
  // final volume constraints for each reservoir - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -635,17 +768,15 @@ void HydroUnitBlock::generate_abstract_constraints( Configuration * stcc )
      const int t_up = int( t ) - get_uphill_delay( l );
      if( ( t_up >= 0 ) && ( t_up < int( f_time_horizon ) ) &&
          ( v_StartArc[ l ] == n ) )
-      vars.push_back( std::make_pair( get_flow_rate( l , Index( t_up ) ) ,
-                                      1.0 ) );
+      add_flow( l , Index( t_up ) , 1.0 );
 
      const auto downhill_delay = get_downhill_delay( l );
      if( ( t >= downhill_delay ) && ( v_EndArc[ l ] == n ) )
-      vars.push_back( std::make_pair( get_flow_rate( l , t - downhill_delay ) ,
-                                      -1.0 ) );
+      add_flow( l , t - downhill_delay , -1.0 );
      }
     else  // a single reservoir, which every arc leaves [see
           // check_data_consistency()]
-     vars.push_back( std::make_pair( get_flow_rate( l , t ) , 1.0 ) );
+     add_flow( l , t , 1.0 );
     }
 
    vars.push_back( std::make_pair( get_volume( n , t ) , 1.0 ) );
@@ -684,27 +815,30 @@ void HydroUnitBlock::generate_abstract_constraints( Configuration * stcc )
  // when the unit produces no reserve: a single bound then says the same
  // thing, and reaches the solver as a bound rather than as two rows
 
- const bool has_reserve =
-  ( ( reserve_vars & 1u ) && ( ! v_PrimaryRho.empty() ) ) ||
-  ( ( reserve_vars & 2u ) && ( ! v_SecondaryRho.empty() ) );
+ const bool has_reserve = has_primary_reserve() || has_secondary_reserve();
 
  if( ! has_reserve ) {
 
   assert( ActivePower_Bound_Const.empty() );
 
-  ActivePower_Bound_Const.resize(
-   boost::multi_array< BoxConstraint , 2 >::extent_gen()
-                              [ f_time_horizon ][ f_NumberArcs ] );
+  ActivePower_Bound_Const.resize( f_NumberArcs );
 
-  for( Index arc = 0 ; arc < f_NumberArcs ; ++arc )
-   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
-    ActivePower_Bound_Const[ t ][ arc ].set_lhs(
-     v_MinPower.empty() ? 0.0 : v_MinPower[ t ][ arc ] );
-    ActivePower_Bound_Const[ t ][ arc ].set_rhs(
-     v_MaxPower.empty() ? 0.0 : v_MaxPower[ t ][ arc ] );
-    ActivePower_Bound_Const[ t ][ arc ].set_variable(
-					     get_active_power( arc , t ) );
+  for( Index arc = 0 ; arc < f_NumberArcs ; ++arc ) {
+   ActivePower_Bound_Const[ arc ].resize( v_active_power[ arc ].size() );
+   const double rho = get_first_linear_term( arc );
+   for( Index t = 0 ; t < v_active_power[ arc ].size() ; ++t ) {
+    double lhs = get_min_power( t , arc );
+    double rhs = get_max_power( t , arc );
+    if( v_flow_rate[ arc ].empty() ) {  // these are its bounds as well
+     lhs = std::max( lhs , rho * get_min_flow( t , arc ) );
+     rhs = std::min( rhs , rho * get_max_flow( t , arc ) );
+     }
+    ActivePower_Bound_Const[ arc ][ t ].set_lhs( lhs );
+    ActivePower_Bound_Const[ arc ][ t ].set_rhs( rhs );
+    ActivePower_Bound_Const[ arc ][ t ].set_variable(
+      &v_active_power[ arc ][ t ] );
     }
+   }
 
   add_static_constraint( ActivePower_Bound_Const , "ActivePower_HydroUnit" );
   }
@@ -888,94 +1022,7 @@ void HydroUnitBlock::generate_abstract_constraints( Configuration * stcc )
  FlowActivePower_Const.resize(
                    boost::extents[ f_time_horizon ][ f_NumberArcs ] );
 
- // an arc whose only piece has LinearTerm == 0 releases water without
- // producing any power: it is a spillage arc. The row of a single-piece
- // turbine arc with ConstantTerm == 0 is the equality p == LinearTerm * f,
- // rather than the inequality, when the water that the inequality lets the
- // turbine release without producing can leave through a spillage arc with
- // the same effect on the reservoirs; the equality then lets the flow
- // variable be substituted away. This asks for a spillage arc with the same
- // StartArc, EndArc and delays as the turbine, for a turbine whose flow is
- // not bound by anything else than its power (MinFlow == 0 at all instants
- // and no ramp constraints), and for a spillage arc whose MaxFlow is at
- // least the sum of the MaxFlow of the turbines relying on it at every
- // instant; otherwise forcing the equality could change the optimum, or turn
- // a feasible instance infeasible
-
- std::vector< Index > first_piece( f_NumberArcs , 0 );
- for( Index arc = 1 ; arc < f_NumberArcs ; ++arc )
-  first_piece[ arc ] = first_piece[ arc - 1 ] +
-   ( v_NumberPieces.empty() ? 1 : v_NumberPieces[ arc - 1 ] );
-
- std::vector< bool > single_piece( f_NumberArcs , true );
- if( ! v_NumberPieces.empty() )
-  for( Index arc = 0 ; arc < f_NumberArcs ; ++arc )
-   single_piece[ arc ] = ( v_NumberPieces[ arc ] == 1 );
-
- // the turbines that the data say produce exactly the power of their only
- // piece [see deserialize()] have the equality whatever the spillways
- auto exact = [ & ]( Index arc ) {
-  return( ( ! v_ExactFlowToPower.empty() ) && v_ExactFlowToPower[ arc ] );
-  };
-
- // spill_of[ arc ] is the spillage arc of arc, or Inf< Index >() if the row
- // of arc is not an equality
- std::vector< Index > spill_of( f_NumberArcs , Inf< Index >() );
- if( ( ! v_LinearTerm.empty() ) && v_DeltaRampUp.empty() &&
-     v_DeltaRampDown.empty() ) {
-  auto is_spillage = [ & ]( Index arc ) {
-   return( single_piece[ arc ] &&
-           ( v_LinearTerm[ first_piece[ arc ] ] == 0. ) );
-   };
-
-  for( Index arc = 0 ; arc < f_NumberArcs ; ++arc ) {
-   if( ( ! single_piece[ arc ] ) || is_spillage( arc ) ||
-       ( ( ! v_ConstTerm.empty() ) &&
-         ( v_ConstTerm[ first_piece[ arc ] ] != 0. ) ) )
-    continue;
-
-   bool free_flow = true;
-   for( Index t = 0 ; t < f_time_horizon ; ++t )
-    if( get_min_flow( t , arc ) > 0 ) {
-     free_flow = false;
-     break;
-     }
-   if( ! free_flow )
-    continue;
-
-   for( Index out = 0 ; out < f_NumberArcs ; ++out ) {
-    if( ( out == arc ) || ( ! is_spillage( out ) ) )
-     continue;
-    // without StartArc and EndArc every arc leaves the only reservoir and
-    // the system, and no delay applies
-    if( ( ! v_StartArc.empty() ) &&
-        ( ( v_StartArc[ out ] != v_StartArc[ arc ] ) ||
-          ( v_EndArc[ out ] != v_EndArc[ arc ] ) ||
-          ( get_uphill_delay( out ) != get_uphill_delay( arc ) ) ||
-          ( get_downhill_delay( out ) != get_downhill_delay( arc ) ) ) )
-     continue;
-    spill_of[ arc ] = out;
-    break;
-    }
-   }
-
-  // the capacity of each spillage arc, which is dropped as soon as it is
-  // too small at some instant
-  for( Index out = 0 ; out < f_NumberArcs ; ++out ) {
-   bool enough = true;
-   for( Index t = 0 ; enough && ( t < f_time_horizon ) ; ++t ) {
-    double need = 0;
-    for( Index arc = 0 ; arc < f_NumberArcs ; ++arc )
-     if( spill_of[ arc ] == out )
-      need += std::max( get_max_flow( t , arc ) , 0.0 );
-    enough = ( get_max_flow( t , out ) >= need );
-    }
-   if( ! enough )
-    for( auto & s : spill_of )
-     if( s == out )
-      s = Inf< Index >();
-   }
-  }
+ const auto equality = get_equality_arcs();
 
  if( f_NumberArcs > 0 ) {
   // FlowActivePower_Const[ t ][ arc ] has a row for each piece of the arc if
@@ -983,8 +1030,12 @@ void HydroUnitBlock::generate_abstract_constraints( Configuration * stcc )
   // rows depends on both indices
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    for( Index arc = 0 ; arc < f_NumberArcs ; ++arc ) {
+    // no row if one of the two Variable is not there
+    if( v_flow_rate[ arc ].empty() || v_active_power[ arc ].empty() )
+     continue;
+
     auto & rows = FlowActivePower_Const[ t ][ arc ];
-    const auto first = first_piece[ arc ];
+    const auto first = get_first_piece( arc );
     const auto MinF = get_min_flow( t , arc );
     const auto MaxF = get_max_flow( t , arc );
 
@@ -1000,7 +1051,7 @@ void HydroUnitBlock::generate_abstract_constraints( Configuration * stcc )
       const double const_term = v_ConstTerm.empty() ? 0.0
                                                     : v_ConstTerm[ piece ];
 
-      if( ( spill_of[ arc ] < f_NumberArcs ) || exact( arc ) )
+      if( equality[ arc ] )
        rows[ j ].set_both( const_term );
       else {
        rows[ j ].set_rhs( const_term );
@@ -1034,16 +1085,16 @@ void HydroUnitBlock::generate_abstract_constraints( Configuration * stcc )
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
  assert( FlowRateBounds_Const.empty() );
- FlowRateBounds_Const.resize(
-		   maFRC2::extent_gen()[ f_time_horizon ][ f_NumberArcs ] );
+ FlowRateBounds_Const.resize( f_NumberArcs );
 
- for( Index t = 0 ; t < f_time_horizon ; ++t )
-  for( Index arc = 0 ; arc < f_NumberArcs ; ++arc ) {
-   auto flow_rate = get_flow_rate( arc , t );
-   FlowRateBounds_Const[ t ][ arc ].set_lhs( get_min_flow( t , arc ) );
-   FlowRateBounds_Const[ t ][ arc ].set_rhs( get_max_flow( t , arc ) );
-   FlowRateBounds_Const[ t ][ arc ].set_variable( flow_rate );
+ for( Index arc = 0 ; arc < f_NumberArcs ; ++arc ) {
+  FlowRateBounds_Const[ arc ].resize( v_flow_rate[ arc ].size() );
+  for( Index t = 0 ; t < v_flow_rate[ arc ].size() ; ++t ) {
+   FlowRateBounds_Const[ arc ][ t ].set_lhs( get_min_flow( t , arc ) );
+   FlowRateBounds_Const[ arc ][ t ].set_rhs( get_max_flow( t , arc ) );
+   FlowRateBounds_Const[ arc ][ t ].set_variable( &v_flow_rate[ arc ][ t ] );
    }
+  }
 
  add_static_constraint( FlowRateBounds_Const , "FlowRateBounds_HydroUnit" );
 
@@ -1143,28 +1194,29 @@ void HydroUnitBlock::generate_abstract_constraints( Configuration * stcc )
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
  if( ! v_RefSchedule.empty() ) {
-   Reference_Schedule_Const.resize( 2 * f_time_horizon );
-   for( Index t = 0 ; t < f_time_horizon ; ++t ) {
-        // | Sum P - Pref | <= v_abs_ref_schedule
-        auto lfunc_1 = new LinearFunction();
-        for( Index g = 0 ; g < f_NumberArcs ; ++g ) {
-          lfunc_1->add_variable( & v_active_power[ g ][ t ], 1.0 );
-        }
-        lfunc_1->add_variable( & v_abs_ref_schedule[ t ], -1.0 );
-        Reference_Schedule_Const[ t ].set_lhs( -Inf< double >() );
-        Reference_Schedule_Const[ t ].set_rhs( v_RefSchedule[ t ] );
-        Reference_Schedule_Const[ t ].set_function( lfunc_1 );
-        //
-        auto lfunc_2 = new LinearFunction();
-        for( Index g = 0 ; g < f_NumberArcs ; ++g ) {
-          lfunc_2->add_variable( & v_active_power[ g ][ t ], -1.0 );
-        }
-        lfunc_2->add_variable( & v_abs_ref_schedule[ t ], -1.0 );
-        Reference_Schedule_Const[ f_time_horizon +
-                                  t ].set_lhs( -Inf< double >() );
-        Reference_Schedule_Const[ f_time_horizon +
-                                  t ].set_rhs( -v_RefSchedule[ t ] );
-        Reference_Schedule_Const[ f_time_horizon + t ].set_function( lfunc_2 );
+  Reference_Schedule_Const.resize( 2 * f_time_horizon );
+  for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+   // | Sum P - Pref | <= v_abs_ref_schedule
+   auto lfunc_1 = new LinearFunction();
+   for( Index g = 0 ; g < f_NumberArcs ; ++g ) {
+    if( ! v_active_power[ g ].empty() )
+     lfunc_1->add_variable( &v_active_power[ g ][ t ] , 1.0 );
+    }
+   lfunc_1->add_variable( &v_abs_ref_schedule[ t ] , -1.0 );
+   Reference_Schedule_Const[ t ].set_lhs( -Inf< double >() );
+   Reference_Schedule_Const[ t ].set_rhs( v_RefSchedule[ t ] );
+   Reference_Schedule_Const[ t ].set_function( lfunc_1 );
+   //
+   auto lfunc_2 = new LinearFunction();
+   for( Index g = 0 ; g < f_NumberArcs ; ++g ) {
+    if( ! v_active_power[ g ].empty() )
+     lfunc_2->add_variable( &v_active_power[ g ][ t ] , -1.0 );
+    }
+   lfunc_2->add_variable( &v_abs_ref_schedule[ t ] , -1.0 );
+   Reference_Schedule_Const[ f_time_horizon + t ].set_lhs( -Inf< double >() );
+   Reference_Schedule_Const[ f_time_horizon + t ].set_rhs(
+     -v_RefSchedule[ t ] );
+   Reference_Schedule_Const[ f_time_horizon + t ].set_function( lfunc_2 );
    }
    add_static_constraint( Reference_Schedule_Const,
 			  "Norm1_H_Reference_Schedule" );
@@ -1232,8 +1284,8 @@ void HydroUnitBlock::generate_objective( Configuration * objc )
  if( ! v_ActivePowerCost.empty() )
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    for( Index arc = 0 ; arc < f_NumberArcs ; ++arc )
-    vars.push_back( std::make_pair( get_active_power( arc , t ) ,
-                                    v_ActivePowerCost[ arc ] ) );
+    if( auto p = get_active_power( arc , t ) )
+     vars.push_back( std::make_pair( p , v_ActivePowerCost[ arc ] ) );
 
  if( ! v_RefSchedule.empty() ) {
   for( Index t = 0 ; t < f_time_horizon ; ++t )
@@ -2165,7 +2217,7 @@ void HydroUnitBlock::set_active_power_cost( MF_dbl_sp values ,
    LinearFunction::v_coeff_pair missing;
 
    for( auto arc : subset ) {
-    for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+    for( Index t = 0 ; t < v_active_power[ arc ].size() ; ++t ) {
      const auto idx = lf->is_active( &v_active_power[ arc ][ t ] );
 
      if( idx == Inf< Index >() ) {
@@ -2251,7 +2303,7 @@ void HydroUnitBlock::set_active_power_cost( MF_dbl_sp values ,
    LinearFunction::v_coeff_pair missing;
 
    for( Index arc = rng.first ; arc < rng.second ; ++arc ) {
-    for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+    for( Index t = 0 ; t < v_active_power[ arc ].size() ; ++t ) {
      const auto idx = lf->is_active( &v_active_power[ arc ][ t ] );
 
      if( idx == Inf< Index >() ) {
@@ -2360,9 +2412,8 @@ void HydroUnitBlockSolution::read( const Block * block )
 
  if( ! v_flow.empty() )
   for( Index i = 0 ; i < f_number_generators ; ++i )
-   if( auto Fi = HUB->get_const_flow_rate( i ) )
-    for( Index t = 0 ; t < f_time_horizon ; ++t )
-     v_flow[ i ][ t ] = Fi[ t ].get_value();
+   for( Index t = 0 ; t < f_time_horizon ; ++t )
+    v_flow[ i ][ t ] = HUB->get_flow_rate_value( i , t );
 
  }  // end( HydroUnitBlockSolution::read )
 
@@ -2391,11 +2442,9 @@ void HydroUnitBlockSolution::write( Block * block )
    }
 
  if( ! v_flow.empty() )
-  for( Index i = 0 ; i < f_number_generators ; ++i ) {
-   auto Fi = HUB->get_flow_rate( i );
+  for( Index i = 0 ; i < f_number_generators ; ++i )
    for( Index t = 0 ; t < f_time_horizon ; ++t )
-    Fi[ t ].set_value( v_flow[ i ][ t ] );
-   }
+    HUB->set_flow_rate_value( i , t , v_flow[ i ][ t ] );
 
  }  // end( HydroUnitBlockSolution::write )
 

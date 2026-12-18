@@ -74,7 +74,15 @@ namespace SMSpp_di_unipi_it
 /** OTSNetworkBlock derives from DCNetworkBlock and extends the Kirchhoff
  * formulation with switching (on/off) variables for each transmission line,
  * which allow the solver to decide, in each time period, which lines are
- * active and which are open.
+ * active and which are open, i.e., the Optimal Transmission Switching
+ * problem of
+ *
+ *   E.B. Fisher, R.P. O'Neill, M.C. Ferris, "Optimal Transmission
+ *   Switching", IEEE Transactions on Power Systems 23(3), 1346 - 1355,
+ *   2008, doi:10.1109/TPWRS.2008.922256
+ *
+ * whose big-M relaxation of the voltage law of an open line is the
+ * standard formulation below.
  *
  * This class always uses the KIRCHHOFF formulation as the base DC model
  * (voltage angles + flows), since OTS requires the BigM relaxation of
