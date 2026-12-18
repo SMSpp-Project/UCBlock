@@ -109,7 +109,7 @@ make them too deep for the optimum to ever use one at a short horizon.
 
 `--edf` sets the values of the nuclear units of EDF: a stable output for 2
 hours after a modulation (`ModulationTime 9` at 15 minutes), modulations at
-the full ramp only, 4 modulations and 1 deep decrease a day, the deep
+the full ramp only, 4 modulations and 2 deep decreases a day, the deep
 decreases below 45% of `MaxPower` whatever their speed and counted once per
 modulation, 1 start-up a week, the bands of the reserve and 3 instants of
 stability after a start-up; the options given with it change any of these.

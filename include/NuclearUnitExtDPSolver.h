@@ -50,8 +50,9 @@ namespace SMSpp_di_unipi_it
 /*--------------------------------------------------------------------------*/
 /// dynamic programming Solver of a NuclearUnitBlock over the run-lengths
 /** The NuclearUnitExtDPSolver is the ThermalUnitExtDPSolver whose states are
- * labeled by the mode, the lockout, the band and the counters of the day of
- * the unit [see NuclearUnitRules], bounded as the file comment says. */
+ * labeled by the mode, the lockout, the band and the counters of the day and
+ * of the week of the unit [see NuclearUnitRules], bounded as the file
+ * comment says. */
 
 class NuclearUnitExtDPSolver :
  public NuclearUnitRules< ThermalUnitExtDPSolver >

@@ -2446,15 +2446,16 @@ void ThermalUnitDPSolverBase::on_moves( Index t , Index lab ,
 
 /*--------------------------------------------------------------------------*/
 
-// The intervals of [ a , b ] (within the domains of both) where G <= F, up to
-// a tolerance, in increasing order and merged when contiguous. On each
-// segment on which both are a single quadratic piece the difference is a
-// quadratic, whose sign changes at most at its two roots.
+// The intervals of [ a , b ] (within the domains of both) where G + off <=
+// F, up to a tolerance, in increasing order and merged when contiguous. On
+// each segment on which both are a single quadratic piece the difference is
+// a quadratic, whose sign changes at most at its two roots.
 
 void ThermalUnitDPSolverBase::not_larger( const PQFun & F , const PQFun & G ,
                                          double a , double b ,
                                          std::vector< std::pair< double ,
-                                                      double > > & out )
+                                                      double > > & out ,
+                                         double off )
 {
  out.clear();
  auto add = [ & ]( double l , double r ) {
@@ -2474,7 +2475,7 @@ void ThermalUnitDPSolverBase::not_larger( const PQFun & F , const PQFun & G ,
   // D = F - G on [ p , q ]: G <= F where D >= - tol
   const double da = F[ i ].alfa - G[ j ].alfa;
   const double db = F[ i ].beta - G[ j ].beta;
-  const double dc = F[ i ].gamma - G[ j ].gamma;
+  const double dc = F[ i ].gamma - G[ j ].gamma - off;
   auto D = [ & ]( double x ) { return( ( da * x + db ) * x + dc ); };
   // a tolerance much below the gap of any reference: F carries the cost of
   // the whole prefix, and what a state loses where it is trimmed adds up
@@ -2783,6 +2784,9 @@ void ThermalUnitDPSolverBase::get_var_solution( Configuration * solc )
   throw( std::runtime_error(
    classname() + "::get_var_solution: unable to lock the Block." ) );
 
+ // the lock is released however the method ends, a throw included
+ WriteUnlock unlock{ owned ? nullptr : f_Block , f_id };
+
  std::vector< double > p , u , pr , sr , q;
  bool built;
  recover_schedule( p , u , pr , sr , q , built );
@@ -2817,10 +2821,6 @@ void ThermalUnitDPSolverBase::get_var_solution( Configuration * solc )
  // knows which variables exist in the current formulation and how they
  // relate to (p, u). This way the DP stays formulation-agnostic.
  b->set_solution();
-
- // unlock the Block
- if( ! owned )
-  f_Block->unlock( f_id );
 
  }  // end( ThermalUnitDPSolverBase::get_var_solution )
 

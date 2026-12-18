@@ -18,7 +18,7 @@
 #     breakpoints moved, if needed, to at least a tenth of a ramp from any
 #     whole number of ramps, see off_ramp in json2nc4.jl), a modulation
 #     landing in the adjacent band;
-#   - days of 24 hours, at most 4 modulations and 1 deep decrease a day, a
+#   - days of 24 hours, at most 4 modulations and 2 deep decreases a day, a
 #     deep decrease being a downward modulation below 45% of MaxPower,
 #     counted once per modulation, whatever its speed;
 #   - at most 1 start-up a week and 3 instants of stability after one;

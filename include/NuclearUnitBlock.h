@@ -286,7 +286,7 @@ namespace SMSpp_di_unipi_it
  * Finally, the class has the following limitations:
  *
  * - ModulationTime, InitModulation and the data of the operating rules
- *   other than the stability ramps and the two costs cannot be changed once
+ *   other than the stability ramps and the three costs cannot be changed once
  *   the unit is loaded;
  *
  * - the costs of the downward modulation steps, of the deep decreases and
@@ -646,10 +646,18 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   cost \f$ c^{dd}_t \geq 0 \f$ of a deep decrease, which happens at an
  *   instant \f$ t \f$ at which the unit is on, with \f$ u_{t-1} = 1 \f$,
  *   when \f$ p^{ac}_{t-1} - p^{ac}_t > \tilde\Delta_t \f$ and \f$ p^{ac}_t <
- *   \tilde p_t \f$ (strict inequalities: a decrease exactly equal to the
- *   gradient, or an output exactly equal to the threshold, is not a deep
- *   decrease; with \f$ \tilde\Delta_t = 0 \f$ any decrease to below the
- *   threshold is one). The deep decreases exist if and only if both
+ *   \tilde p_t \f$ (strict inequalities; with \f$ \tilde\Delta_t = 0 \f$ any
+ *   decrease to below the threshold is one). A step on the boundary, with a
+ *   decrease exactly equal to the gradient or an output exactly equal to the
+ *   threshold, may be counted as a deep decrease or not: the model is the
+ *   closure of the strict one, which has the same infimum and attains it,
+ *   so that every step that is strictly deep is counted and paid, while a
+ *   boundary step is counted only where that makes the schedule cheaper,
+ *   i.e., never with "DeepDecreaseCount" 0, and with 1 where it is the
+ *   deep decrease of its modulation, as the limit of strictly deep ones
+ *   would be. Where the ramp \f$ \Delta^-_t \f$ does not exceed the
+ *   gradient no step of an on unit is strictly deep, and none is counted.
+ *   The deep decreases exist if and only if both
  *   "DeepDecreaseThreshold" and "DeepDecreaseGradient" are provided;
  *   "DeepDecreaseCost" is optional, the cost being 0 if it is not provided.
  *
@@ -1112,7 +1120,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * \f]
  * with \f$ d_{-1} = 0 \f$: since \f$ \tau^M \geq 2 \f$, a maximal sequence
  * of consecutive downward steps is one modulation, and \f$ c^{s-}_t \geq 0
- * \f$ makes \f$ s^-_t \f$ the start at an optimum.
+ * \f$ makes \f$ s^-_t \f$ the start at an optimum. With \f$ L^M = 1 \f$
+ * every downward step is a modulation, and the row is \f$ s^-_t \geq d_t
+ * \f$, the same at the integer points and stronger in the continuous
+ * relaxation (at the average of a downward step at \f$ t - 1 \f$ and one
+ * at \f$ t \f$, (14') would allow \f$ s^-_t = 0 \f$).
  *
  * If the deep decreases exist, for \f$ t = t^\delta , \ldots , T - 1 \f$,
  * where \f$ t^\delta = 0 \f$ if the unit is on before the horizon and
@@ -1130,11 +1142,13 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * \f$ \delta'_t = 1 \f$ whenever \f$ p^{ac}_{t-1} - p^{ac}_t >
  * \tilde\Delta_t \f$, and \f$ \delta_t = 1 \f$ whenever both hold and the
  * unit is on at \f$ t \f$ (a shut-down is not a deep decrease), while at
- * the boundary the rows leave the indicators free, so that a decrease
- * exactly equal to the gradient, or to an output exactly equal to the
- * threshold, is not a deep decrease (\f$ \delta_t \f$, which costs and is
- * counted, is 0 there in an optimal solution, as it is in the dynamic
- * programming Solver). With the bit TightRules (29) is replaced by
+ * the boundary the rows leave the indicators free, which is the closure of
+ * the deep decreases [see "DeepDecreaseThreshold" in deserialize()]: a
+ * decrease exactly equal to the gradient, or to an output exactly equal to
+ * the threshold, may be counted or not (with "DeepDecreaseCount" 0,
+ * \f$ \delta_t \f$, which costs and is counted, is 0 there in an optimal
+ * solution, as it is in the dynamic programming Solver). With the bit
+ * TightRules (29) is replaced by
  * \f$ p^{ac}_t \geq \tilde p_t u_t - ( \tilde p_t - P^{mn}_t )^+
  * \delta''_t \f$, with the operational \f$ P^{mn}_t \f$, which an on unit
  * satisfies with \f$ \delta''_t = 1 \f$ as the default (29) does (also at
@@ -1154,21 +1168,42 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * and, for \f$ t \geq 1 \f$ ("DeepOnce_Nuclear"),
  * \f[
  *   h_t \leq d_t , \quad h_t \leq d_{t-1} , \quad
- *   h_t \leq h_{t-1} + \delta_{t-1} , \tag{68}
+ *   h_t \leq h_{t-1} + \delta_{t-1} , \quad
+ *   h_t \leq \sum_{ k = t - L^M + 1 }^{ t - 1 } \delta_k , \tag{68}
  * \f]
  * i.e., the modulation in progress is downward at \f$ t \f$ and at \f$ t
  * - 1 \f$, which is then a step of the same modulation (the stability
  * forbids a step right after the end of one), and it has had its deep
- * decrease before \f$ t - 1 \f$ or at \f$ t - 1 \f$. Since \f$ \delta_{t-1}
- * \f$ enables \f$ h_t \f$, it is bounded from above by the conditions it
- * stands for, at least at their boundary (in the same group)
+ * decrease before \f$ t - 1 \f$ or at \f$ t - 1 \f$, hence in the last
+ * \f$ L^M - 1 \f$ instants, since it has at most \f$ L^M \f$ steps and
+ * contains \f$ t \f$. Without the last row the continuous relaxation may
+ * carry the deep decrease of a modulation into the next one (e.g., a
+ * modulation that ends at \f$ t \f$ and one that starts there, each with
+ * half the weight); the last row is written for \f$ t \geq L^M \f$ (before,
+ * the third one implies it), and with \f$ L^M = 2 \f$ it is \f$ h_t \leq
+ * \delta_{t-1} \f$, which makes the third one redundant, and that is then
+ * not written for \f$ t \geq 2 \f$. Where the starts \f$ s^-_t \f$ of the
+ * downward modulations exist (in F1 and F4 if DownModulationStartCost is
+ * nonzero, and in F0, F2, F3a, F2A and JZ), the first two rows are the single
+ * \f$ h_t \leq d_t - s^-_t \f$, which implies both (by (14') or (34)) and
+ * says that a modulation that has had its deep decrease did not start at
+ * \f$ t \f$. Since \f$ \delta_{t-1} \f$ enables \f$ h_t \f$, it is bounded
+ * from above by the conditions it stands for, at least at their boundary
+ * (in the same group)
  * \f[
- *   \delta_t \leq \delta'_t , \quad \delta_t \leq \delta''_t , \quad
- *   p^{ac}_t \leq \tilde p_t \delta''_t + P^{mx}_t ( 1 - \delta''_t ) ,
- *   \quad p^{ac}_{t-1} - p^{ac}_t \geq \tilde\Delta_t \delta'_t -
- *   P^{mx}_t ( 1 - \delta'_t ) , \tag{70}
+ *   \delta_t \leq \kappa_t \delta'_t , \quad \delta_t \leq \delta''_t ,
+ *   \quad p^{ac}_t \leq \tilde p_t \delta''_t + P^{mx}_t ( 1 - \delta''_t
+ *   ) , \quad p^{ac}_{t-1} - p^{ac}_t \geq \tilde\Delta_t \delta'_t -
+ *   M_t ( 1 - \delta'_t ) , \tag{70}
  * \f]
- * written with the rows (29)-(31). In the split of the downward cases of
+ * written with the rows (29)-(31), where \f$ M_t = \min\{ P^{mx}_t ,
+ * \max\{ \Delta^+_t , P^{su}_t \} \} \f$ bounds the increase of the output
+ * by (3) and (1), and \f$ \kappa_t = 1 \f$ if \f$ \tilde\Delta_t <
+ * \Delta^-_t \f$ and 0 otherwise: where the ramp down does not exceed the
+ * gradient no step of an on unit is strictly deep, the closure of the deep
+ * decreases is empty [see deserialize()], and the boundary of the rows
+ * (29)-(31) would let a step of exactly the gradient count as the deep
+ * decrease of its modulation. In the split of the downward cases of
  * F2, F3a, F4 and F2A the row \f$ \delta_t = \phi^d_t + g^d_t \f$ of (43)
  * becomes \f$ \phi^d_t + g^d_t - h_t \leq \delta_t \leq \phi^d_t + g^d_t
  * \f$ (69), with the rows (68).
@@ -2064,18 +2099,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /** @name Methods for changing the data of the NuclearUnitBlock
  *  @{ */
 
- /* Method for handling Modification.
-  *
-  * This method has to intercept any "abstract Modification" that
-  * modifies the "abstract representation" of the NuclearUnitBlock, and
-  * "translate" them into both changes of the actual data structures and
-  * corresponding "physical Modification". These Modification are those
-  * for which Modification::concerns_Block() is true.
-  *
-  * Not needed: the changes of the coefficients of the Objective reach
-  * objective_tail_change() through ThermalUnitBlock::add_Modification(). */
-
- // void add_Modification( sp_Mod mod , ChnlName chnl = 0 ) override;
+ // the changes of the coefficients of the Objective reach
+ // objective_tail_change() through ThermalUnitBlock::add_Modification(),
+ // hence no add_Modification() of its own
 
 /*--------------------------------------------------------------------------*/
  /// changes the modulation ramp up at a subset of the instants
@@ -2165,7 +2191,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * instant of \p rng. Only a unit loaded with a nonzero DownModulationCost
   * has this cost, and the Objective the corresponding term [see
   * generate_objective()]: for a unit that pays nothing (DownModulationCost
-  * absent or all 0) the call does nothing. */
+  * absent or all 0) the call does nothing. Each new value has to be
+  * nonnegative, otherwise std::invalid_argument (a std::logic_error) is
+  * thrown and nothing changes [see check_rule_costs()]; a change of the
+  * coefficient through the Objective [see objective_tail_change()] is
+  * folded in whatever its sign. */
 
  void set_down_modulation_costs( MF_dbl_sp values ,
                                  Subset && subset ,
@@ -2182,7 +2212,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /*--------------------------------------------------------------------------*/
  /// changes the cost of a deep decrease
  /** Changes the cost the unit pays for a deep decrease at each instant of
-  * \p rng, with the same proviso of set_down_modulation_costs(). */
+  * \p rng, with the same proviso of set_down_modulation_costs() and the
+  * same refusal of a negative value. */
 
  void set_deep_decrease_costs( MF_dbl_sp values ,
                                Subset && subset ,
@@ -2200,7 +2231,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// changes the cost of a downward modulation
  /** Changes the cost the unit pays once per downward modulation, at its
   * first step, at each instant of \p subset, with the same proviso of
-  * set_down_modulation_costs(). */
+  * set_down_modulation_costs() and the same refusal of a negative value. */
 
  void set_down_modulation_start_costs( MF_dbl_sp values ,
                                        Subset && subset ,
@@ -2262,9 +2293,6 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /*--------------------------------------------------------------------------*/
 /*------------------- PROTECTED METHODS OF THE CLASS -----------------------*/
 /*--------------------------------------------------------------------------*/
-
- // void guts_of_add_Modification( p_Mod mod , ChnlName chnl );
- // not required, changes via the "abstract representation" are not supported
 
  /// verify whether the data in this NuclearUnitBlock is consistent
  /** This function checks whether the data in this NuclearUnitBlock is
@@ -2508,32 +2536,55 @@ class NuclearUnitBlock : public ThermalUnitBlock
  Index objective_tail( void ) const override { return( v_obj_tail.size() ); }
 
  /// folds a change of the appended coefficients into the costs they come
- /// from [see set_down_modulation_costs()]
+ /// from [see set_down_modulation_costs()], whatever their sign [see
+ /// check_rule_costs()]; a quadratic term is refused by
+ /// std::invalid_argument
  void objective_tail_change( const DQuadFunction * qf , Index first ,
                              Index last ) override;
 
 /*--------------------------------------------------------------------------*/
- /// changes one of the two costs of the operating rules
- /** The common guts of set_down_modulation_costs() and of
-  * set_deep_decrease_costs(): \p cost is the vector of the costs, \p pos the
-  * position at which its coefficients start in the tail of the Objective
-  * (v_obj_tail.size() if the unit has no such term), and \p type the type of
-  * the Modification to issue. */
+ /// changes one of the three costs of the operating rules
+ /** The common guts of set_down_modulation_costs(),
+  * set_deep_decrease_costs() and set_down_modulation_start_costs(): \p cost
+  * is the vector of the costs, \p pos the position at which its
+  * coefficients start in the tail of the Objective (v_obj_tail.size() if the
+  * unit has no such term), \p type the type of the Modification to issue
+  * and \p who the name of the public setter, which the messages of the
+  * exceptions begin with. A negative value is refused [see
+  * check_rule_costs()] before anything changes. */
 
  void guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
                               std::vector< double > & cost , Index pos ,
                               int type , ModParam issuePMod ,
-                              ModParam issueAMod );
+                              ModParam issueAMod , const std::string & who );
 
 /*--------------------------------------------------------------------------*/
- /// changes one of the two costs at the instants of a Subset
+ /// changes one of the three costs at the instants of a Subset
  /** The Subset version of guts_of_set_rule_costs(), with the same
   * parameters. */
 
  void guts_of_set_rule_costs( MF_dbl_sp values , Subset && subset ,
                               bool ordered , std::vector< double > & cost ,
                               Index pos , int type , ModParam issuePMod ,
-                              ModParam issueAMod );
+                              ModParam issueAMod , const std::string & who );
+
+/*--------------------------------------------------------------------------*/
+ /// throws std::invalid_argument, a std::logic_error, with the message
+ /// beginning with \p who if one of the first \p n \p values is negative
+ /** The rows (14') and (31) bound \f$ s^-_t \f$ and \f$ \delta_t \f$ only
+  * from below, so that a negative cost would set them to 1 at every
+  * instant, while the dynamic programs pay them only at the moves that
+  * have them: the costs of the operating rules given to the setters are
+  * nonnegative, as check_data_consistency() requires of the data that are
+  * loaded. A coefficient changed in the Objective is not checked [see
+  * objective_tail_change()]: a decomposition (a Lagrangian dual, a
+  * proximal heuristic) writes the prices of its linking rows there, which
+  * may make it negative, and the dynamic programs, which pay it only at
+  * the moves, are then the exact solvers of the unit, while the rows
+  * (14') and (31) are not. */
+
+ static void check_rule_costs( MF_dbl_sp values , Index n ,
+                               const std::string & who );
 
  /// the position of the costs of the downward modulations in the tail of
  /// the Objective, v_obj_tail.size() if the unit has no such term
@@ -3062,7 +3113,7 @@ class NuclearUnitBlockMod : public ThermalUnitBlockMod {
  enum NUB_mod_type {
   eSetModDP = eTUBModLastParam , ///< set modulation delta ramp up
   eSetModDM ,                     ///< set modulation delta ramp down
-  eSetModCost ,                   ///< set the cost of a modulation step
+  eSetModCost ,                   ///< set the cost of a downward step
   eSetDeepCost ,                  ///< set the cost of a deep decrease
   eSetModStartCost ,              ///< set the cost of a downward modulation
   eNUBModLastParam  ///< first allowed parameter value for derived classes
@@ -3135,7 +3186,7 @@ class NuclearUnitBlockMod : public ThermalUnitBlockMod {
     output << "set modulation delta ramp down";
     break;
    case( eSetModCost ):
-    output << "set the cost of a modulation step";
+    output << "set the cost of a downward step";
     break;
    case( eSetDeepCost ):
     output << "set the cost of a deep decrease";
