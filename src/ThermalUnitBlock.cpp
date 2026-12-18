@@ -78,31 +78,6 @@ static void assign( std::vector< T > & vec , const Block::Subset sbst ,
 }
 
 /*--------------------------------------------------------------------------*/
-/* Sorts the indices of a Subset that the caller gives unordered, together
- * with the values that go with them: the values are copied, in the new
- * order, in sorted, and values is set to view it. The sort is
- * stable, so that an index given more than once takes its last value as it
- * would unsorted. */
-
-static void sort_by_index( Block::Subset & subset ,
-                           Block::MF_dbl_sp & values ,
-                           std::vector< double > & sorted )
-{
- std::vector< std::pair< Block::Index , double > > iv( subset.size() );
- for( Block::Index i = 0 ; i < subset.size() ; ++i )
-  iv[ i ] = std::make_pair( subset[ i ] , values[ i ] );
- std::stable_sort( iv.begin() , iv.end() ,
-                   []( const auto & a , const auto & b ) {
-                    return( a.first < b.first ); } );
- sorted.resize( iv.size() );
- for( Block::Index i = 0 ; i < iv.size() ; ++i ) {
-  subset[ i ] = iv[ i ].first;
-  sorted[ i ] = iv[ i ].second;
-  }
- values = sorted;
- }
-
-/*--------------------------------------------------------------------------*/
 
 Block::Subset subset_add( const Block::Subset & sbst , Block::Index dlt ) {
  Block::Subset ret = sbst;

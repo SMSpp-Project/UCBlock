@@ -93,31 +93,6 @@ static void assign( std::vector< T > & vec , const Block::Subset sbst ,
  }
 
 /*--------------------------------------------------------------------------*/
-/* Sorts the indices of a Subset that the caller gives unordered, together
- * with the values that go with them: the values are copied, in the new
- * order, in sorted, and values is set to view it. The sort is
- * stable, so that an index given more than once takes its last value as it
- * would unsorted. */
-
-static void sort_by_index( Block::Subset & subset ,
-                           Block::MF_dbl_sp & values ,
-                           std::vector< double > & sorted )
-{
- std::vector< std::pair< Block::Index , double > > iv( subset.size() );
- for( Block::Index i = 0 ; i < subset.size() ; ++i )
-  iv[ i ] = std::make_pair( subset[ i ] , values[ i ] );
- std::stable_sort( iv.begin() , iv.end() ,
-                   []( const auto & a , const auto & b ) {
-                    return( a.first < b.first ); } );
- sorted.resize( iv.size() );
- for( Block::Index i = 0 ; i < iv.size() ; ++i ) {
-  subset[ i ] = iv[ i ].first;
-  sorted[ i ] = iv[ i ].second;
-  }
- values = sorted;
- }
-
-/*--------------------------------------------------------------------------*/
 /* Throws std::logic_error, the message beginning with fn, if a new
  * modulation ramp (up or down, as in dir) at the instants of ts, the h-th
  * of values for the h-th of ts, is negative or larger than the ramp delta
@@ -1170,18 +1145,48 @@ void NuclearUnitBlock::generate_operating_rules( void )
  build_week_rows();
  if( ! v_mod_start_dn.empty() ) {
   // a maximal sequence of downward steps is one modulation, the stability
-  // forbidding a step right after the end of one: s^-_t >= d_t - d_{t-1};
-  // with L^M = 1 every downward step is a modulation, s^-_t >= d_t, which
-  // is the same at the integer points and stronger in the relaxation
-  DownModStartLink.reserve( T );
+  // forbidding a step right after the end of one: s^-_t >= d_t - d_{t-1},
+  // s^-_t <= d_t and s^-_t <= 1 - d_{t-1}, so that s^-_t is the start
+  // whatever the sign of its cost; a downward step belongs to a modulation
+  // started in the last L^M instants, d_t <= sum_{ h = t - L^M + 1 }^t
+  // s^-_h, and a start of a downward modulation is one of a modulation,
+  // s^-_t <= s^M_t. With L^M = 1 every downward step is a modulation,
+  // s^-_t = d_t, which is the same at the integer points and stronger in
+  // the relaxation
   const bool single = ( f_max_modulation_length <= 1 );
+  const Index L = std::max( f_max_modulation_length , Index( 1 ) );
+  DownModStartLink.reserve( single ? T : 5 * T );
   for( Index t = 0 ; t < T ; ++t ) {
+   ColVariable * sd = & v_mod_start_dn[ t ];
+   ColVariable * dt = & v_modulation_down[ t ];
+   if( single ) {
+    row( DownModStartLink , { coeff_pair( sd , 1.0 ) ,
+                              coeff_pair( dt , -1.0 ) } , 0 , 0 );
+    continue;
+    }
    LinearFunction::v_coeff_pair cf;
-   cf.push_back( coeff_pair( & v_mod_start_dn[ t ] , 1.0 ) );
-   cf.push_back( coeff_pair( & v_modulation_down[ t ] , -1.0 ) );
-   if( t && ( ! single ) )
+   cf.push_back( coeff_pair( sd , 1.0 ) );
+   cf.push_back( coeff_pair( dt , -1.0 ) );
+   if( t )
     cf.push_back( coeff_pair( & v_modulation_down[ t - 1 ] , 1.0 ) );
    row( DownModStartLink , std::move( cf ) , 0 , INF );
+   row( DownModStartLink , { coeff_pair( sd , 1.0 ) ,
+                             coeff_pair( dt , -1.0 ) } , -INF , 0 );
+   if( t )
+    row( DownModStartLink ,
+         { coeff_pair( sd , 1.0 ) ,
+           coeff_pair( & v_modulation_down[ t - 1 ] , 1.0 ) } , -INF , 1 );
+   if( t ) {   // at 0 the row is s^-_0 >= d_0, the first one
+    LinearFunction::v_coeff_pair cl;
+    cl.push_back( coeff_pair( dt , 1.0 ) );
+    for( Index h = ( t + 1 > L ) ? t + 1 - L : 0 ; h <= t ; ++h )
+     cl.push_back( coeff_pair( & v_mod_start_dn[ h ] , -1.0 ) );
+    row( DownModStartLink , std::move( cl ) , -INF , 0 );
+    }
+   if( ! v_modulation_start.empty() )
+    row( DownModStartLink , { coeff_pair( sd , 1.0 ) ,
+                              coeff_pair( & v_modulation_start[ t ] ,
+                                          -1.0 ) } , -INF , 0 );
    }
   add_rows( DownModStartLink , "DownModulationStart_Nuclear" );
   }
@@ -1553,7 +1558,7 @@ void NuclearUnitBlock::build_deep_once_rows( void )
  // h_t <= dd_{t-1}, which makes the recursion redundant
  const Index L = std::max( f_max_modulation_length , Index( 2 ) );
  const bool has_s = ! v_mod_start_dn.empty();
- DeepOnceConst.reserve( 8 * T + 1 );
+ DeepOnceConst.reserve( 13 * T + 1 );
  row( { coeff_pair( & v_deep_done[ 0 ] , 1.0 ) } , -INF , 0 );
  for( Index t = 1 ; t < T ; ++t ) {
   ColVariable * h = & v_deep_done[ t ];
@@ -1581,6 +1586,25 @@ void NuclearUnitBlock::build_deep_once_rows( void )
    }
   }
 
+ // and from below: t continues a downward modulation where d_{t-1} =
+ // d_t = 1, and it has had its deep decrease if h_{t-1} = 1 or
+ // delta_{t-1} = 1, whence h_t >= h_{t-1} + d_t - 1 and
+ // h_t >= delta_{t-1} + d_{t-1} + d_t - 2; there the deep decrease is not
+ // counted again, delta_t + h_t <= 1, so that delta_t is the one of the
+ // move whatever the sign of its cost
+ for( Index t = 1 ; t < T ; ++t ) {
+  ColVariable * h = & v_deep_done[ t ];
+  row( { coeff_pair( h , 1.0 ) ,
+         coeff_pair( & v_deep_done[ t - 1 ] , -1.0 ) ,
+         coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -1 , INF );
+  row( { coeff_pair( h , 1.0 ) ,
+         coeff_pair( & v_deep[ t - 1 ] , -1.0 ) ,
+         coeff_pair( & v_modulation_down[ t - 1 ] , -1.0 ) ,
+         coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -2 , INF );
+  row( { coeff_pair( & v_deep[ t ] , 1.0 ) , coeff_pair( h , 1.0 ) } ,
+       -INF , 1 );
+  }
+
  // with the indicators of (29)-(31), a deep decrease only where both of
  // its conditions hold, at least at their boundary: dd_t <= dd'_t ,
  // dd_t <= dd''_t , p_t <= pd_t dd''_t + P^mx_t ( 1 - dd''_t ) and
@@ -1606,6 +1630,16 @@ void NuclearUnitBlock::build_deep_once_rows( void )
         -INF , 0 );
    row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
           coeff_pair( & v_deep_low[ t ] , -1.0 ) } , -INF , 0 );
+   // an off unit has no deep decrease, nor has a stable instant whose
+   // window does not decrease the output by more than the gradient (with
+   // the margin of the dynamic programs), where (32) is not written
+   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+          coeff_pair( & v_commitment[ t ] , -1.0 ) } , -INF , 0 );
+   const double Dm = v_modulation_ramp_down[ t ];
+   if( ( std::min( v_DeltaRampDown[ t ] , Dm ) <= Dd + 1e-9 ) &&
+       ! ( f_tight_rules && ( Dd >= Dm ) ) )
+    row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+           coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -INF , 0 );
    row( { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
           coeff_pair( & v_deep_low[ t ] , std::max( up - pd , 0.0 ) ) } ,
         -INF , up );
@@ -2146,10 +2180,8 @@ void NuclearUnitBlock::set_down_modulation_start_costs( MF_dbl_sp values ,
 void NuclearUnitBlock::check_rule_costs( MF_dbl_sp values , Index n ,
                                          const std::string & who )
 {
- // the rows (14') and (31) bound s^-_t and delta_t only from below, which
- // a negative cost would push to 1 at every instant, while the dynamic
- // programs pay them only at the moves: the costs are nonnegative, as
- // check_data_consistency() requires at load
+ // the costs of the data are nonnegative, as check_data_consistency()
+ // requires at load
  auto vit = values.begin();
  for( Index i = 0 ; i < n ; ++i , ++vit )
   if( *vit < 0 )

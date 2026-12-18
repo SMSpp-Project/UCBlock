@@ -39,6 +39,8 @@
 
 #include "ColVariableSolution.h"
 
+#include <algorithm>
+
 #include <memory>
 
 #include <typeinfo>
@@ -92,6 +94,25 @@ void UnitBlock::issue_unit_mod( sp_Mod mod , ModParam issuePMod )
     fb->add_Modification( std::move( mod ) ,
                           Observer::par2chnl( issuePMod ) );
    }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void UnitBlock::sort_by_index( Subset & subset , MF_dbl_sp & values ,
+                               std::vector< double > & sorted )
+{
+ std::vector< std::pair< Index , double > > iv( subset.size() );
+ for( Index i = 0 ; i < subset.size() ; ++i )
+  iv[ i ] = std::make_pair( subset[ i ] , values[ i ] );
+ std::stable_sort( iv.begin() , iv.end() ,
+                   []( const auto & a , const auto & b ) {
+                    return( a.first < b.first ); } );
+ sorted.resize( iv.size() );
+ for( Index i = 0 ; i < iv.size() ; ++i ) {
+  subset[ i ] = iv[ i ].first;
+  sorted[ i ] = iv[ i ].second;
+  }
+ values = sorted;
  }
 
 /*--------------------------------------------------------------------------*/

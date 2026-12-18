@@ -1209,6 +1209,15 @@ class UnitBlock : public Block
 
  void issue_unit_mod( sp_Mod mod , ModParam issuePMod );
 
+ /// sorts the indices of a Subset given unordered, with their values
+ /** The values in \p values, one for each index of \p subset, are copied
+  * in the new order in \p sorted, and \p values is set to view it. The
+  * sort is stable, so that an index given more than once takes its last
+  * value, as it would unsorted. */
+
+ static void sort_by_index( Subset & subset , MF_dbl_sp & values ,
+                            std::vector< double > & sorted );
+
  /// deserializes the time horizon from a netCDF group
  void deserialize_time_horizon( const netCDF::NcGroup & group );
 

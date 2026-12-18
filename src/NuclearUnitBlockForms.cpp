@@ -399,12 +399,15 @@ void NuclearUnitBlock::generate_form_variables( void )
     if( v_deep_gradient[ t ] + 1e-9 < v_DeltaRampDown[ t ] )
      v_split_t.push_back( t );
    const Index ns = v_split_t.size();
+   // the full steps that are not deep and the small last steps are in
+   // [ 0 , 1 ], the rows (43) making them integer with the others
    make( v_full_deep , ns , ColVariable::kBinary , "full_deep_nuclear" );
-   make( v_full_nodeep , ns , ColVariable::kBinary ,
+   make( v_full_nodeep , ns , ColVariable::kPosUnitary ,
          "full_not_deep_nuclear" );
    make( v_last_deep , ns , ColVariable::kBinary , "last_deep_nuclear" );
    make( v_last_high , ns , ColVariable::kBinary , "last_high_nuclear" );
-   make( v_last_small , ns , ColVariable::kBinary , "last_small_nuclear" );
+   make( v_last_small , ns , ColVariable::kPosUnitary ,
+         "last_small_nuclear" );
    make( v_xi_deep , ns , ColVariable::kNonNegative ,
          "last_deep_step_nuclear" );
    make( v_xi_high , ns , ColVariable::kNonNegative ,

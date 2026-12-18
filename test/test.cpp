@@ -17275,7 +17275,24 @@ static void check_rules_value( const NURules & d , double opt ,
  *   elsewhere: a downward step at 0 and a modulation of two steps at 2, 3
  *   give 35 - 70 + 20 + 5 + 5 + 5 = 0, -600, while one modulation of
  *   three steps gives 15, -585; a cost of 20 per downward modulation makes
- *   the latter better, -565. */
+ *   the latter better, -565;
+ *
+ * - two deep decreases per day of four instants, the last three of which
+ *   end with them: the unit of the third case, which cannot step at 0 and
+ *   pays 100 for a start-up (else it would shut down at 0 and restart at
+ *   5), steps down to 35, 20 and then 10 (a decrease of 10 is not deep),
+ *   50 + 35 + 20 + 10 + 2 * 2 - 400 = -281, and not to 5 with a third deep
+ *   decrease, -284; with the deep decreases counted once per modulation
+ *   and no modulation, a stability ramp of 12 above the gradient makes the
+ *   stable instants deep decreases: output worth 5 at 0 and costing 1
+ *   elsewhere, 50, 38, 26 and then 16, -250 + 80 + 2 - 400 = -568, and not
+ *   14 with a third deep decrease, -569. The last two are also checked
+ *   against the enumeration of every schedule [see brute_force_rules()]. */
+
+static double brute_force_rules( const NURules & d ,
+                                 const std::vector< double > & cdn ,
+                                 const std::vector< double > & cdd ,
+                                 const std::vector< double > & csm );
 
 static void check_new_rules_cases( void )
 {
@@ -17338,6 +17355,32 @@ static void check_new_rules_cases( void )
  check_rules_value( m , -600 , "new rules, no cost per modulation" );
  m.scost = 20;
  check_rules_value( m , -565 , "new rules, a cost per modulation" );
+
+ NURules a = q;
+ a.once = 0;
+ a.initMod = 1;
+ a.dcost = 2;
+ a.day = 4;
+ a.A = 2;
+ a.suc.assign( a.T , 100 );
+ const std::vector< double > zero( a.T , 0 );
+ double bf = brute_force_rules( a , zero , std::vector< double >( a.T , 2 ) ,
+                                zero );
+ check( close( bf , -281 ) , "new rules, two deep decreases per day: the "
+        "enumeration gives " + str( bf ) );
+ check_rules_value( a , -281 , "new rules, two deep decreases per day" );
+ a.once = 1;
+ a.C = 0;
+ a.L = 2;
+ a.mru = a.mrd = 12;
+ a.dcost = 1;
+ a.lin = { -5 , 1 , 1 , 1 };
+ bf = brute_force_rules( a , zero , std::vector< double >( a.T , 1 ) ,
+                         zero );
+ check( close( bf , -568 ) , "new rules, two stable deep decreases per "
+        "day: the enumeration gives " + str( bf ) );
+ check_rules_value( a , -568 ,
+                    "new rules, two stable deep decreases per day" );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -18221,10 +18264,11 @@ static void fold_rule_costs( NuclearUnitBlock * nub ,
  * costs are changed in the Objective, which issues the Modification of the
  * costs that the Solvers receive (reloading the rules when a cost of a deep
  * decrease turns negative), and the unit is solved again: every Solver has
- * to give the value of the enumeration. Where the costs are nonnegative,
- * the :MILPSolver on the default formulation has to give it too; with
- * negative ones the rows (14') and (31) only bound s^-_t and delta_t from
- * below, and it is not compared. */
+ * to give the value of the enumeration. The :MILPSolver has to give it too
+ * on the formulations F1, F0, F2, F3a, F4, F5, F2A and JZ, with the costs
+ * folded in the same way, save where a cost of a deep decrease is negative
+ * and DeepDecreaseCount is 0 in F1, F0 and JZ, whose rows (31) only bound
+ * delta_t from below [see NuclearUnitBlock::check_rule_costs()]. */
 
 static void check_signed_rule_costs( const NURules & d ,
                                      const std::vector< double > & cdn ,
@@ -18232,12 +18276,9 @@ static void check_signed_rule_costs( const NURules & d ,
                                      const std::vector< double > & csm ,
                                      const std::string & what )
 {
- const bool neg = std::any_of( cdn.begin() , cdn.end() ,
-                               []( double c ) { return( c < 0 ); } ) ||
-                  std::any_of( cdd.begin() , cdd.end() ,
-                               []( double c ) { return( c < 0 ); } ) ||
-                  std::any_of( csm.begin() , csm.end() ,
-                               []( double c ) { return( c < 0 ); } );
+ const bool neg_dd = std::any_of( cdd.begin() , cdd.end() ,
+                                  []( double c ) { return( c < 0 ); } );
+ const bool once = d.once && ( d.L > 1 );
  const double bf = brute_force_rules( d , cdn , cdd , csm );
 
  auto nub = new_rules_NU( d );
@@ -18265,13 +18306,34 @@ static void check_signed_rule_costs( const NURules & d ,
   }
  for( auto s : slv )
   nub->unregister_Solver( s , true );
- const auto sname = milp_solver( false );
- if( ( ! neg ) && ( ! sname.empty() ) ) {
-  const double mv = milp_value( nub , sname );
-  check( ( mv == bf ) || close( mv , bf ) , what + ": " + sname +
-         " gives " + str( mv ) + " instead of " + str( bf ) );
-  }
  delete nub;
+
+ const auto sname = milp_solver( false );
+ if( sname.empty() )
+  return;
+ // the formulations, true for those that write the deep decreases by (31)
+ static const std::vector< std::pair< std::string , bool > > forms = {
+  { "TUBCfg-T.txt" , true } , { "NUBCfg-T-F0.txt" , true } ,
+  { "NUBCfg-T-F2.txt" , false } , { "NUBCfg-T-F3a.txt" , false } ,
+  { "NUBCfg-T-F4.txt" , false } , { "NUBCfg-T-F5.txt" , false } ,
+  { "NUBCfg-T-F2A.txt" , false } , { "NUBCfg-T-JZ.txt" , true } };
+ // F2, F3a and F4 need a stability ramp down that is not a deep decrease
+ const bool by_dir = ( d.mrd < 0 ) || ( d.mrd <= d.grad );
+ for( const auto & [ form , f31 ] : forms ) {
+  if( f31 && neg_dd && ( ! once ) )
+   continue;
+  if( ( ! by_dir ) && ( form != "TUBCfg-T.txt" ) &&
+      ( form != "NUBCfg-T-F0.txt" ) && ( form != "NUBCfg-T-JZ.txt" ) &&
+      ( form != "NUBCfg-T-F5.txt" ) )
+   continue;
+  auto fub = new_rules_NU( d );
+  generate_from_file( fub , form );
+  fold_rule_costs( fub , cdn , cdd , csm );
+  const double mv = milp_value( fub , sname );
+  check( ( mv == bf ) || close( mv , bf ) , what + ", " + form + ": " +
+         sname + " gives " + str( mv ) + " instead of " + str( bf ) );
+  delete fub;
+  }
  }
 
 /*--------------------------------------------------------------------------*/

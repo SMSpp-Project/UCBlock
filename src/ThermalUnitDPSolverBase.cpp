@@ -176,6 +176,8 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
 
  fill_reactive_delta();  // the reactive increment of being on
 
+ load_extra_parameters();  // under the same read lock
+
 }  // end( ThermalUnitDPSolverBase::load_common_parameters )
 
 /*--------------------------------------------------------------------------*/
@@ -2870,6 +2872,8 @@ void ThermalUnitDPSolverBase::load_fixings( void )
  ReadUnlock unlock{ owned ? nullptr : f_Block };
 
  auto b = static_cast< ThermalUnitBlock * >( f_Block );
+
+ load_extra_fixings();  // under the same read lock, before the commitment
 
  // commitment fixings, translated into the "first instant >= t fixed
  // OFF / ON" tables that the DP uses to prune the arcs or the states

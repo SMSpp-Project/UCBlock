@@ -38,24 +38,13 @@ using namespace SMSpp_di_unipi_it;
 /*--------------------------------------------------------------------------*/
 
 template< class Algo >
-void NuclearUnitRules< Algo >::load_parameters( void )
+void NuclearUnitRules< Algo >::load_extra_parameters( void )
 {
- // load all the base (thermal + reserve + reactive + design) parameters
- // first; this also resets the pipeline state (stage = start, P/U cleared)
- Algo::load_parameters();
-
- bool owned = f_Block->is_owned_by( f_id );
- if( ( ! owned ) && ( ! f_Block->read_lock() ) )
-  throw( std::runtime_error(
-   this->classname() + "::load_parameters: unable to lock the Block." ) );
- // the read lock is released however the method ends, a throw included
- typename Algo::ReadUnlock unlock{ owned ? nullptr : f_Block };
-
  auto b = static_cast< NuclearUnitBlock * >( f_Block );
 
  // the data of the operating rules, those the formulations on the label
  // graph read too [see NuclearUnitBlock::rules_of()]; the fixings of the
- // rules are kept, being read by load_fixings()
+ // rules are kept, being read by load_extra_fixings()
  NuclearRules r = b->rules_of();
  r.fix_mod.swap( f_rules.fix_mod );
  r.fix_down.swap( f_rules.fix_down );
@@ -74,7 +63,7 @@ void NuclearUnitRules< Algo >::load_parameters( void )
  // computed by rules_of() on the operational bounds and the ramps of the
  // unit, which are those of the dynamic program
 
- }  // end( NuclearUnitRules::load_parameters )
+ }  // end( NuclearUnitRules::load_extra_parameters )
 
 /*--------------------------------------------------------------------------*/
 
@@ -131,88 +120,75 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
 /*--------------------------------------------------------------------------*/
 
 template< class Algo >
-void NuclearUnitRules< Algo >::load_fixings( void )
+void NuclearUnitRules< Algo >::load_extra_fixings( void )
 {
- {  // the fixings of the rules, read first: those of the commitment need
-    // them [see forced_on()]
-  bool owned = f_Block->is_owned_by( f_id );
-  if( ( ! owned ) && ( ! f_Block->read_lock() ) )
-   throw( std::runtime_error(
-    this->classname() + "::load_fixings: unable to lock the Block." ) );
+ auto b = static_cast< NuclearUnitBlock * >( f_Block );
 
-  // the read lock is released however the scope ends, a throw included
-  typename Algo::ReadUnlock unlock{ owned ? nullptr : f_Block };
-
-  auto b = static_cast< NuclearUnitBlock * >( f_Block );
-
-  // the fixed Variable of the rules: -1 where free, the fixed value where
-  // fixed. The structural fixings to 0 of the initial conditions (the
-  // instants in which the unit is still locked out, and those before the
-  // first free commitment of a unit initially off) are read like any other,
-  // the label forbidding those moves anyway
-  auto scan = [ & ]( const ColVariable * v , std::vector< signed char > & f ) {
-   f.clear();
-   if( ! v )
-    return;
-   for( Index t = 0 ; t < time_horizon ; ++t )
-    if( v[ t ].is_fixed() ) {
-     const double val = v[ t ].get_value();
-     if( ( val < -1e-9 ) || ( val > 1 + 1e-9 ) ||
-         ( ( val > 1e-9 ) && ( val < 1 - 1e-9 ) ) )
-      throw( std::logic_error( this->classname() + "::load_fixings: the "
-       "fixed value of a Variable of the operating rules is not 0 or 1" ) );
-     if( f.empty() )
-      f.assign( time_horizon , -1 );
-     f[ t ] = ( val > 0.5 ) ? 1 : 0;
-     }
-   };
-  scan( b->get_const_modulation() , f_rules.fix_mod );
-  scan( b->get_const_modulation_down() , f_rules.fix_down );
-  scan( b->get_const_deep_decrease() , f_rules.fix_deep );
-
-  // the other Variable of the rules the labels do not read, hence their
-  // fixings cannot be honored, save the structural ones at 0 of the first
-  // instant of a unit initially off [see generate_abstract_variables()]
-  auto refuse = [ & ]( const ColVariable * v , Index n , const char * name ) {
-   for( Index t = 0 ; v && ( t < n ) ; ++t )
-    if( v[ t ].is_fixed() &&
-        ( ! ( ( t == 0 ) && ( init_up_down_time <= 0 ) &&
- 	     ( std::abs( v[ t ].get_value() ) <= 1e-9 ) ) ) )
-     throw( std::logic_error( this->classname() + "::load_fixings: fixed " +
- 			     name + " Variable not supported (yet)" ) );
-   };
-  refuse( b->get_const_deep_drop() , time_horizon , "deep drop" );
-  refuse( b->get_const_deep_low() , time_horizon , "deep low" );
-  refuse( b->get_const_modulation_start() , time_horizon ,
- 	 "modulation start" );
-  refuse( b->get_const_modulation_end() , time_horizon , "modulation end" );
-  refuse( b->get_const_band() , 3 * time_horizon , "band" );
-
-  // a deep decrease fixed to 1 is, in the rows of NuclearUnitBlock, the cost
-  // and the count of one at that instant, whatever the unit does there (no
-  // row bounds it from above, save (32) of the tight rules): it is not a
-  // move of the DP, which only has the decreases that are deep, hence it is
-  // refused rather than solved as a stricter problem
-  if( std::any_of( f_rules.fix_deep.begin() , f_rules.fix_deep.end() ,
-                   []( signed char f ) { return( f > 0 ); } ) )
-   throw( std::logic_error( this->classname() + "::load_fixings: a deep "
-                            "decrease Variable fixed to 1 is not "
-                            "supported" ) );
-
-  // a modulation (or a deep decrease) fixed to 1 needs the unit on at that
-  // instant, since m_t <= u_t (and d_t <= m_t): it is a fixing ON of the
-  // commitment [see forced_on(), and start_label() for the start-up, which
-  // cannot happen at that instant either]
-  f_last_forced = -1;
+ // the fixed Variable of the rules: -1 where free, the fixed value where
+ // fixed. The structural fixings to 0 of the initial conditions (the
+ // instants in which the unit is still locked out, and those before the
+ // first free commitment of a unit initially off) are read like any other,
+ // the label forbidding those moves anyway
+ auto scan = [ & ]( const ColVariable * v , std::vector< signed char > & f ) {
+  f.clear();
+  if( ! v )
+   return;
   for( Index t = 0 ; t < time_horizon ; ++t )
-   if( f_rules.on_forced( t ) )
-    f_last_forced = int( t );
- }
+   if( v[ t ].is_fixed() ) {
+    const double val = v[ t ].get_value();
+    if( ( val < -1e-9 ) || ( val > 1 + 1e-9 ) ||
+        ( ( val > 1e-9 ) && ( val < 1 - 1e-9 ) ) )
+     throw( std::logic_error( this->classname() + "::load_extra_fixings: the "
+      "fixed value of a Variable of the operating rules is not 0 or 1" ) );
+    if( f.empty() )
+     f.assign( time_horizon , -1 );
+    f[ t ] = ( val > 0.5 ) ? 1 : 0;
+    }
+  };
+ scan( b->get_const_modulation() , f_rules.fix_mod );
+ scan( b->get_const_modulation_down() , f_rules.fix_down );
+ scan( b->get_const_deep_decrease() , f_rules.fix_deep );
 
- // the commitment and the rest
- Algo::load_fixings();
+ // the other Variable of the rules the labels do not read, hence their
+ // fixings cannot be honored, save the structural ones at 0 of the first
+ // instant of a unit initially off [see generate_abstract_variables()]
+ auto refuse = [ & ]( const ColVariable * v , Index n , const char * name ) {
+  for( Index t = 0 ; v && ( t < n ) ; ++t )
+   if( v[ t ].is_fixed() &&
+       ( ! ( ( t == 0 ) && ( init_up_down_time <= 0 ) &&
+ 	     ( std::abs( v[ t ].get_value() ) <= 1e-9 ) ) ) )
+    throw( std::logic_error( this->classname() +
+                             "::load_extra_fixings: fixed " + name +
+                             " Variable not supported (yet)" ) );
+  };
+ refuse( b->get_const_deep_drop() , time_horizon , "deep drop" );
+ refuse( b->get_const_deep_low() , time_horizon , "deep low" );
+ refuse( b->get_const_modulation_start() , time_horizon ,
+ 	 "modulation start" );
+ refuse( b->get_const_modulation_end() , time_horizon , "modulation end" );
+ refuse( b->get_const_band() , 3 * time_horizon , "band" );
 
- }  // end( NuclearUnitRules::load_fixings )
+ // a deep decrease fixed to 1 is, in the rows of NuclearUnitBlock, the cost
+ // and the count of one at that instant, whatever the unit does there (no
+ // row bounds it from above, save (32) of the tight rules): it is not a
+ // move of the DP, which only has the decreases that are deep, hence it is
+ // refused rather than solved as a stricter problem
+ if( std::any_of( f_rules.fix_deep.begin() , f_rules.fix_deep.end() ,
+                  []( signed char f ) { return( f > 0 ); } ) )
+  throw( std::logic_error( this->classname() + "::load_extra_fixings: a deep "
+                           "decrease Variable fixed to 1 is not "
+                           "supported" ) );
+
+ // a modulation (or a deep decrease) fixed to 1 needs the unit on at that
+ // instant, since m_t <= u_t (and d_t <= m_t): it is a fixing ON of the
+ // commitment [see forced_on(), and start_label() for the start-up, which
+ // cannot happen at that instant either]
+ f_last_forced = -1;
+ for( Index t = 0 ; t < time_horizon ; ++t )
+  if( f_rules.on_forced( t ) )
+   f_last_forced = int( t );
+
+ }  // end( NuclearUnitRules::load_extra_fixings )
 
 /*--------------------------------------------------------------------------*/
 

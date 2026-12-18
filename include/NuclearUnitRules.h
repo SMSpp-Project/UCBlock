@@ -264,8 +264,13 @@
  * modulation can start any more in the day and it expires within it; the
  * counters \f$ n^{su} \f$ and \f$ n^{sw} \f$ are set to 0 when they can no
  * longer bind in the day and in the week, two start-ups being at least
- * \f$ \tau^+ + \tau^- \f$ instants apart (each time taken at least 1); and
- * the steps of a modulation are not counted when \f$ L^M \f$ cannot bind,
+ * \f$ \tau^+ + \tau^- \f$ instants apart and the first one of an on-state
+ * \f$ \tau^- \f$ instants away (each time taken at least 1); the lockouts
+ * up to \f$ \max\{ \tau^v , 1 \} \f$ of an off-state are one, a restart
+ * leaving \f$ \tau^v - 1 \f$ after all of them, and an off-state starts
+ * its first modulation after \f$ \max\{ n^{lk} , \tau^v , 1 \} \f$
+ * instants; and the steps of a modulation are not counted when \f$ L^M \f$
+ * cannot bind,
  * i.e., when it is at least \f$ \lfloor W / \Delta \rfloor + 1 \f$, with
  * \f$ W \f$ the widest band (the range of the output without bands) and
  * \f$ \Delta \f$ the smallest ramp. The labels so merged have the same
@@ -284,7 +289,11 @@
  * fixed schedule, and the value functions of the states are exact convex
  * piecewise quadratic functions. Hence, the value of the dynamic program is
  * the optimal value of the rows of NuclearUnitBlock, with the exceptions of
- * ThermalUnitDPSolverBase.h (a ReferenceSchedule, which it refuses).
+ * ThermalUnitDPSolverBase.h (a ReferenceSchedule, which it refuses), for
+ * costs of the rules of any sign, save a negative cost of a deep decrease
+ * with DeepDecreaseCount 0 in the formulations whose rows (31) bound
+ * \f$ \delta_t \f$ only from below, which then have a lower optimum [see
+ * NuclearUnitBlock::check_rule_costs()].
  * Furthermore, the rule on the extreme bands at the end of the horizon is
  * also written as rows of NuclearUnitBlock, and therefore its abstract
  * representation and these solvers have the same optimal value there too.
@@ -294,9 +303,9 @@
  * by generating only the moves that agree with them. A \f$ \delta_t \f$
  * fixed to 1, and a fixed \f$ \delta'_t \f$, \f$ \delta''_t \f$,
  * \f$ s^M_t \f$, \f$ e_t \f$ or \f$ b^k_t \f$ (save the fixings to 0 at
- * \f$ t = 0 \f$ of a unit off before the horizon), are instead refused [see
- * load_fixings()], and so is a fixed \f$ h_t \f$ or \f$ s^-_t \f$ (the deep
- * decrease done in a downward modulation and its start) [see
+ * \f$ t = 0 \f$ of a unit off before the horizon), are instead refused
+ * [see load_extra_fixings()], and so is a fixed \f$ h_t \f$ or \f$ s^-_t
+ * \f$ (the deep decrease done in a downward modulation and its start) [see
  * reads_group()]: the labels do not read the latter, and in the rows the
  * former is the cost and the count of a deep decrease at \f$ t \f$
  * whatever the unit does there, which is not a move of this program. The
@@ -440,15 +449,17 @@ class NuclearUnitRules : public Algo
   return( typeid( NuclearUnitBlock ) );
   }
 
- /// read the base parameters and, on top, the modulation data
- void load_parameters( void ) override;
+ /// read the data of the operating rules, under the read lock of the base
+ /// [see ThermalUnitDPSolverBase::load_common_parameters()]
+ void load_extra_parameters( void ) override;
 
  /// intercept the nuclear-specific Modifications (else delegate to base)
  bool guts_of_process_modifications( const p_Mod mod ) override;
 
- /// read the fixed Variable of the unit, those of the rules comprised
- /** On top of what Algo::load_fixings() does, reads the fixed Variable of
-  * the operating rules, i.e., the modulation, its direction and the deep
+ /// read the fixed Variable of the operating rules
+ /** Before what Algo::load_fixings() does, and under its read lock, reads
+  * the fixed Variable of the operating rules, i.e., the modulation, its
+  * direction and the deep
   * decrease: where one of them is fixed, only the moves that agree with its
   * value are generated [see on_moves()], so that the DP solves the problem
   * with the fixings as the rows of NuclearUnitBlock do. The fixings to 0
@@ -466,9 +477,9 @@ class NuclearUnitRules : public Algo
   * \f$ \delta'_t \f$, \f$ \delta''_t \f$, \f$ s^M_t \f$, \f$ e_t \f$ or
   * \f$ b^k_t \f$, is refused with std::logic_error as well, save the
   * fixings to 0 at \f$ t = 0 \f$ of a unit off before the horizon. */
- void load_fixings( void ) override;
+ void load_extra_fixings( void ) override;
 
- /// a Variable of the rules fixed to 1 at \p t [see load_fixings()]
+ /// a Variable of the rules fixed to 1 at \p t [see load_extra_fixings()]
  bool forced_on( Index t ) const override {
   return( f_rules.on_forced( t ) );
   }
@@ -550,9 +561,9 @@ class NuclearUnitRules : public Algo
 /*--------------------------------------------------------------------------*/
 
  /// the operating rules of the unit: their data, the labels of the states
- /// and the moves out of them, filled by load_parameters() out of
+ /// and the moves out of them, filled by load_extra_parameters() out of
  /// NuclearUnitBlock::rules_of() and, for the fixed Variable of the rules,
- /// by load_fixings()
+ /// by load_extra_fixings()
  NuclearRules f_rules;
 
  /// the last instant at which a Variable of the rules is fixed to 1 [see

@@ -407,6 +407,16 @@ class ThermalUnitDPSolverBase : public Solver
   * Variable first. */
  virtual void load_fixings( void );
 
+ /// read the data of a derived unit, at the end of
+ /// load_common_parameters() and under its read lock, so that they and
+ /// those of the thermal unit are one snapshot of the Block; nothing here
+ virtual void load_extra_parameters( void ) {}
+
+ /// read the fixed Variable of a derived unit, at the beginning of
+ /// load_fixings() and under its read lock, before the commitment, whose
+ /// fixings may need them [see forced_on()]; nothing here
+ virtual void load_extra_fixings( void ) {}
+
  /// true if the rules of a derived unit need it on at \p t
  /** E.g., because a Variable that implies the commitment is fixed to 1 at
   * \p t; load_fixings() then takes the commitment as fixed ON there. The
@@ -427,7 +437,8 @@ class ThermalUnitDPSolverBase : public Solver
  /// load the data shared by both solvers from the ThermalUnitBlock
  /** Reads (under a read-lock) the scalar parameters, the power/ramp/cost
   * bounds, the reactive box, the spinning-reserve participation factors and
-  * prices and the design cost into the protected fields below. Each
+  * prices and the design cost into the protected fields below, and then
+  * the data of a derived unit [see load_extra_parameters()]. Each
   * subclass' load_parameters() calls this and then initialises its own
   * DP-specific state. Requires f_Block to be a ThermalUnitBlock (checked in
   * set_Block). */

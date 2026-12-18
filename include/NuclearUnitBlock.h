@@ -796,9 +796,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   \f$ and before a shut-down \f$ \pi^{sd}_t \f$
  *   ("start_up_power_nuclear", "shut_down_power_nuclear"), and, at the
  *   instants \f$ t \in \mathcal{S} \f$ in which a downward step may be a
- *   deep decrease, the binaries \f$ \phi^d_t \f$, \f$ \phi^n_t \f$, \f$
- *   g^d_t \f$, \f$ g^h_t \f$, \f$ g^s_t \f$ and the continuous \f$
- *   \xi^d_t \f$, \f$ \xi^h_t \f$, \f$ \xi^s_t \f$ of the split of the
+ *   deep decrease, the binaries \f$ \phi^d_t \f$, \f$ g^d_t \f$, \f$
+ *   g^h_t \f$, the \f$ \phi^n_t , g^s_t \in [ 0 , 1 ] \f$, which (43)
+ *   makes integer with them, and the continuous \f$ \xi^d_t \f$, \f$
+ *   \xi^h_t \f$, \f$ \xi^s_t \f$ of the split of the
  *   downward cases (groups "full_deep_nuclear", "full_not_deep_nuclear",
  *   "last_deep_nuclear", "last_high_nuclear", "last_small_nuclear",
  *   "last_deep_step_nuclear", "last_high_step_nuclear" and
@@ -1116,15 +1117,19 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * of the week. If DownModulationStartCost is nonzero, the starts of the
  * downward modulations are ("DownModulationStart_Nuclear")
  * \f[
- *   s^-_t \geq d_t - d_{t-1} , \tag{14'}
+ *   s^-_t \geq d_t - d_{t-1} , \quad s^-_t \leq d_t , \quad
+ *   s^-_t \leq 1 - d_{t-1} , \quad
+ *   d_t \leq \sum_{ h = t - L^M + 1 }^t s^-_h , \quad
+ *   s^-_t \leq s^M_t , \tag{14'}
  * \f]
- * with \f$ d_{-1} = 0 \f$: since \f$ \tau^M \geq 2 \f$, a maximal sequence
- * of consecutive downward steps is one modulation, and \f$ c^{s-}_t \geq 0
- * \f$ makes \f$ s^-_t \f$ the start at an optimum. With \f$ L^M = 1 \f$
- * every downward step is a modulation, and the row is \f$ s^-_t \geq d_t
- * \f$, the same at the integer points and stronger in the continuous
- * relaxation (at the average of a downward step at \f$ t - 1 \f$ and one
- * at \f$ t \f$, (14') would allow \f$ s^-_t = 0 \f$).
+ * with \f$ d_{-1} = 0 \f$ and \f$ s^-_h = 0 \f$ for \f$ h < 0 \f$, the
+ * last row where \f$ s^M_t \f$ exists: since \f$ \tau^M \geq 2 \f$, a
+ * maximal sequence of consecutive downward steps is one modulation, hence
+ * \f$ s^-_t = d_t ( 1 - d_{t-1} ) \f$ is the start whatever the sign of
+ * its cost, and a downward step belongs to a downward modulation started
+ * in the last \f$ L^M \f$ instants. With \f$ L^M = 1 \f$ every downward
+ * step is a modulation, and the rows are \f$ s^-_t = d_t \f$, the same at
+ * the integer points and stronger in the continuous relaxation.
  *
  * If the deep decreases exist, for \f$ t = t^\delta , \ldots , T - 1 \f$,
  * where \f$ t^\delta = 0 \f$ if the unit is on before the horizon and
@@ -1187,14 +1192,23 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * nonzero, and in F0, F2, F3a, F2A and JZ), the first two rows are the single
  * \f$ h_t \leq d_t - s^-_t \f$, which implies both (by (14') or (34)) and
  * says that a modulation that has had its deep decrease did not start at
- * \f$ t \f$. Since \f$ \delta_{t-1} \f$ enables \f$ h_t \f$, it is bounded
+ * \f$ t \f$. Conversely, for \f$ t \geq 1 \f$ (in the same group)
+ * \f[
+ *   h_t \geq h_{t-1} + d_t - 1 , \quad
+ *   h_t \geq \delta_{t-1} + d_{t-1} + d_t - 2 , \quad
+ *   \delta_t + h_t \leq 1 , \tag{68'}
+ * \f]
+ * i.e., a modulation that continues at \f$ t \f$ and has had its deep
+ * decrease does not count another one, so that \f$ h_t \f$ is the deep
+ * decrease done and \f$ \delta_t \f$ the one counted whatever the sign of
+ * its cost. Since \f$ \delta_{t-1} \f$ enables \f$ h_t \f$, it is bounded
  * from above by the conditions it stands for, at least at their boundary
  * (in the same group)
  * \f[
  *   \delta_t \leq \kappa_t \delta'_t , \quad \delta_t \leq \delta''_t ,
  *   \quad p^{ac}_t \leq \tilde p_t \delta''_t + P^{mx}_t ( 1 - \delta''_t
  *   ) , \quad p^{ac}_{t-1} - p^{ac}_t \geq \tilde\Delta_t \delta'_t -
- *   M_t ( 1 - \delta'_t ) , \tag{70}
+ *   M_t ( 1 - \delta'_t ) , \quad \delta_t \leq u_t , \tag{70}
  * \f]
  * written with the rows (29)-(31), where \f$ M_t = \min\{ P^{mx}_t ,
  * \max\{ \Delta^+_t , P^{su}_t \} \} \f$ bounds the increase of the output
@@ -1203,10 +1217,15 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * gradient no step of an on unit is strictly deep, the closure of the deep
  * decreases is empty [see deserialize()], and the boundary of the rows
  * (29)-(31) would let a step of exactly the gradient count as the deep
- * decrease of its modulation. In the split of the downward cases of
+ * decrease of its modulation; for the same reason \f$ \delta_t \leq d_t
+ * \f$ where \f$ \min\{ \Delta^-_t , \Delta^{M-}_t \} \leq \tilde\Delta_t
+ * \f$ (a stable instant is not a deep decrease there), unless (32) is
+ * written. In the split of the downward cases of
  * F2, F3a, F4 and F2A the row \f$ \delta_t = \phi^d_t + g^d_t \f$ of (43)
  * becomes \f$ \phi^d_t + g^d_t - h_t \leq \delta_t \leq \phi^d_t + g^d_t
- * \f$ (69), with the rows (68).
+ * \f$ (69), with the rows (68) and (68'). Hence, with DeepDecreaseCount 1,
+ * every formulation of the rules is exact for costs of the rules of any
+ * sign [see check_rule_costs()].
  *
  * The rows above are the default formulation F1 of the operating rules,
  * F1T with the bits TightRules, TightRamp and TightCuts, which concern it
@@ -2397,8 +2416,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// the weeks, as [ first , past-the-end ) intervals of instants
  std::vector< std::pair< Index , Index > > week_ranges( void ) const;
 
- /// the rows (68), (69) of the deep decrease done in a downward modulation
- /// and, with the indicators of (29)-(31), the rows (70) [see deep_once()]
+ /// the rows (68), (68'), (69) of the deep decrease done in a downward
+ /// modulation and, with the indicators of (29)-(31), the rows (70) [see
+ /// deep_once()]
  void build_deep_once_rows( void );
 
  /// the weekly limits on the start-ups of the rules that have no labels
@@ -2602,17 +2622,17 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /*--------------------------------------------------------------------------*/
  /// throws std::invalid_argument, a std::logic_error, with the message
  /// beginning with \p who if one of the first \p n \p values is negative
- /** The rows (14') and (31) bound \f$ s^-_t \f$ and \f$ \delta_t \f$ only
-  * from below, so that a negative cost would set them to 1 at every
-  * instant, while the dynamic programs pay them only at the moves that
-  * have them: the costs of the operating rules given to the setters are
+ /** The costs of the operating rules given to the setters are
   * nonnegative, as check_data_consistency() requires of the data that are
   * loaded. A coefficient changed in the Objective is not checked [see
   * objective_tail_change()]: a decomposition (a Lagrangian dual, a
   * proximal heuristic) writes the prices of its linking rows there, which
-  * may make it negative, and the dynamic programs, which pay it only at
-  * the moves, are then the exact solvers of the unit, while the rows
-  * (14') and (31) are not. */
+  * may make it negative. The dynamic programs pay it only at the moves,
+  * and so do the rows of every formulation, save the rows (31) with
+  * DeepDecreaseCount 0 (in F1, F0, JZ and with the bit DeepByF1Rows),
+  * which bound \f$ \delta_t \f$ only from below: a negative cost of a
+  * deep decrease sets it to 1 at every instant there, and their optimum
+  * is then lower than that of the dynamic programs. */
 
  static void check_rule_costs( MF_dbl_sp values , Index n ,
                                const std::string & who );
