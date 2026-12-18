@@ -18226,9 +18226,92 @@ static void fold_rule_costs( NuclearUnitBlock * nub ,
  * negative ones the rows (14') and (31) only bound s^-_t and delta_t from
  * below, and it is not compared. */
 
+static void check_signed_rule_costs( const NURules & d ,
+                                     const std::vector< double > & cdn ,
+                                     const std::vector< double > & cdd ,
+                                     const std::vector< double > & csm ,
+                                     const std::string & what )
+{
+ const bool neg = std::any_of( cdn.begin() , cdn.end() ,
+                               []( double c ) { return( c < 0 ); } ) ||
+                  std::any_of( cdd.begin() , cdd.end() ,
+                               []( double c ) { return( c < 0 ); } ) ||
+                  std::any_of( csm.begin() , csm.end() ,
+                               []( double c ) { return( c < 0 ); } );
+ const double bf = brute_force_rules( d , cdn , cdd , csm );
+
+ auto nub = new_rules_NU( d );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ std::vector< Solver * > slv;
+ for( const auto & sn : NUCLEAR_DP ) {
+  slv.push_back( new_DP( sn ) );
+  nub->register_Solver( slv.back() );
+  }
+ for( auto s : slv )   // with the costs of the data, nonnegative
+  s->compute();
+ fold_rule_costs( nub , cdn , cdd , csm );
+ for( std::size_t k = 0 ; k < slv.size() ; ++k ) {
+  double v = std::nan( "" );
+  try {
+   const auto st = slv[ k ]->compute();
+   v = ( st == Solver::kOK ) ? slv[ k ]->get_ub()
+                             : ( st == Solver::kInfeasible ? INF : v );
+   }
+  catch( std::exception & e ) {
+   std::cout << NUCLEAR_DP[ k ] << " throws " << e.what() << std::endl;
+   }
+  check( ( v == bf ) || close( v , bf ) , what + ": " + NUCLEAR_DP[ k ] +
+         " gives " + str( v ) + " instead of " + str( bf ) );
+  }
+ for( auto s : slv )
+  nub->unregister_Solver( s , true );
+ const auto sname = milp_solver( false );
+ if( ( ! neg ) && ( ! sname.empty() ) ) {
+  const double mv = milp_value( nub , sname );
+  check( ( mv == bf ) || close( mv , bf ) , what + ": " + sname +
+         " gives " + str( mv ) + " instead of " + str( bf ) );
+  }
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* First a case whose optimum is known: a unit on at 20, worth on (-100 per
+ * instant), a downward modulation of up to three steps of 4 at 0, 1, 2
+ * (starting one at 1 or 2 costs 100), deep decreases below 16 by more than
+ * 3 counted once per modulation, costing -1 at 0 and -10 at 1. The step
+ * 20 -> 16 at 0 is on the boundary, deep or not: counting it there (-1)
+ * frees the step 16 -> 12 at 1, while not counting it leaves the deep
+ * decrease of 1, -10, which is the optimum, -310; a domination of the
+ * modulation that has had its deep decrease over the one that has not
+ * would give -301. Then random data. */
+
 static void test_nuclear_signed_rule_costs( void )
 {
- const auto sname = milp_solver( false );
+ NURules k;
+ k.T = 3;
+ k.minP = 10;
+ k.maxP = 20;
+ k.ru = k.rd = 4;
+ k.su = k.sd = 20;
+ k.initUD = 5;
+ k.initP = 20;
+ k.modT = 2;
+ k.initMod = 2;
+ k.mru = k.mrd = 0;
+ k.L = 3;
+ k.thr = 16;
+ k.grad = 3;
+ k.once = 1;
+ k.downc = k.dcost = k.scost = 1;
+ k.lin.assign( k.T , 0 );
+ k.cnst.assign( k.T , -100 );
+ k.suc.assign( k.T , 0 );
+ check( close( brute_force_rules( k , { 0 , 0 , 0 } , { -1 , -10 , 0 } ,
+                                  { 0 , 100 , 100 } ) , -310 ) ,
+        "signed rule costs, known: the enumeration" );
+ check_signed_rule_costs( k , { 0 , 0 , 0 } , { -1 , -10 , 0 } ,
+                          { 0 , 100 , 100 } , "signed rule costs, known" );
+
  for( int i = 0 ; i < 60 ; ++i ) {
   rg.seed( 20261218 + unsigned( i ) );
   NURules d;
@@ -18276,41 +18359,9 @@ static void test_nuclear_signed_rule_costs( void )
    cdd[ t ] = neg ? rnd( -8 , 4 ) : rnd( 0 , 6 );
    csm[ t ] = neg ? rnd( -4 , 4 ) : rnd( 0 , 4 );
    }
-  const double bf = brute_force_rules( d , cdn , cdd , csm );
-  const std::string what = "signed rule costs " + std::to_string( i ) +
-                           " (" + describe( d ) + ")";
-
-  auto nub = new_rules_NU( d );
-  generate_from_file( nub , "TUBCfg-T.txt" );
-  std::vector< Solver * > slv;
-  for( const auto & sn : NUCLEAR_DP ) {
-   slv.push_back( new_DP( sn ) );
-   nub->register_Solver( slv.back() );
-   }
-  for( auto s : slv )   // with the costs of the data, nonnegative
-   s->compute();
-  fold_rule_costs( nub , cdn , cdd , csm );
-  for( std::size_t k = 0 ; k < slv.size() ; ++k ) {
-   double v = std::nan( "" );
-   try {
-    const auto st = slv[ k ]->compute();
-    v = ( st == Solver::kOK ) ? slv[ k ]->get_ub()
-                              : ( st == Solver::kInfeasible ? INF : v );
-    }
-   catch( std::exception & e ) {
-    std::cout << NUCLEAR_DP[ k ] << " throws " << e.what() << std::endl;
-    }
-   check( ( v == bf ) || close( v , bf ) , what + ": " + NUCLEAR_DP[ k ] +
-          " gives " + str( v ) + " instead of " + str( bf ) );
-   }
-  for( auto s : slv )
-   nub->unregister_Solver( s , true );
-  if( ( ! neg ) && ( ! sname.empty() ) ) {
-   const double mv = milp_value( nub , sname );
-   check( ( mv == bf ) || close( mv , bf ) , what + ": " + sname +
-          " gives " + str( mv ) + " instead of " + str( bf ) );
-   }
-  delete nub;
+  check_signed_rule_costs( d , cdn , cdd , csm , "signed rule costs " +
+                           std::to_string( i ) + " (" + describe( d ) +
+                           ")" );
   }
  }
 
