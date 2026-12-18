@@ -291,7 +291,8 @@
  * the optimal value of the rows of NuclearUnitBlock, with the exceptions of
  * ThermalUnitDPSolverBase.h (a ReferenceSchedule, which it refuses), for
  * costs of the rules of any sign, save a negative cost of a deep decrease
- * with DeepDecreaseCount 0 in the formulations whose rows (31) bound
+ * counted at every instant (DeepDecreaseCount 0, or \f$ L^M = 1 \f$) in
+ * the formulations whose rows (31) bound
  * \f$ \delta_t \f$ only from below, which then have a lower optimum [see
  * NuclearUnitBlock::check_rule_costs()].
  * Furthermore, the rule on the extreme bands at the end of the horizon is

@@ -18267,8 +18267,9 @@ static void fold_rule_costs( NuclearUnitBlock * nub ,
  * to give the value of the enumeration. The :MILPSolver has to give it too
  * on the formulations F1, F0, F2, F3a, F4, F5, F2A and JZ, with the costs
  * folded in the same way, save where a cost of a deep decrease is negative
- * and DeepDecreaseCount is 0 in F1, F0 and JZ, whose rows (31) only bound
- * delta_t from below [see NuclearUnitBlock::check_rule_costs()]. */
+ * and the deep decreases are counted at every instant (DeepDecreaseCount
+ * 0, or modulations of one step) in F1, F0 and JZ, whose rows (31) only
+ * bound delta_t from below [see NuclearUnitBlock::check_rule_costs()]. */
 
 static void check_signed_rule_costs( const NURules & d ,
                                      const std::vector< double > & cdn ,
@@ -18345,7 +18346,10 @@ static void check_signed_rule_costs( const NURules & d ,
  * frees the step 16 -> 12 at 1, while not counting it leaves the deep
  * decrease of 1, -10, which is the optimum, -310; a domination of the
  * modulation that has had its deep decrease over the one that has not
- * would give -301. Then random data. */
+ * would give -301. The same unit with modulations of one step, where
+ * DeepDecreaseCount 1 counts every deep decrease as 0 does, and the
+ * formulations with the rows (31) are left out [see
+ * check_signed_rule_costs()]. Then random data. */
 
 static void test_nuclear_signed_rule_costs( void )
 {
@@ -18373,6 +18377,11 @@ static void test_nuclear_signed_rule_costs( void )
         "signed rule costs, known: the enumeration" );
  check_signed_rule_costs( k , { 0 , 0 , 0 } , { -1 , -10 , 0 } ,
                           { 0 , 100 , 100 } , "signed rule costs, known" );
+ NURules k1 = k;
+ k1.L = 1;
+ check_signed_rule_costs( k1 , { 0 , 0 , 0 } , { -1 , -10 , 0 } ,
+                          { 0 , 100 , 100 } ,
+                          "signed rule costs, one-step modulations" );
 
  for( int i = 0 ; i < 60 ; ++i ) {
   rg.seed( 20261218 + unsigned( i ) );

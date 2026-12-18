@@ -1223,9 +1223,12 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * written. In the split of the downward cases of
  * F2, F3a, F4 and F2A the row \f$ \delta_t = \phi^d_t + g^d_t \f$ of (43)
  * becomes \f$ \phi^d_t + g^d_t - h_t \leq \delta_t \leq \phi^d_t + g^d_t
- * \f$ (69), with the rows (68) and (68'). Hence, with DeepDecreaseCount 1,
- * every formulation of the rules is exact for costs of the rules of any
- * sign [see check_rule_costs()].
+ * \f$ (69), with the rows (68) and (68'). Hence, where a deep decrease is
+ * counted once per downward modulation [see deep_once()], every
+ * formulation of the rules is exact for costs of the rules of any sign;
+ * where it is counted at every instant (DeepDecreaseCount 0, or
+ * \f$ L^M = 1 \f$), all but those with the rows (31) are [see
+ * check_rule_costs()].
  *
  * The rows above are the default formulation F1 of the operating rules,
  * F1T with the bits TightRules, TightRamp and TightCuts, which concern it
@@ -2628,9 +2631,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * objective_tail_change()]: a decomposition (a Lagrangian dual, a
   * proximal heuristic) writes the prices of its linking rows there, which
   * may make it negative. The dynamic programs pay it only at the moves,
-  * and so do the rows of every formulation, save the rows (31) with
-  * DeepDecreaseCount 0 (in F1, F0, JZ and with the bit DeepByF1Rows),
-  * which bound \f$ \delta_t \f$ only from below: a negative cost of a
+  * and so do the rows of every formulation, save the rows (31) where the
+  * deep decreases are counted at every instant (DeepDecreaseCount 0, or
+  * \f$ L^M = 1 \f$, i.e., not deep_once()), in F1, F0, JZ and with the
+  * bit DeepByF1Rows, which bound \f$ \delta_t \f$ only from below: a
+  * negative cost of a
   * deep decrease sets it to 1 at every instant there, and their optimum
   * is then lower than that of the dynamic programs. */
 

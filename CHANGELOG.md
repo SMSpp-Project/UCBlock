@@ -758,16 +758,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   formulation and the enumeration of every schedule; no instance of the
   data has such a day (the units of EDF, with 2 a day, have no deep stable
   instant and count the deep decreases once per modulation).
-- With `DeepDecreaseCount` 1, every formulation of the operating rules of
-  `NuclearUnitBlock` is exact for costs of the rules of any sign, which a
-  decomposition writes in the `Objective`: the rows (68') bound h_t from
+- Where a deep decrease is counted once per downward modulation
+  (`DeepDecreaseCount` 1 and L^M > 1), every formulation of the operating
+  rules of `NuclearUnitBlock` is exact for costs of the rules of any sign,
+  which a decomposition writes in the `Objective`: the rows (68') bound h_t
+  from
   below and forbid a second deep decrease in a downward modulation that has
   had one, (70) has delta_t <= u_t and, where no stable instant is a deep
   decrease, delta_t <= d_t, and the rows (14') of the default formulation
   make s^-_t the start of a downward modulation (s^-_t <= d_t,
-  s^-_t <= 1 - d_{t-1}). Only the rows (31) with `DeepDecreaseCount` 0 (F1,
-  F0, JZ and the bit `DeepByF1Rows`) still bound delta_t from below alone
-  (`check_rule_costs()`). The unit test compares eight formulations with
+  s^-_t <= 1 - d_{t-1}). Only the rows (31) of F1, F0, JZ and of the bit
+  `DeepByF1Rows`, with the deep decreases counted at every instant
+  (`DeepDecreaseCount` 0, or L^M = 1), still bound delta_t from below
+  alone (`check_rule_costs()`). The unit test compares eight formulations with
   the enumeration under signed costs.
 - `NuclearUnitDPSolver` and `NuclearUnitExtDPSolver` read the operating
   rules under the read lock under which they read the thermal unit, through
