@@ -1598,10 +1598,11 @@ void NuclearUnitBlock::build_deep_once_rows( void )
    // where the ramp down does not exceed the gradient, no step of an on
    // unit decreases the output by more than it, and the closure of the
    // deep decreases is empty: dd_t <= 0 there, as in the split of F2 and
-   // as in the dynamic programs [see deep_once()]
+   // as in the dynamic programs [see deep_once()], with their margin of
+   // 1e-9 [see NuclearRules::on_moves()]
    row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
           coeff_pair( & v_deep_drop[ t ] ,
-                      ( Dd < v_DeltaRampDown[ t ] ) ? -1.0 : 0.0 ) } ,
+                      ( Dd + 1e-9 < v_DeltaRampDown[ t ] ) ? -1.0 : 0.0 ) } ,
         -INF , 0 );
    row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
           coeff_pair( & v_deep_low[ t ] , -1.0 ) } , -INF , 0 );
@@ -2026,12 +2027,8 @@ void NuclearUnitBlock::set_down_modulation_costs( MF_dbl_sp values ,
                                                   ModParam issuePMod ,
                                                   ModParam issueAMod )
 {
- const bool has_mod = ( ! v_modulation_down.empty() ) &&
-                      ( ! v_down_modulation_cost.empty() );
-
  guts_of_set_rule_costs( values , std::move( subset ) , ordered ,
-                         v_down_modulation_cost ,
-                         has_mod ? 0 : v_obj_tail.size() ,
+                         v_down_modulation_cost , mod_cost_pos() ,
                          NuclearUnitBlockMod::eSetModCost ,
                          issuePMod , issueAMod ,
                          "NuclearUnitBlock::set_down_modulation_costs" );
@@ -2045,12 +2042,8 @@ void NuclearUnitBlock::set_down_modulation_costs( MF_dbl_sp values ,
                                                   ModParam issuePMod ,
                                                   ModParam issueAMod )
 {
- // the section of the Objective, if the unit has one
- const bool has_mod = ( ! v_modulation_down.empty() ) &&
-                      ( ! v_down_modulation_cost.empty() );
-
  guts_of_set_rule_costs( values , rng , v_down_modulation_cost ,
-                         has_mod ? 0 : v_obj_tail.size() ,
+                         mod_cost_pos() ,
                          NuclearUnitBlockMod::eSetModCost ,
                          issuePMod , issueAMod ,
                          "NuclearUnitBlock::set_down_modulation_costs" );
@@ -2065,13 +2058,8 @@ void NuclearUnitBlock::set_deep_decrease_costs( MF_dbl_sp values ,
                                                 ModParam issuePMod ,
                                                 ModParam issueAMod )
 {
- const bool has_mod = ( ! v_modulation_down.empty() ) &&
-                      ( ! v_down_modulation_cost.empty() );
- const bool has_deep = ( ! v_deep.empty() ) && ( ! v_deep_cost.empty() );
-
  guts_of_set_rule_costs( values , std::move( subset ) , ordered , v_deep_cost ,
-                         has_deep ? ( has_mod ? f_time_horizon : 0 )
-                                  : v_obj_tail.size() ,
+                         deep_cost_pos() ,
                          NuclearUnitBlockMod::eSetDeepCost ,
                          issuePMod , issueAMod ,
                          "NuclearUnitBlock::set_deep_decrease_costs" );
@@ -2084,14 +2072,7 @@ void NuclearUnitBlock::set_deep_decrease_costs( MF_dbl_sp values , Range rng ,
                                                 ModParam issuePMod ,
                                                 ModParam issueAMod )
 {
- // the section of the Objective, which follows that of the modulation
- const bool has_mod = ( ! v_modulation_down.empty() ) &&
-                      ( ! v_down_modulation_cost.empty() );
- const bool has_deep = ( ! v_deep.empty() ) && ( ! v_deep_cost.empty() );
-
- guts_of_set_rule_costs( values , rng , v_deep_cost ,
-                         has_deep ? ( has_mod ? f_time_horizon : 0 )
-                                  : v_obj_tail.size() ,
+ guts_of_set_rule_costs( values , rng , v_deep_cost , deep_cost_pos() ,
                          NuclearUnitBlockMod::eSetDeepCost ,
                          issuePMod , issueAMod ,
                          "NuclearUnitBlock::set_deep_decrease_costs" );
@@ -2100,17 +2081,33 @@ void NuclearUnitBlock::set_deep_decrease_costs( MF_dbl_sp values , Range rng ,
 
 /*--------------------------------------------------------------------------*/
 
-NuclearUnitBlock::Index NuclearUnitBlock::start_cost_pos( void ) const
+// the three sections of the tail of the Objective, in this order, each of
+// them present only if the unit has both the variables and a cost of its own
+// [see generate_objective()]
+
+NuclearUnitBlock::Index NuclearUnitBlock::mod_cost_pos( void ) const
 {
  const bool has_mod = ( ! v_modulation_down.empty() ) &&
                       ( ! v_down_modulation_cost.empty() );
+ return( has_mod ? 0 : v_obj_tail.size() );
+ }
+
+NuclearUnitBlock::Index NuclearUnitBlock::deep_cost_pos( void ) const
+{
  const bool has_deep = ( ! v_deep.empty() ) && ( ! v_deep_cost.empty() );
+ if( ! has_deep )
+  return( v_obj_tail.size() );
+ return( ( mod_cost_pos() < v_obj_tail.size() ) ? f_time_horizon : 0 );
+ }
+
+NuclearUnitBlock::Index NuclearUnitBlock::start_cost_pos( void ) const
+{
  const bool has_start = ( ! v_mod_start_dn.empty() ) &&
                         ( ! v_down_mod_start_cost.empty() );
  if( ! has_start )
   return( v_obj_tail.size() );
- return( ( has_mod ? f_time_horizon : 0 ) +
-         ( has_deep ? f_time_horizon : 0 ) );
+ return( ( ( mod_cost_pos() < v_obj_tail.size() ) ? f_time_horizon : 0 ) +
+         ( ( deep_cost_pos() < v_obj_tail.size() ) ? f_time_horizon : 0 ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2318,12 +2315,6 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
  // inside a decomposition gets the prices of the linking rows, and the
  // dynamic programs pay it at the moves [see check_rule_costs()]
 
- // the three sections, each of them present only if the unit has both the
- // variables and a cost of its own
- const bool has_mod = ( ! v_modulation_down.empty() ) &&
-                      ( ! v_down_modulation_cost.empty() );
- const bool has_deep = ( ! v_deep.empty() ) && ( ! v_deep_cost.empty() );
-
  auto section = [ & ]( Index pos , std::vector< double > & cost ,
                        void ( NuclearUnitBlock::*setter )
                         ( MF_dbl_sp , Range , ModParam , ModParam ) ) {
@@ -2342,11 +2333,12 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
                      eDryRun );
   };
 
- if( has_mod )
-  section( 0 , v_down_modulation_cost ,
+ // the three sections [see start_cost_pos()]
+ if( mod_cost_pos() < v_obj_tail.size() )
+  section( mod_cost_pos() , v_down_modulation_cost ,
            & NuclearUnitBlock::set_down_modulation_costs );
- if( has_deep )
-  section( has_mod ? f_time_horizon : 0 , v_deep_cost ,
+ if( deep_cost_pos() < v_obj_tail.size() )
+  section( deep_cost_pos() , v_deep_cost ,
            & NuclearUnitBlock::set_deep_decrease_costs );
  if( start_cost_pos() < v_obj_tail.size() )
   section( start_cost_pos() , v_down_mod_start_cost ,
@@ -2614,126 +2606,61 @@ void NuclearUnitBlock::serialize( netCDF::NcGroup & group ) const
 /*------------------------ METHODS FOR CHANGING DATA -----------------------*/
 /*--------------------------------------------------------------------------*/
 
-void NuclearUnitBlock::set_modulation_ramp_up( MF_dbl_sp values ,
-                 Subset && subset ,
-                 bool ordered ,
-                 ModParam issuePMod ,
-                 ModParam issueAMod )
+bool NuclearUnitBlock::guts_of_set_modulation_ramp( MF_dbl_sp values ,
+                                                  const Subset & ts ,
+                                                  bool up ,
+                                                  const std::string & fn ,
+                                                  ModParam issuePMod ,
+                                                  ModParam issueAMod )
 {
- static const std::string fn = "NuclearUnitBlock::set_modulation_ramp_up";
+ auto & ramp = up ? v_modulation_ramp_up : v_modulation_ramp_down;
 
- if( subset.empty() )
-  return;
-
- if( values.size() < subset.size() )
-  throw( std::invalid_argument( "NuclearUnitBlock::set_modulation_ramp_up: "
-                                "the span is shorter than the Subset" ) );
-
- std::vector< double > sorted;  // the values in the order of the subset
- if( ! ordered )
-  sort_by_index( subset , values , sorted );
-
- if( subset.back() >= f_time_horizon )
-  throw( std::invalid_argument( fn + ": invalid index in subset" ) );
-
- if( identical( v_modulation_ramp_up , subset , values ) )  // no changes
-  return;                                                   // return
+ if( identical( ramp , ts , values ) )  // no changes
+  return( false );
 
  // the new data are checked before anything changes
- check_modulation_ramps( fn , "up" , subset , values , v_DeltaRampUp );
+ check_modulation_ramps( fn , up ? "up" : "down" , ts , values ,
+                         up ? v_DeltaRampUp : v_DeltaRampDown );
 
  if( ! not_dry_run( issuePMod ) )
-  return;
+  return( false );
 
  // change the physical representation, and then the abstract one: every
  // row is written anew and those that differ change [see update_rows()];
  // if it cannot be, the data are restored, so that the two do not disagree
- const auto old = v_modulation_ramp_up;
- assign( v_modulation_ramp_up , subset , values );
+ const auto old = ramp;
+ assign( ramp , ts , values );
  if( not_dry_run( issueAMod ) && constraints_generated() )
   try {
    update_rows( un_ModBlock( issueAMod ) );
    }
   catch( ... ) {
-   v_modulation_ramp_up = old;
+   ramp = old;
    throw;
    }
 
- // issue a physical Modification
- if( issue_pmod( issuePMod , NuclearUnitBlockMod::changes_of(
-                 NuclearUnitBlockMod::eSetModDP ) ) )
-  Block::add_Modification( std::make_shared< NuclearUnitBlockSbstMod >( this ,
-                                              NuclearUnitBlockMod::eSetModDP ,
-                                              std::move( subset ) ) ,
-                           Observer::par2chnl( issuePMod ) );
+ return( issue_pmod( issuePMod , NuclearUnitBlockMod::changes_of(
+                     up ? NuclearUnitBlockMod::eSetModDP
+                        : NuclearUnitBlockMod::eSetModDM ) ) );
 
- }  // end( NuclearUnitBlock::set_modulation_ramp_up( subset ) )
+ }  // end( NuclearUnitBlock::guts_of_set_modulation_ramp )
 
 /*--------------------------------------------------------------------------*/
 
-void NuclearUnitBlock::set_modulation_ramp_up( MF_dbl_sp values , Range rng ,
-                 ModParam issuePMod ,
-                 ModParam issueAMod )
+void NuclearUnitBlock::set_modulation_ramp( MF_dbl_sp values ,
+                                            Subset && subset , bool ordered ,
+                                            bool up , ModParam issuePMod ,
+                                            ModParam issueAMod )
 {
- static const std::string fn = "NuclearUnitBlock::set_modulation_ramp_up";
-
- rng.second = std::min( rng.second , f_time_horizon );
- if( rng.second <= rng.first )
-  return;
-
- if( values.size() < rng.second - rng.first )
-  throw( std::invalid_argument( "NuclearUnitBlock::set_modulation_ramp_up: "
-                                "the span is shorter than the Range" ) );
-
- Subset ts( rng.second - rng.first );
- std::iota( ts.begin() , ts.end() , rng.first );
-
- if( identical( v_modulation_ramp_up , ts , values ) )  // no changes
-  return;                                               // return
-
- // the new data are checked before anything changes
- check_modulation_ramps( fn , "up" , ts , values , v_DeltaRampUp );
-
- if( ! not_dry_run( issuePMod ) )
-  return;
-
- // change the physical representation, and then the abstract one, as in
- // the method above
- const auto old = v_modulation_ramp_up;
- assign( v_modulation_ramp_up , ts , values );
- if( not_dry_run( issueAMod ) && constraints_generated() )
-  try {
-   update_rows( un_ModBlock( issueAMod ) );
-   }
-  catch( ... ) {
-   v_modulation_ramp_up = old;
-   throw;
-   }
-
- if( issue_pmod( issuePMod , NuclearUnitBlockMod::changes_of(
-                 NuclearUnitBlockMod::eSetModDP ) ) )
-  Block::add_Modification( std::make_shared< NuclearUnitBlockRngdMod >( this ,
-                                      NuclearUnitBlockMod::eSetModDP , rng ) ,
-                           Observer::par2chnl( issuePMod ) );
-
- }  // end( NuclearUnitBlock::set_modulation_ramp_up( range ) )
-
-/*--------------------------------------------------------------------------*/
-
-void NuclearUnitBlock::set_modulation_ramp_down( MF_dbl_sp values ,
-             Subset && subset ,
-             bool ordered ,
-             ModParam issuePMod ,
-             ModParam issueAMod )
-{
- static const std::string fn = "NuclearUnitBlock::set_modulation_ramp_down";
+ const std::string fn = std::string( "NuclearUnitBlock::set_modulation_ramp_"
+                                   ) + ( up ? "up" : "down" );
 
  if( subset.empty() )
   return;
 
  if( values.size() < subset.size() )
-  throw( std::invalid_argument( "NuclearUnitBlock::set_modulation_ramp_down: "
-                                "the span is shorter than the Subset" ) );
+  throw( std::invalid_argument( fn + ": the span is shorter than the "
+                                "Subset" ) );
 
  std::vector< double > sorted;  // the values in the order of the subset
  if( ! ordered )
@@ -2742,88 +2669,44 @@ void NuclearUnitBlock::set_modulation_ramp_down( MF_dbl_sp values ,
  if( subset.back() >= f_time_horizon )
   throw( std::invalid_argument( fn + ": invalid index in subset" ) );
 
- if( identical( v_modulation_ramp_down , subset , values ) )  // no changes
-  return;                                                     // return
-
- // the new data are checked before anything changes
- check_modulation_ramps( fn , "down" , subset , values , v_DeltaRampDown );
-
- if( ! not_dry_run( issuePMod ) )
-  return;
-
- // change the physical representation, and then the abstract one, as in
- // set_modulation_ramp_up(): the ramp also decides which rows DeepDownLink
- // has, and a change of their number is refused by update_rows()
- const auto old = v_modulation_ramp_down;
- assign( v_modulation_ramp_down , subset , values );
- if( not_dry_run( issueAMod ) && constraints_generated() )
-  try {
-   update_rows( un_ModBlock( issueAMod ) );
-   }
-  catch( ... ) {
-   v_modulation_ramp_down = old;
-   throw;
-   }
-
- // issue a physical Modification
- if( issue_pmod( issuePMod , NuclearUnitBlockMod::changes_of(
-                 NuclearUnitBlockMod::eSetModDM ) ) )
+ if( guts_of_set_modulation_ramp( values , subset , up , fn , issuePMod ,
+                                  issueAMod ) )
   Block::add_Modification( std::make_shared< NuclearUnitBlockSbstMod >( this ,
-                                              NuclearUnitBlockMod::eSetModDM ,
-                                              std::move( subset ) ) ,
+                            up ? NuclearUnitBlockMod::eSetModDP
+                               : NuclearUnitBlockMod::eSetModDM ,
+                            std::move( subset ) ) ,
                            Observer::par2chnl( issuePMod ) );
 
- }  // end( NuclearUnitBlock::set_modulation_ramp_down( subset ) )
+ }  // end( NuclearUnitBlock::set_modulation_ramp( subset ) )
 
 /*--------------------------------------------------------------------------*/
 
-void NuclearUnitBlock::set_modulation_ramp_down( MF_dbl_sp values ,
-             Range rng ,
-             ModParam issuePMod ,
-             ModParam issueAMod )
+void NuclearUnitBlock::set_modulation_ramp( MF_dbl_sp values , Range rng ,
+                                            bool up , ModParam issuePMod ,
+                                            ModParam issueAMod )
 {
- static const std::string fn = "NuclearUnitBlock::set_modulation_ramp_down";
+ const std::string fn = std::string( "NuclearUnitBlock::set_modulation_ramp_"
+                                   ) + ( up ? "up" : "down" );
 
  rng.second = std::min( rng.second , f_time_horizon );
  if( rng.second <= rng.first )
   return;
 
  if( values.size() < rng.second - rng.first )
-  throw( std::invalid_argument( "NuclearUnitBlock::set_modulation_ramp_down: "
-                                "the span is shorter than the Range" ) );
+  throw( std::invalid_argument( fn + ": the span is shorter than the "
+                                "Range" ) );
 
  Subset ts( rng.second - rng.first );
  std::iota( ts.begin() , ts.end() , rng.first );
 
- if( identical( v_modulation_ramp_down , ts , values ) )  // no changes
-  return;                                                 // return
-
- // the new data are checked before anything changes
- check_modulation_ramps( fn , "down" , ts , values , v_DeltaRampDown );
-
- if( ! not_dry_run( issuePMod ) )
-  return;
-
- // change the physical representation, and then the abstract one, as in
- // the method above
- const auto old = v_modulation_ramp_down;
- assign( v_modulation_ramp_down , ts , values );
- if( not_dry_run( issueAMod ) && constraints_generated() )
-  try {
-   update_rows( un_ModBlock( issueAMod ) );
-   }
-  catch( ... ) {
-   v_modulation_ramp_down = old;
-   throw;
-   }
-
- if( issue_pmod( issuePMod , NuclearUnitBlockMod::changes_of(
-                 NuclearUnitBlockMod::eSetModDM ) ) )
+ if( guts_of_set_modulation_ramp( values , ts , up , fn , issuePMod ,
+                                  issueAMod ) )
   Block::add_Modification( std::make_shared< NuclearUnitBlockRngdMod >( this ,
-                                      NuclearUnitBlockMod::eSetModDM , rng ) ,
+                            up ? NuclearUnitBlockMod::eSetModDP
+                               : NuclearUnitBlockMod::eSetModDM , rng ) ,
                            Observer::par2chnl( issuePMod ) );
 
- }  // end( NuclearUnitBlock::set_modulation_ramp_down( range ) )
+ }  // end( NuclearUnitBlock::set_modulation_ramp( range ) )
 
 /*--------------------------------------------------------------------------*/
 

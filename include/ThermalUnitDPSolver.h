@@ -611,7 +611,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  using Solver::set_par;  // keep the other set_par() overloads visible
 
- /// honored parameters: intMaxThread (workers) and intParMinN (threshold)
+ /// honored parameters: intMaxThread (workers), intParMinN (threshold) and
+ /// intBoundPrune (the search by bounds)
  void set_par( idx_type par , int value ) override {
   if( par == intMaxThread ) {
    f_max_thread = value;

@@ -302,6 +302,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are now `std::vector< std::vector< > >` indexed by arc and instant.
 - `UnitBlockSolution::read()` skips the generators without active power, as
   `write()` does.
+- The cost-to-go `W^on_t` of the dynamic programs of `ThermalUnitBlock` (and
+  its version per label) keeps the minimum down time after a shut-down: the
+  unit stays off at no cost up to `t + tau^-` [see
+  `ThermalUnitDPSolverBase::down_end()`]; it is still a lower bound, and the
+  bounding removes a few more states.
+- `NuclearRules` decodes the on-labels once, in `finalize()`, and names the
+  bits of the tags of the moves (`TagStep`, `TagDown`, `TagDeep`,
+  `TagFirst`); the branch of a deep decrease fixed to 1, which the Solvers
+  refuse, is gone. The four setters of the modulation ramps of
+  `NuclearUnitBlock` share one body, the positions of the costs of the rules
+  in the `Objective` one function each, and the rules are finalized once
+  per load.
+- The unit tests of `UCBlock` attach the `:MILPSolver` with the
+  `ComputeConfig` of `test/MILPCfg-quiet.txt` instead of setting its
+  parameters in the code.
 - The preset `--edf` of `json2nc4.jl` allows 2 deep decreases a day
   instead of 1 (`DeepDecreasesPerDay`, as EDF confirmed), everything else
   of the preset unchanged; the instances made with it (`1UC_Data/nuclear`
@@ -713,6 +728,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ThermalUnitExtDPSolver`, which wrote on `std::cerr`
 
 ### Fixed
+
+- The dynamic programs of `NuclearUnitBlock` are exact for costs of the
+  operating rules of any sign, which a decomposition folds in through the
+  `Objective`: with `DeepDecreaseCount` 1, a downward modulation that has had
+  its deep decrease dominated one that has not only if no cost of a deep
+  decrease is negative, and the labels now compare the bit `g` by equality
+  otherwise (`NuclearRules::deep_cost_nonneg()`), the Solvers reloading the
+  rules when the sign changes; the domination with the offset
+  `c^{s-}_{t+1}` uses a negative offset too. The unit test compares the
+  dynamic programs with the enumeration of every schedule on random signed
+  costs.
+- `ThermalUnitExtDPSolver` bounds the states with the tolerance of
+  `ThermalUnitDPSolver`, `1e-9 ( 1 + |U| + sigma )`, and keeps the schedule
+  of its incumbent, which it returns if the rounding cuts every schedule as
+  good, instead of a worse one or `kInfeasible`.
+- The formulations of `NuclearUnitBlock` admit a deep decrease where the
+  ramp down exceeds the gradient by more than `1e-9`, as the dynamic
+  programs do (the row of `kappa_t` and the split of F2).
+- `NuclearUnitBlockMod::print()` prints the types of `ThermalUnitBlockMod`
+  it used to leave out.
 
 - The setters of the costs of the operating rules of `NuclearUnitBlock`
   (`set_down_modulation_costs()`, `set_deep_decrease_costs()`,

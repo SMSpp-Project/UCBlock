@@ -25,6 +25,8 @@
 
 #include <algorithm>
 
+#include <cmath>
+
 /*--------------------------------------------------------------------------*/
 /*-------------------------- NAMESPACE AND USING ---------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -68,9 +70,9 @@ void NuclearUnitRules< Algo >::load_parameters( void )
                             f_rules.mod_ramp_down.end() ,
                             []( double x ) { return( x < 0 ); } );
 
- // whether L^M can bind, and hence the sizes of the labels, on the bounds
- // and the ramps of the dynamic program
- f_rules.finalize( min_power , max_power , delta_ramp_up , delta_ramp_down );
+ // whether L^M can bind, and hence the sizes of the labels, have been
+ // computed by rules_of() on the operational bounds and the ramps of the
+ // unit, which are those of the dynamic program
 
  }  // end( NuclearUnitRules::load_parameters )
 
@@ -106,6 +108,12 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
    }
   if( tmod->type() == NuclearUnitBlockMod::eSetDeepCost ) {
    f_rules.deep_cost = b->get_deep_decrease_cost();
+   // a cost of a deep decrease that becomes negative (or the last negative
+   // one that does not stay so) changes how the labels dominate each other
+   // [see NuclearRules::label_dominance()], whose answers the solvers keep:
+   // everything is reloaded
+   if( f_rules.update_deep_cost_sign() )
+    return( true );
    this->invalidate( Algo::eCosts );
    return( false );
    }
@@ -169,7 +177,7 @@ void NuclearUnitRules< Algo >::load_fixings( void )
    for( Index t = 0 ; v && ( t < n ) ; ++t )
     if( v[ t ].is_fixed() &&
         ( ! ( ( t == 0 ) && ( init_up_down_time <= 0 ) &&
- 	     ( v[ t ].get_value() == 0 ) ) ) )
+ 	     ( std::abs( v[ t ].get_value() ) <= 1e-9 ) ) ) )
      throw( std::logic_error( this->classname() + "::load_fixings: fixed " +
  			     name + " Variable not supported (yet)" ) );
    };
@@ -242,8 +250,19 @@ bool NuclearUnitRules< Algo >::can_hold( Index t , Index lab ) const
 /*-------------------------- WRITING THE SOLUTION --------------------------*/
 /*--------------------------------------------------------------------------*/
 
-// m_t = 1 exactly at the on instants reached by the move with modulation,
-// which is the second one of on_moves()
+// m_t = 1 exactly at the on instants reached by a modulation step, the move
+// whose tag has the bit NuclearRules::TagStep [see NuclearRules::on_moves()],
+// and so for d_t and delta_t with TagDown and TagDeep
+
+template< class Algo >
+double NuclearUnitRules< Algo >::rule_bit( Index i , int bit ) const
+{
+ const bool built = ( ! has_design ) || design_on;
+ return( ( built && U[ i ] && NuclearRules::has_tag( U_move[ i ] , bit ) )
+         ? 1 : 0 );
+ }
+
+/*--------------------------------------------------------------------------*/
 
 template< class Algo >
 Solution * NuclearUnitRules< Algo >::get_Solution( Configuration * solc )
@@ -253,29 +272,18 @@ Solution * NuclearUnitRules< Algo >::get_Solution( Configuration * solc )
  auto sol = static_cast< NuclearUnitBlockSolution * >(
                             Algo::get_Solution( solc ) );
 
- const bool built = ( ! has_design ) || design_on;
-
- std::vector< double > m( time_horizon );
- for( Index i = 0 ; i < time_horizon ; ++i )
-  m[ i ] = ( built && U[ i ] && ( U_move[ i ] >= 0 ) && ( U_move[ i ] & 1 ) )
-           ? 1 : 0;
- sol->set_modulation( std::move( m ) );
-
- if( f_rules.direction ) {
-  std::vector< double > d( time_horizon );
+ const auto bits = [ & ]( int bit ) {
+  std::vector< double > v( time_horizon );
   for( Index i = 0 ; i < time_horizon ; ++i )
-   d[ i ] = ( built && U[ i ] && ( U_move[ i ] >= 0 ) && ( U_move[ i ] & 2 ) )
-            ? 1 : 0;
-  sol->set_modulation_down( std::move( d ) );
-  }
+   v[ i ] = rule_bit( i , bit );
+  return( v );
+  };
 
- if( ! f_rules.deep_thr.empty() ) {
-  std::vector< double > dd( time_horizon );
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   dd[ i ] = ( built && U[ i ] && ( U_move[ i ] >= 0 ) &&
-               ( U_move[ i ] & 4 ) ) ? 1 : 0;
-  sol->set_deep_decrease( std::move( dd ) );
-  }
+ sol->set_modulation( bits( NuclearRules::TagStep ) );
+ if( f_rules.direction )
+  sol->set_modulation_down( bits( NuclearRules::TagDown ) );
+ if( ! f_rules.deep_thr.empty() )
+  sol->set_deep_decrease( bits( NuclearRules::TagDeep ) );
 
  return( sol );
 
@@ -295,27 +303,17 @@ void NuclearUnitRules< Algo >::get_var_solution( Configuration * solc )
  typename Algo::WriteUnlock unlock{ owned ? nullptr : f_Block , f_id };
 
  auto b = static_cast< NuclearUnitBlock * >( f_Block );
- const bool built = ( ! has_design ) || design_on;
 
- auto tag = [ & ]( Index i , int bit ) -> double {
-  return( ( built && U[ i ] && ( U_move[ i ] >= 0 ) && ( U_move[ i ] & bit ) )
-          ? 1 : 0 );
+ const auto write = [ & ]( ColVariable * v , int bit ) {
+  for( Index i = 0 ; v && ( i < time_horizon ) ; ++i )
+   ( v++ )->set_value( rule_bit( i , bit ) );
   };
-
- if( auto mod_it = b->get_modulation() )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( mod_it++ )->set_value( tag( i , 1 ) );
-
- if( auto mod_it = b->get_modulation_down() )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( mod_it++ )->set_value( tag( i , 2 ) );
-
- // the deep decreases, which are the moves with tag 4; the Variable that
- // follow from the schedule are derived by NuclearUnitBlock::set_solution(),
- // which Algo::get_var_solution() calls
- if( auto dd = b->get_deep_decrease() )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( dd++ )->set_value( tag( i , 4 ) );
+ write( b->get_modulation() , NuclearRules::TagStep );
+ write( b->get_modulation_down() , NuclearRules::TagDown );
+ // the deep decreases; the Variable that follow from the schedule are
+ // derived by NuclearUnitBlock::set_solution(), which
+ // Algo::get_var_solution() calls
+ write( b->get_deep_decrease() , NuclearRules::TagDeep );
 
  // all the rest, the Block being already locked by this Solver
  Algo::get_var_solution( solc );

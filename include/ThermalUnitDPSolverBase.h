@@ -1140,9 +1140,9 @@ class ThermalUnitDPSolverBase : public Solver
    return( ( k == 1 ) || ( with2 && ( k == 2 ) ) );
    };
   // the candidates are those whose label dominates: their offset is 0 save
-  // where the domination 2 has a positive one, which is only then looked up
-  // pair by pair
-  const bool shift = with2 && ( off2 > 0 );
+  // where the domination 2 has one, positive or negative, which is only then
+  // looked up pair by pair
+  const bool shift = with2 && ( off2 != 0 );
   const auto off_of = [ & ]( std::size_t j , std::size_t i ) {
    return( ( shift && ( kind( ws.lid[ j ] , ws.lid[ i ] ) == 2 ) ) ? off2
                                                                    : 0.0 );
@@ -1379,8 +1379,12 @@ class ThermalUnitDPSolverBase : public Solver
   *   A_t( p ) &= \min\bigl\{ \, h^{in}_s( q ) + W^{on}_s( q ) \, : \,
   *     p - \Delta^-_s \leq q \leq p + \Delta^+_s \, \bigr\} \, , \\
   *   W^{on}_t &= \mbox{the lower convex envelope of } \min\bigl\{ A_t( p )
-  *     \, , \; c^{sd}_s + W^{off}_s \mbox{ if } p \leq P^{sd}_s \bigr\}
+  *     \, , \; c^{sd}_s + W^{off}_k \mbox{ if } p \leq P^{sd}_s \bigr\}
   * \f}
+  * with \f$ k = \min\{ t + \tau^- , T - 1 \} \f$ [see down_end()]: a unit
+  * that shuts down at \f$ s \f$ stays off, at no cost, at
+  * \f$ s , \ldots , k \f$, and \f$ W^{off}_k \f$ bounds what follows (the
+  * term is absent if one of these instants is fixed on),
   * on \f$ [ P^{mn}_t , P^{mx}_t ] \f$, where the terms that the fixings
   * forbid are \f$ + \infty \f$, and so are \f$ W^{on}_t \f$ and
   * \f$ W^{off}_t \f$ if the commitment is fixed off, or on, at \f$ t \f$ (or
@@ -1389,10 +1393,11 @@ class ThermalUnitDPSolverBase : public Solver
   * \f$ t \f$ of any schedule that is on at \f$ t \f$ with power \f$ p \f$,
   * and \f$ W^{off}_t \f$ than that of any schedule that is off at
   * \f$ t \f$: the minima cover all the steps out of \f$ t \f$ but for the
-  * minimum up and down times, and the envelope is not larger than the
-  * minimum. Each \f$ W^{on}_t \f$ is convex, \f$ A_t \f$ being the sliding
-  * minimum of a convex function [see sliding_min()], and the recursion costs
-  * one sliding minimum per instant.
+  * minimum up time and the minimum down time of a unit off at \f$ t \f$,
+  * and the envelope is not larger than the minimum. Each \f$ W^{on}_t \f$
+  * is convex, \f$ A_t \f$ being the sliding minimum of a convex function
+  * [see sliding_min()], and the recursion costs one sliding minimum per
+  * instant.
   *
   * If \p intervals is positive, \f$ A_t \f$ is replaced at each \f$ s \f$
   * at which a reserve is rewarded by a function that keeps the ramp terms of
@@ -1438,17 +1443,19 @@ class ThermalUnitDPSolverBase : public Solver
   *     \omega^-_m \leq q \leq p + \omega^+_m \, , \; q \in [ p^{lo}_m ,
   *     p^{hi}_m ] \, \bigr\} \, , \\
   *   W^{on}_t( \ell ) &= \mbox{the lower convex envelope of } \min\bigl\{
-  *     \, \min_m A^m_t( p ) \, , \; c^{sd}_s + W^{off}_s( e_\ell ) \mbox{
-  *     if } p \leq P^{sd}_s \, \bigr\} \, ,
+  *     \, \min_m A^m_t( p ) \, , \; c^{sd}_s + W^{off}_k( e^k_\ell )
+  *     \mbox{ if } p \leq P^{sd}_s \, \bigr\} \, ,
   * \f}
   * where the first minimum is over the labels and ranges of start_labels()
   * at \f$ s \f$ out of \f$ e' \f$, \f$ m \f$ runs over the moves of
   * on_moves() out of \f$ \ell \f$ into \f$ s \f$, with landing label
   * \f$ \ell_m \f$, window \f$ [ -\omega^-_m , \omega^+_m ] \f$, range
   * \f$ [ p^{lo}_m , p^{hi}_m ] \f$ and cost \f$ c_m \f$, and \f$ e_\ell
-  * \f$ = shut_label( \f$ t , \ell \f$ ), the terms with NO_LABEL being
-  * absent. As each \f$ A^m_t \f$ is not larger than the cost of the
-  * continuations by the move \f$ m \f$, and the envelope than their
+  * \f$ = shut_label( \f$ t , \ell \f$ ), \f$ e^k_\ell \f$ = idle_label(
+  * \f$ s , e_\ell , k - s \f$ ) its label after the minimum down time,
+  * the terms with NO_LABEL being absent. As each \f$ A^m_t \f$ is not
+  * larger than the cost of the continuations by the move \f$ m \f$, and
+  * the envelope than their
   * minimum, \f$ W^{on}_t( \ell )( p ) \f$ is not larger than the cost of
   * the instants after \f$ t \f$ of any schedule that the rules allow from
   * the on-state \f$ ( t , \ell , p ) \f$, and likewise for \f$ W^{off} \f$;
@@ -1466,6 +1473,23 @@ class ThermalUnitDPSolverBase : public Solver
   * depending only on the instants after it), the others being left empty:
   * it is for a caller that reads it from \p t0 on. */
  void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 );
+
+ /// the last instant of the minimum down time of a shut-down at t + 1
+ /** The instant \f$ k = \min\{ t + \tau^- , T - 1 \} \f$ (with
+  * \f$ \tau^- \f$ taken at least 1) up to which a unit that shuts down at
+  * \f$ t + 1 \f$ stays off, or \f$ T \f$ if \p can_off( \f$ r \f$ ) is
+  * false at an instant \f$ r \f$ of \f$ [ t + 1 , k ] \f$ [see
+  * build_ramp_ctg()]. */
+ template< class CanOff >
+ Index down_end( Index t , const CanOff & can_off ) const {
+  const Index n = time_horizon;
+  const Index k = std::min( t + std::max( min_down_time , Index( 1 ) ) ,
+                            n - 1 );
+  for( Index r = t + 1 ; r <= k ; ++r )
+   if( ! can_off( r ) )
+    return( n );
+  return( k );
+  }
 
  /// the part of build_ramp_ctg() with the labels [see its comment]
  template< class CanOn , class CanOff , class Rew , class Cost , class Sum ,

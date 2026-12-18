@@ -2121,7 +2121,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
  void set_modulation_ramp_up( MF_dbl_sp values ,
 			      Subset && subset , bool ordered = false ,
 			      ModParam issuePMod = eNoBlck ,
-			      ModParam issueAMod = eNoBlck );
+			      ModParam issueAMod = eNoBlck ) {
+  set_modulation_ramp( std::move( values ) , std::move( subset ) , ordered ,
+                       true , issuePMod , issueAMod );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// changes the modulation ramp up at the instants of a Range
@@ -2139,7 +2142,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  void set_modulation_ramp_up( MF_dbl_sp values , Range rng = INFRange ,
 			      ModParam issuePMod = eNoBlck ,
-			      ModParam issueAMod = eNoBlck );
+			      ModParam issueAMod = eNoBlck ) {
+  set_modulation_ramp( std::move( values ) , rng , true , issuePMod ,
+                       issueAMod );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// changes the modulation ramp down at a subset of the instants
@@ -2162,7 +2168,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
  void set_modulation_ramp_down( MF_dbl_sp values ,
 				Subset && subset , bool ordered = false ,
 				ModParam issuePMod = eNoBlck ,
-				ModParam issueAMod = eNoBlck );
+				ModParam issueAMod = eNoBlck ) {
+  set_modulation_ramp( std::move( values ) , std::move( subset ) , ordered ,
+                       false , issuePMod , issueAMod );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// changes the modulation ramp down at the instants of a Range
@@ -2183,7 +2192,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  void set_modulation_ramp_down( MF_dbl_sp values , Range rng = INFRange ,
 				ModParam issuePMod = eNoBlck ,
-				ModParam issueAMod = eNoBlck );
+				ModParam issueAMod = eNoBlck ) {
+  set_modulation_ramp( std::move( values ) , rng , false , issuePMod ,
+                       issueAMod );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// changes the cost of a downward modulation step
@@ -2559,6 +2571,25 @@ class NuclearUnitBlock : public ThermalUnitBlock
                               ModParam issueAMod , const std::string & who );
 
 /*--------------------------------------------------------------------------*/
+ /// changes the modulation ramp up (\p up) or down at a subset of the
+ /// instants [see set_modulation_ramp_up(), set_modulation_ramp_down()]
+ void set_modulation_ramp( MF_dbl_sp values , Subset && subset ,
+                           bool ordered , bool up , ModParam issuePMod ,
+                           ModParam issueAMod );
+
+ /// the same at the instants of a Range
+ void set_modulation_ramp( MF_dbl_sp values , Range rng , bool up ,
+                           ModParam issuePMod , ModParam issueAMod );
+
+ /// what the four setters of the modulation ramps share, on the sorted
+ /// instants \p ts and their \p values: the check, the change of the data
+ /// and of the rows, and whether the physical Modification, whose name
+ /// \p fn the messages begin with, is to be issued
+ bool guts_of_set_modulation_ramp( MF_dbl_sp values , const Subset & ts ,
+                                   bool up , const std::string & fn ,
+                                   ModParam issuePMod , ModParam issueAMod );
+
+/*--------------------------------------------------------------------------*/
  /// changes one of the three costs at the instants of a Subset
  /** The Subset version of guts_of_set_rule_costs(), with the same
   * parameters. */
@@ -2585,6 +2616,14 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  static void check_rule_costs( MF_dbl_sp values , Index n ,
                                const std::string & who );
+
+ /// the position of the costs of the downward steps in the tail of the
+ /// Objective, v_obj_tail.size() if the unit has no such term
+ Index mod_cost_pos( void ) const;
+
+ /// the position of the costs of the deep decreases in the tail of the
+ /// Objective, v_obj_tail.size() if the unit has no such term
+ Index deep_cost_pos( void ) const;
 
  /// the position of the costs of the downward modulations in the tail of
  /// the Objective, v_obj_tail.size() if the unit has no such term
@@ -3109,7 +3148,7 @@ class NuclearUnitBlockMod : public ThermalUnitBlockMod {
 
  public:
 
- /// Public enum for the types of ThermalUnitBlockMod
+ /// Public enum for the types of NuclearUnitBlockMod
  enum NUB_mod_type {
   eSetModDP = eTUBModLastParam , ///< set modulation delta ramp up
   eSetModDM ,                     ///< set modulation delta ramp down
@@ -3148,37 +3187,18 @@ class NuclearUnitBlockMod : public ThermalUnitBlockMod {
   set_changes( changes_of( type ) );
   }
 
- ///< Destructor, does nothing
+ /// Destructor, does nothing
  virtual ~NuclearUnitBlockMod() override = default;
 
- /// prints the NuclearUnitBlockMod
+ /// prints the NuclearUnitBlockMod: the types of ThermalUnitBlockMod as
+ /// ThermalUnitBlockMod::print() does, the others here
  void print( std::ostream & output ) const override {
+  if( f_type < eTUBModLastParam ) {
+   ThermalUnitBlockMod::print( output );
+   return;
+   }
   output << "NuclearUnitBlockMod[" << this << "]: ";
   switch( f_type ) {
-   case( eSetMaxP ):
-    output << "set max power values";
-    break;
-   case( eSetInitP ):
-    output << "set initial power values";
-    break;
-   case( eSetInitUD ):
-    output << "Set initial up/down times";
-    break;
-   case( eSetAv ):
-    output << "Set availability";
-    break;
-   case( eSetSUC ):
-    output << "Set startup costs";
-    break;
-   case( eSetLinT ):
-    output << "Set linear term";
-    break;
-   case( eSetQuadT ):
-    output << "Set quad term";
-    break;
-   case( eSetConstT ):
-    output << "Set constant term";
-    break;
    case( eSetModDP ):
     output << "set modulation delta ramp up";
     break;
@@ -3202,7 +3222,7 @@ class NuclearUnitBlockMod : public ThermalUnitBlockMod {
 /*--------------------------------------------------------------------------*/
 /*--------------------- CLASS NuclearUnitBlockRngdMod ----------------------*/
 /*--------------------------------------------------------------------------*/
-/// derived from NuclearUnitBlockMod for "ranged" changes in a nuclear
+/// derived from NuclearUnitBlockMod for "ranged" changes in a nuclear unit
 
 class NuclearUnitBlockRngdMod : public NuclearUnitBlockMod {
 
@@ -3229,12 +3249,12 @@ class NuclearUnitBlockRngdMod : public NuclearUnitBlockMod {
 
  Block::Range f_rng;  ///< the range
 
- };  // end( class( ThermalUnitBlockRngdMod ) )
+ };  // end( class( NuclearUnitBlockRngdMod ) )
 
 /*--------------------------------------------------------------------------*/
 /*---------------------- CLASS NuclearUnitBlockSbstMod ---------------------*/
 /*--------------------------------------------------------------------------*/
-/// derived from NuclearUnitBlockMod for "subset" changes in a nuclear
+/// derived from NuclearUnitBlockMod for "subset" changes in a nuclear unit
 
 class NuclearUnitBlockSbstMod : public NuclearUnitBlockMod {
 

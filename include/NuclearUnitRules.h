@@ -58,7 +58,7 @@
  *   \f$ t - 1 \f$ when \f$ p^{ac}_{t-1} - p^{ac}_t > \tilde\Delta_t \f$ and
  *   \f$ p^{ac}_t < \tilde p_t \f$ (DeepDecreaseGradient,
  *   DeepDecreaseThreshold); it is counted (against \f$ N^{dd} \f$) and paid
- *   \f$ c^{dd}_t \geq 0 \f$ (DeepDecreaseCost) at every instant at which it
+ *   \f$ c^{dd}_t \f$ (DeepDecreaseCost) at every instant at which it
  *   happens if DeepDecreaseCount is 0, and once per downward modulation, at
  *   its first deep step, if it is 1. A step on the boundary, i.e., with
  *   \f$ p^{ac}_{t-1} - p^{ac}_t = \tilde\Delta_t \f$ or \f$ p^{ac}_t =
@@ -75,9 +75,13 @@
  *   than \f$ \tilde\Delta_t \f$ is never a deep decrease, the closure of
  *   the strict condition being empty there.
  *
- * - Each downward step costs \f$ c^-_t \geq 0 \f$ (DownModulationCost),
- *   and each downward modulation costs \f$ c^{s-}_t \geq 0 \f$ more at its
- *   first step \f$ t \f$ (DownModulationStartCost).
+ * - Each downward step costs \f$ c^-_t \f$ (DownModulationCost), and each
+ *   downward modulation costs \f$ c^{s-}_t \f$ more at its first step
+ *   \f$ t \f$ (DownModulationStartCost). The three costs of the rules are
+ *   nonnegative in the data, but one folded in from the Objective (e.g., a
+ *   Lagrangian price) may be negative [see
+ *   NuclearUnitBlock::check_rule_costs()]: the dynamic programs are exact
+ *   for costs of any sign.
  *
  * - If the output is split into three bands by the breakpoints
  *   \f$ P^b_1 < P^b_2 \f$ (PowerBands), the output of a stable instant stays
@@ -177,12 +181,12 @@
  * third one to a decrease of at most \f$ \tilde\Delta_t \f$. The three are
  * closed, hence a step on their common boundary may take the deep move or
  * not, which is the closure of the strict inequalities of the deep decrease
- * (see above): with DeepDecreaseCount 0 the move that is not deep, cheaper
- * since \f$ c^{dd}_t \geq 0 \f$, prevails there. The split is not made when
- * the window does not exceed a decrease of \f$ \tilde\Delta_t \f$ (the deep
- * part would be a decrease of exactly \f$ \tilde\Delta_t \f$, which is not
- * the limit of deep ones), unless a fixed Variable imposes the deep
- * decrease. The moves (ii), (iii) and (iv) that start a modulation have the
+ * (see above): with DeepDecreaseCount 0 the cheaper of the two prevails
+ * there, i.e., the one that is not deep if \f$ c^{dd}_t \geq 0 \f$. The
+ * split is not made when the window does not exceed a decrease of
+ * \f$ \tilde\Delta_t \f$ (the deep part would be a decrease of exactly
+ * \f$ \tilde\Delta_t \f$, which is not the limit of deep ones). The moves
+ * (ii), (iii) and (iv) that start a modulation have the
  * tag of a first step, and those that start a downward one cost
  * \f$ c^{s-}_t \f$ more, as the table says; the cost of every move is that
  * of its tag [see NuclearRules::tag_cost()]. If a deep decrease is counted
@@ -240,7 +244,10 @@
  * had its deep decrease is not dominated by a stable one, whose modulation
  * would count it again. A label of mode
  * \f$ \mathrm{dn} \f$ that has had its deep decrease is at least as good
- * as one that has not. By (1), such a label allows any sequence of moves,
+ * as one that has not if \f$ c^{dd}_t \geq 0 \f$ at every \f$ t \f$,
+ * and is not comparable with it otherwise (the latter may still collect a
+ * negative \f$ c^{dd}_t \f$), the offset \f$ c^{s-}_{t+1} \f$ having
+ * either sign. By (1), such a label allows any sequence of moves,
  * start-ups and
  * shut-downs of the other one, landing again in labels at least as good, as
  * the pruning of the dynamic programs requires. Furthermore, the labels are
@@ -350,8 +357,10 @@ namespace SMSpp_di_unipi_it
 /// the rules of a NuclearUnitBlock on top of a DP Solver of a thermal unit
 /** NuclearUnitRules< Algo > is the dynamic programming Solver Algo of a
  * ThermalUnitBlock (ThermalUnitDPSolver or ThermalUnitExtDPSolver) whose
- * states are labeled by the mode, the lockout, the band and the counters of
- * the day of the unit (cf. the file comment for the model and the labels).
+ * states are labeled by the mode, the lockout (or the steps), the band, the
+ * counters of the day and of the week of the unit and, in a downward
+ * modulation, the bit \f$ g \f$ (cf. the file comment for the model and
+ * the labels).
  * It implements the methods of the labels of ThermalUnitDPSolverBase, reads
  * the data and the fixings of the rules on top of those of Algo, and writes
  * the modulation of the schedule in the Solution; it is not in the factory,
@@ -525,6 +534,12 @@ class NuclearUnitRules : public Algo
   }
 
  bool can_hold( Index t , Index lab ) const override;
+
+ /// 1 if the move that reaches the instant \p i of the schedule has the bit
+ /// \p bit in its tag [see NuclearRules::on_moves()] and the unit is built
+ /// and on there, 0 otherwise: the value of \f$ m_t \f$, \f$ d_t \f$ or
+ /// \f$ \delta_t \f$ (bit TagStep, TagDown or TagDeep) in the schedule
+ double rule_bit( Index i , int bit ) const;
 
  double tag_cost( Index t , int tag ) const override {
   return( f_rules.tag_cost( t , tag ) );

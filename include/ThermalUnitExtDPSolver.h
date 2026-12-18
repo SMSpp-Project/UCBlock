@@ -230,10 +230,18 @@
  * costs [see tag_cost()], the reward of the reserves left out: the schedule
  * is still feasible, and the reward is not positive. Then a state at
  * \f$ t \f$ with
- * \f$ \min_p F( p ) + L_t > U \f$ (up to the relative tolerance
- * \f$ 10^{-9} \f$) is removed. Since a schedule through it costs more than
- * \f$ U \f$, which is not smaller than the optimal value, the optimal value
- * (6) does not change. The argument is pointwise, and it would also allow to
+ * \f$ \min_p F( p ) + L_t > U + \epsilon \f$ is removed, with
+ * \f$ \epsilon = 10^{-9} ( 1 + | U | + \sigma ) \f$ and \f$ \sigma \f$
+ * the sum over the instants of the absolute values of the costs (the
+ * largest that the power can give, the fixed, start-up, shut-down and move
+ * costs and \f$ \underline{c}_s \f$), the tolerance of
+ * ThermalUnitDPSolver, which covers the rounding of the values of the
+ * states, made of many terms, and of the bounds. Since a schedule through
+ * it costs more than \f$ U \f$, which is not smaller than the optimal
+ * value, the optimal value (6) does not change. The schedule that gives
+ * \f$ U \f$ is kept [see Incumbent]: should the rounding cut all the
+ * schedules as good as it anyway, the Solver returns it, and never a worse
+ * one or kInfeasible. The argument is pointwise, and it would also allow to
  * cut the domain of a state to the sublevel set
  * \f$ \{ p : F( p ) \leq U - L_t \} \f$, which is not done. This
  * matters when the prices make the unit costly: a unit that stays off has
@@ -790,6 +798,21 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// whether a label dominates another one, by their codes, for all the runs
  /// until the parameters are loaded again (empty with too many labels)
  std::vector< signed char > m_ldom_g;
+
+ /// the schedule whose cost is the incumbent \f$ U \f$ of the bounding:
+ /// the one of the last run (ePrevious), the off-trail of the instant t
+ /// continued off (eOff), or the state i of t that holds its output p to
+ /// the end (eHold); used is true if the run has ended above it, which only
+ /// the rounding can do, so that it is the schedule the Solver returns
+ struct Incumbent {
+  enum Kind { eNone , ePrevious , eOff , eHold };
+  Kind kind = eNone;
+  Index t = 0;
+  std::size_t i = 0;
+  double p = 0;
+  bool used = false;
+  };
+ Incumbent f_inc;  ///< the incumbent of the last run [see run_DP()]
 
  /// f_lbsuf[ t ] is a lower bound on the cost of the instants after t of
  /// any schedule, f_hold[ t ] the quadratic cost of holding an output over

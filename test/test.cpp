@@ -183,8 +183,8 @@ static Configuration * read_test_cfg( const std::string & name )
  }
 
 /*--------------------------------------------------------------------------*/
-/// a new DP Solver by its name in THERMAL_DP or in NUCLEAR_DP: the Solver
-/// of the factory, with the ComputeConfig of the file after the space
+/// a new Solver by its name, e.g., in THERMAL_DP or in NUCLEAR_DP: the
+/// Solver of the factory, with the ComputeConfig of the file after the space
 
 static Solver * new_DP( const std::string & name )
 {
@@ -200,6 +200,20 @@ static Solver * new_DP( const std::string & name )
   slv->set_ComputeConfig( cc );
   delete cc;
   }
+ return( slv );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the Solver sname of the factory, with the ComputeConfig of the file cfg
+/// of the tests (by default MILPCfg-quiet.txt, which silences its log),
+/// registered to the Block b, which the caller unregisters [see new_DP()]
+
+static Solver * attach_cfg( Block * b , const std::string & sname ,
+                            const std::string & cfg = "MILPCfg-quiet.txt" )
+{
+ auto slv = new_DP( sname + " " + cfg );
+ if( slv )
+  b->register_Solver( slv );
  return( slv );
  }
 
@@ -6589,19 +6603,10 @@ static void test_battery_two_kappas( void )
 
  // the operational cost of uc, its dual values written in its Constraint;
  // the Solver stays registered, and receives the changes of kappa
- std::vector< std::pair< UCBlock * , BlockSolverConfig * > > registered;
+ std::vector< std::pair< UCBlock * , Solver * > > registered;
  auto lp = [ & ]( UCBlock * uc ) {
-  if( uc->get_registered_solvers().empty() ) {
-   auto bsc = new BlockSolverConfig( 1 );
-   bsc->add_ComputeConfig( std::string( sname ) , nullptr );
-   bsc->apply( uc );
-   bsc->clear();
-   registered.emplace_back( uc , bsc );
-   auto slv = uc->get_registered_solvers().front();
-   const auto par = slv->int_par_str2idx( "intLogVerb" );
-   if( par < Inf< Solver::idx_type >() )
-    slv->set_par( par , 0 );
-   }
+  if( uc->get_registered_solvers().empty() )
+   registered.emplace_back( uc , attach_cfg( uc , sname ) );
   auto slv = static_cast< CDASolver * >(
                                      uc->get_registered_solvers().front() );
   if( ( slv->compute( false ) != Solver::kOK ) ||
@@ -6613,10 +6618,9 @@ static void test_battery_two_kappas( void )
   };
 
  auto release = [ & ]( UCBlock * uc ) {
-  for( auto & [ b , bsc ] : registered )
+  for( auto & [ b , slv ] : registered )
    if( b == uc ) {
-    bsc->apply( uc );
-    delete bsc;
+    uc->unregister_Solver( slv , true );
     b = nullptr;
     }
   delete uc;
@@ -6905,15 +6909,7 @@ static void test_battery_converter_infinite( void )
     }
    auto bu = static_cast< BatteryUnitBlock * >( uc->get_unit_block( 2 ) );
 
-   auto bsc = new BlockSolverConfig( 1 );
-   bsc->add_ComputeConfig( std::string( sname ) , nullptr );
-   bsc->apply( uc );
-   bsc->clear();
-   auto slv = static_cast< CDASolver * >(
-                                     uc->get_registered_solvers().front() );
-   const auto par = slv->int_par_str2idx( "intLogVerb" );
-   if( par < Inf< Solver::idx_type >() )
-    slv->set_par( par , 0 );
+   auto slv = static_cast< CDASolver * >( attach_cfg( uc , sname ) );
 
    auto value = [ & ]( double k ) {
     if( follows )
@@ -6947,8 +6943,7 @@ static void test_battery_converter_infinite( void )
     check( bu->get_converter_bounds().num_elements() == 0 , what +
 	   ": an infinite converter power gives converter rows" );
 
-   bsc->apply( uc );
-   delete bsc;
+   uc->unregister_Solver( slv , true );
    delete uc;
    }
  }
@@ -6981,15 +6976,7 @@ static void test_battery_reserve_infinite( void )
    }
   auto bu = static_cast< BatteryUnitBlock * >( uc->get_unit_block( 2 ) );
 
-  auto bsc = new BlockSolverConfig( 1 );
-  bsc->add_ComputeConfig( std::string( sname ) , nullptr );
-  bsc->apply( uc );
-  bsc->clear();
-  auto slv = static_cast< CDASolver * >(
-                                     uc->get_registered_solvers().front() );
-  const auto par = slv->int_par_str2idx( "intLogVerb" );
-  if( par < Inf< Solver::idx_type >() )
-   slv->set_par( par , 0 );
+  auto slv = static_cast< CDASolver * >( attach_cfg( uc , sname ) );
 
   auto value = [ & ]( double k ) {
    bu->set_kappa( k );
@@ -7020,8 +7007,7 @@ static void test_battery_reserve_infinite( void )
 	 "left and right derivatives " + str( left ) + " and " + str( right )
 	 );
 
-  bsc->apply( uc );
-  delete bsc;
+  uc->unregister_Solver( slv , true );
   delete uc;
   }
  }
@@ -7055,11 +7041,7 @@ static void test_battery_free_rows_resolve( void )
     continue;
     }
 
-   auto slv = Solver::new_Solver( sname );
-   uc->register_Solver( slv );
-   const auto par = slv->int_par_str2idx( "intLogVerb" );
-   if( par < Inf< Solver::idx_type >() )
-    slv->set_par( par , 0 );
+   auto slv = attach_cfg( uc , sname );
 
    const auto s0 = slv->compute();
    const double v0 = ( s0 == Solver::kOK ) ? slv->get_var_value() : NaN;
@@ -7639,14 +7621,7 @@ static void test_dual_signs_UCBlock( void )
    check( false , what + ": the UCBlock is not read" );
    return( nullptr );
    }
-  BlockSolverConfig bsc( 1 );
-  bsc.add_ComputeConfig( std::string( sname ) , nullptr );
-  bsc.apply( uc );
-  auto slv = static_cast< CDASolver * >(
-                                     uc->get_registered_solvers().front() );
-  const auto par = slv->int_par_str2idx( "intLogVerb" );
-  if( par < Inf< Solver::idx_type >() )
-   slv->set_par( par , 0 );
+  auto slv = static_cast< CDASolver * >( attach_cfg( uc , sname ) );
   const auto status = slv->compute( false );
   bool ok = ( status == Solver::kOK ) && slv->has_dual_solution();
   if( ok ) {
@@ -7657,8 +7632,7 @@ static void test_dual_signs_UCBlock( void )
   check( ok , what + ": " + sname + " gives status " +
 	 std::to_string( status ) + " and value " +
 	 str( slv->get_var_value() ) + ", not " + str( opt ) );
-  bsc.clear();
-  bsc.apply( uc );
+  uc->unregister_Solver( slv , true );
   if( ok )
    return( uc );
   delete uc;
@@ -7927,14 +7901,7 @@ static void test_carriers_UCBlock( void )
 
  // the optimum of uc, with its duals; NaN if it is not found
  auto solve = [ & ]( UCBlock * uc ) -> double {
-  BlockSolverConfig bsc( 1 );
-  bsc.add_ComputeConfig( std::string( sname ) , nullptr );
-  bsc.apply( uc );
-  auto slv = static_cast< CDASolver * >(
-                                     uc->get_registered_solvers().front() );
-  const auto par = slv->int_par_str2idx( "intLogVerb" );
-  if( par < Inf< Solver::idx_type >() )
-   slv->set_par( par , 0 );
+  auto slv = static_cast< CDASolver * >( attach_cfg( uc , sname ) );
   double value = std::nan( "" );
   if( slv->compute( false ) == Solver::kOK ) {
    slv->get_var_solution();
@@ -7942,8 +7909,7 @@ static void test_carriers_UCBlock( void )
     slv->get_dual_solution();
    value = slv->get_var_value();
    }
-  bsc.clear();
-  bsc.apply( uc );
+  uc->unregister_Solver( slv , true );
   return( value );
   };
 
@@ -18037,6 +18003,318 @@ static void test_nuclear_rule_costs_negative( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* The optimum of the unit of the data d over the integer outputs, with the
+ * costs of the rules cdn (a downward step), cdd (a deep decrease) and csm
+ * (the first step of a downward modulation) of any sign, by enumerating
+ * every schedule ( u_t , p_t , m_t , d_t , delta_t ) and checking the rules
+ * as the file comment of NuclearUnitRules.h states them, independently of
+ * the labels of NuclearRules: a modulation is a run of consecutive steps in
+ * one direction, at most L long, all of them but the last moving the output
+ * by exactly the ramp, and no step comes in the ModulationTime - 1 instants
+ * after its last one (the last one before the horizon being InitModulation
+ * instants before 0), nor in the StabilityAfterStartUp instants that begin
+ * with a start-up; a stable instant moves within the stability ramps; the
+ * days limit the modulations (counted at their first step), the deep
+ * decreases and the start-ups, the weeks the start-ups; a decrease is a deep
+ * one if it exceeds the gradient to an output below the threshold, either of
+ * the two at equality, where the window of the move allows a decrease
+ * larger than the gradient (the closure of the model), and it is counted and
+ * paid at each instant, or with DeepDecreaseCount 1 at the first deep step
+ * of a downward modulation and at each deep stable instant. No bands, no
+ * availability, linear costs; exact for integer data. Returns +INF if no
+ * schedule is feasible. */
+
+static double brute_force_rules( const NURules & d ,
+                                 const std::vector< double > & cdn ,
+                                 const std::vector< double > & cdd ,
+                                 const std::vector< double > & csm )
+{
+ const int T = int( d.T );
+ const int up = std::max( 1u , d.minUp );
+ const int down = std::max( 1u , d.minDown );
+ const int sru = int( std::min( d.ru , d.mru ) );
+ const int srd = int( std::min( d.rd , d.mrd ) );
+ const int ru = int( d.ru ) , rd = int( d.rd );
+ const int day = d.day ? int( d.day ) : T;
+ const int week = d.week ? int( d.week ) : ( d.day ? 7 * int( d.day ) : T );
+ const bool deep = d.thr >= 0;
+
+ // the state after the instant t - 1
+ struct S {
+  bool on;
+  int p , run;      // the output, the instants in the current status
+  int last;         // the last step before t
+  bool step;        // t - 1 was a step
+  int dir , len;    // its direction (+1 / -1) and the steps of its run
+  bool exact;       // it moved the output by exactly the ramp
+  bool had;         // its downward run has counted its deep decrease
+  int start;        // the last start-up
+  int nm , na , nv , nw;  // the counters of the day and of the week
+  };
+ double best = INF;
+
+ std::function< void( int , const S & , double ) > go =
+  [ & ]( int t , const S & s , double c ) {
+  if( t == T ) {
+   best = std::min( best , c );
+   return;
+   }
+  S z = s;
+  if( t && ( t % day == 0 ) )
+   z.nm = z.na = z.nv = 0;
+  if( t && ( t % week == 0 ) )
+   z.nw = 0;
+
+  // off at t
+  if( ! s.on )
+   go( t + 1 , [ & ] { S n = z; ++n.run; n.step = false; return( n ); }() ,
+       c );
+  else
+   if( ( s.run >= up ) && ( s.p <= d.sd ) ) {
+    S n = z;
+    n.on = false;
+    n.run = 1;
+    n.step = false;
+    go( t + 1 , n , c );
+    }
+
+  // on at t
+  const double con = at( d.cnst , t );
+  const double lin = at( d.lin , t );
+  if( ! s.on ) {             // a start-up
+   if( ( s.run < down ) || ( ( d.V >= 0 ) && ( z.nv >= d.V ) ) ||
+       ( ( d.W >= 0 ) && ( z.nw >= d.W ) ) )
+    return;
+   for( int p = int( d.minP ) ; p <= std::min( int( d.maxP ) ,
+                                               int( d.su ) ) ; ++p ) {
+    S n = z;
+    n.on = true;
+    n.p = p;
+    n.run = 1;
+    n.step = false;
+    n.start = t;
+    ++n.nv;
+    ++n.nw;
+    go( t + 1 , n , c + con + lin * p + at( d.suc , t ) );
+    }
+   return;
+   }
+
+  // on at t - 1 and at t: the stable move and the steps, each with the
+  // deep decreases it may have; wmax is the largest decrease of its window
+  const auto move = [ & ]( int p , bool stp , int dir , bool exact ,
+                           int wmax ) {
+   if( ( p < int( d.minP ) ) || ( p > int( d.maxP ) ) )
+    return;
+   S n = z;
+   n.p = p;
+   ++n.run;
+   double cc = c + con + lin * p;
+   const bool first = stp && ! s.step;
+   if( stp ) {
+    if( first ) {
+     ++n.nm;
+     n.len = 1;
+     n.had = false;
+     }
+    else
+     ++n.len;
+    n.dir = dir;
+    n.exact = exact;
+    n.last = t;
+    if( dir < 0 )
+     cc += cdn[ t ] + ( first ? csm[ t ] : 0.0 );
+    }
+   n.step = stp;
+   // the deep decrease: none, or counted (and paid), or free in a downward
+   // run that has had it
+   const int dec = s.p - p;
+   const bool strict = deep && ( dec > d.grad ) && ( p < d.thr );
+   const bool closed = deep && ( wmax > d.grad ) && ( dec >= d.grad ) &&
+                       ( p <= d.thr );
+   const bool once = d.once && ( d.L > 1 ) && stp && ( dir < 0 );
+   if( once && ( ! first ) && s.had ) {
+    go( t + 1 , n , cc );
+    return;
+    }
+   if( ! strict )
+    go( t + 1 , n , cc );
+   if( closed && ( ( d.A < 0 ) || ( z.na < d.A ) ) ) {
+    S m = n;
+    ++m.na;
+    if( once )
+     m.had = true;
+    go( t + 1 , m , cc + cdd[ t ] );
+    }
+   };
+
+  for( int p = s.p - srd ; p <= s.p + sru ; ++p )   // stable
+   move( p , false , 0 , false , srd );
+  // a step: one more of the run of t - 1, if that step moved the output by
+  // the full ramp, or the first one of a modulation
+  bool can = false;
+  if( s.step )
+   can = s.exact && ( s.len < int( d.L ) );
+  else
+   can = ( t - s.last >= int( d.modT ) ) &&
+         ( t - s.start >= int( d.Bv ) ) && ( ( d.C < 0 ) || ( z.nm < d.C ) );
+  if( ! can )
+   return;
+  if( ( ! s.step ) || ( s.dir > 0 ) )
+   for( int p = s.p ; p <= s.p + ru ; ++p )
+    move( p , true , 1 , p == s.p + ru , 0 );
+  if( ( ! s.step ) || ( s.dir < 0 ) )
+   for( int p = s.p - rd ; p <= s.p ; ++p )
+    move( p , true , -1 , p == s.p - rd , rd );
+  };
+
+ S s0;
+ s0.on = d.initUD > 0;
+ s0.p = s0.on ? int( d.initP ) : 0;
+ s0.run = std::abs( d.initUD );
+ s0.last = - int( d.initMod );
+ s0.step = false;
+ s0.dir = 0;
+ s0.len = 0;
+ s0.exact = false;
+ s0.had = false;
+ s0.start = - int( d.T ) - int( d.Bv ) - 1;
+ s0.nm = s0.na = s0.nv = s0.nw = 0;
+ go( 0 , s0 , 0.0 );
+ return( best );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// writes the costs of the rules cdn, cdd and csm of the unit nub in its
+/// Objective, as a decomposition does, which may make them negative [see
+/// NuclearUnitBlock::objective_tail_change()]
+
+static void fold_rule_costs( NuclearUnitBlock * nub ,
+                             const std::vector< double > & cdn ,
+                             const std::vector< double > & cdd ,
+                             const std::vector< double > & csm )
+{
+ auto of = static_cast< DQuadFunction * >(
+           static_cast< FRealObjective * >( nub->get_objective() )->
+                                                           get_function() );
+ const auto put = [ & ]( ColVariable * v , const std::vector< double > & c ) {
+  DQuadFunction::Vec_FunctionValue val( c.begin() , c.end() );
+  Subset nms( c.size() );
+  for( Index t = 0 ; t < c.size() ; ++t )
+   nms[ t ] = of->is_active( v + t );
+  of->modify_linear_coefficients( std::move( val ) , std::move( nms ) ,
+                                  false );
+  };
+ put( nub->get_modulation_down() , cdn );
+ put( nub->get_deep_decrease() , cdd );
+ put( nub->get_modulation_start_down() , csm );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The dynamic programs against the enumeration of every schedule [see
+ * brute_force_rules()] with costs of the rules of any sign, which only a
+ * decomposition gives, through the Objective: with DeepDecreaseCount 1 a
+ * downward modulation that has had its deep decrease does not dominate one
+ * that has not when a later deep decrease costs less than nothing [see
+ * NuclearRules::label_dominance()]. Each unit is first solved with
+ * nonnegative costs by all the nuclear DP Solvers, attached, then the
+ * costs are changed in the Objective, which issues the Modification of the
+ * costs that the Solvers receive (reloading the rules when a cost of a deep
+ * decrease turns negative), and the unit is solved again: every Solver has
+ * to give the value of the enumeration. Where the costs are nonnegative,
+ * the :MILPSolver on the default formulation has to give it too; with
+ * negative ones the rows (14') and (31) only bound s^-_t and delta_t from
+ * below, and it is not compared. */
+
+static void test_nuclear_signed_rule_costs( void )
+{
+ const auto sname = milp_solver( false );
+ for( int i = 0 ; i < 60 ; ++i ) {
+  rg.seed( 20261218 + unsigned( i ) );
+  NURules d;
+  d.T = rnd( 3 , 5 );
+  d.minP = 10;
+  d.maxP = rnd( 16 , 20 );
+  d.ru = rnd( 2 , 5 );
+  d.rd = rnd( 2 , 5 );
+  d.su = rnd( 12 , int( d.maxP ) );
+  d.sd = rnd( 12 , int( d.maxP ) );
+  d.initUD = rnd( 0 , 3 ) ? rnd( 1 , 3 ) : - rnd( 0 , 2 );
+  d.initP = rnd( 10 , int( d.maxP ) );
+  d.minUp = rnd( 1 , 2 );
+  d.minDown = rnd( 1 , 2 );
+  d.modT = rnd( 2 , 3 );
+  d.initMod = rnd( 1 , int( d.modT ) );
+  d.mru = rnd( 0 , 1 );
+  d.mrd = rnd( 0 , 2 );
+  d.L = rnd( 2 , 3 );
+  d.Bv = rnd( 0 , 1 ) ? 2 : 0;
+  if( rnd( 0 , 1 ) ) {
+   d.day = 2;
+   if( rnd( 0 , 1 ) )
+    d.C = rnd( 1 , 2 );
+   if( rnd( 0 , 1 ) )
+    d.A = rnd( 1 , 2 );
+   if( rnd( 0 , 1 ) )
+    d.V = 1;
+   }
+  d.thr = rnd( 12 , 18 );
+  d.grad = rnd( std::max( int( d.mrd ) , 1 ) , int( d.rd ) + 1 );
+  d.once = ( i % 4 ) ? 1 : 0;
+  // placeholders, so that the Objective has the three costs
+  d.downc = d.dcost = d.scost = 1;
+  d.lin.resize( d.T );
+  d.cnst.resize( d.T );
+  d.suc.resize( d.T );
+  std::vector< double > cdn( d.T ) , cdd( d.T ) , csm( d.T );
+  const bool neg = ( i % 3 ) != 0;
+  for( Index t = 0 ; t < d.T ; ++t ) {
+   d.lin[ t ] = rnd( -3 , 3 );
+   d.cnst[ t ] = rnd( -40 , 10 );
+   d.suc[ t ] = rnd( 0 , 20 );
+   cdn[ t ] = neg ? rnd( -3 , 3 ) : rnd( 0 , 3 );
+   cdd[ t ] = neg ? rnd( -8 , 4 ) : rnd( 0 , 6 );
+   csm[ t ] = neg ? rnd( -4 , 4 ) : rnd( 0 , 4 );
+   }
+  const double bf = brute_force_rules( d , cdn , cdd , csm );
+  const std::string what = "signed rule costs " + std::to_string( i ) +
+                           " (" + describe( d ) + ")";
+
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , "TUBCfg-T.txt" );
+  std::vector< Solver * > slv;
+  for( const auto & sn : NUCLEAR_DP ) {
+   slv.push_back( new_DP( sn ) );
+   nub->register_Solver( slv.back() );
+   }
+  for( auto s : slv )   // with the costs of the data, nonnegative
+   s->compute();
+  fold_rule_costs( nub , cdn , cdd , csm );
+  for( std::size_t k = 0 ; k < slv.size() ; ++k ) {
+   double v = std::nan( "" );
+   try {
+    const auto st = slv[ k ]->compute();
+    v = ( st == Solver::kOK ) ? slv[ k ]->get_ub()
+                              : ( st == Solver::kInfeasible ? INF : v );
+    }
+   catch( std::exception & e ) {
+    std::cout << NUCLEAR_DP[ k ] << " throws " << e.what() << std::endl;
+    }
+   check( ( v == bf ) || close( v , bf ) , what + ": " + NUCLEAR_DP[ k ] +
+          " gives " + str( v ) + " instead of " + str( bf ) );
+   }
+  for( auto s : slv )
+   nub->unregister_Solver( s , true );
+  if( ( ! neg ) && ( ! sname.empty() ) ) {
+   const double mv = milp_value( nub , sname );
+   check( ( mv == bf ) || close( mv , bf ) , what + ": " + sname +
+          " gives " + str( mv ) + " instead of " + str( bf ) );
+   }
+  delete nub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The minimum up and down times changed with the DP attached [see
  * ThermalUnitBlock::set_min_up_down_time()] space the start-ups that the
  * labels count: a unit off before the horizon, worth on at the even
@@ -21844,15 +22122,10 @@ static void test_balance_in_father( void )
    return( std::string( "the network still has its node injections or "
 			"its node balances" ) );
 
-  auto bsc = new BlockSolverConfig( 1 );
-  bsc->add_ComputeConfig( std::string( sname ) , nullptr );
-  bsc->apply( uc.get() );
-  bsc->clear();
-  auto slv = static_cast< CDASolver * >(
-				    uc->get_registered_solvers().front() );
-  const auto par = slv->int_par_str2idx( "intLogVerb" );
-  if( par < Inf< Solver::idx_type >() )
-   slv->set_par( par , 0 );
+  auto slv = static_cast< CDASolver * >( attach_cfg( uc.get() , sname ) );
+  // unregistered and deleted however the function ends
+  std::unique_ptr< Solver , std::function< void( Solver * ) > > own( slv ,
+   [ & ]( Solver * x ) { uc->unregister_Solver( x , true ); } );
 
   if( ( slv->compute( false ) != Solver::kOK ) ||
       ( ! slv->has_dual_solution() ) )
@@ -22141,6 +22414,7 @@ int main( int argc , char ** argv )
   test_thermal_is_feasible_fix_to_max();
   test_nuclear_rule_costs_unordered();
   test_nuclear_rule_costs_negative();
+  test_nuclear_signed_rule_costs();
   test_nuclear_min_up_down_rules();
   test_reactive_injection_bounds_on();
   test_ac_no_angle_bounds();
