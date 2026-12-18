@@ -4164,25 +4164,27 @@ static void test_zero_copy_unknown_solver( void )
  * those indexed by reservoir and instant [ n ][ t ], InertiaPower
  * [ l ][ t ]. */
 
-struct HUData {
- Index T = 1;                     // time horizon
- Index R = 1;                     // number of reservoirs
- Index A = 1;                     // number of arcs
- std::vector< int > start;        // StartArc
- std::vector< int > end;          // EndArc
- std::vector< int > up;           // UphillFlow
- std::vector< int > dn;           // DownhillFlow
- std::vector< double > minF;      // MinFlow
- std::vector< double > maxF;      // MaxFlow
- std::vector< double > minP;      // MinPower
- std::vector< double > maxP;      // MaxPower
- std::vector< double > rampUp;    // DeltaRampUp
- std::vector< double > lin;       // LinearTerm
- std::vector< double > cnst;      // ConstantTerm
- std::vector< double > inertia;   // InertiaPower
- std::vector< double > initV;     // InitialVolumetric
- std::vector< double > maxV;      // MaxVolumetric
- std::vector< double > inflows;   // Inflows
+struct HUData
+{
+ Index T = 1;                    // time horizon
+ Index R = 1;                    // number of reservoirs
+ Index A = 1;                    // number of arcs
+ std::vector< int > start;       // StartArc
+ std::vector< int > end;         // EndArc
+ std::vector< int > up;          // UphillFlow
+ std::vector< int > dn;          // DownhillFlow
+ std::vector< double > minF;     // MinFlow
+ std::vector< double > maxF;     // MaxFlow
+ std::vector< double > minP;     // MinPower
+ std::vector< double > maxP;     // MaxPower
+ std::vector< double > rampUp;   // DeltaRampUp
+ std::vector< double > lin;      // LinearTerm
+ std::vector< double > cnst;     // ConstantTerm
+ std::vector< int > exact;       // ExactFlowToPower
+ std::vector< double > inertia;  // InertiaPower
+ std::vector< double > initV;    // InitialVolumetric
+ std::vector< double > maxV;     // MaxVolumetric
+ std::vector< double > inflows;  // Inflows
  };
 
 /*--------------------------------------------------------------------------*/
@@ -4211,6 +4213,7 @@ static void write_HU( netCDF::NcGroup g , const HUData & d )
  put_i( "EndArc" , d.end );
  put_i( "UphillFlow" , d.up );
  put_i( "DownhillFlow" , d.dn );
+ put_i( "ExactFlowToPower" , d.exact );
  put_ta( "MinFlow" , d.minF );
  put_ta( "MaxFlow" , d.maxF );
  put_ta( "MinPower" , d.minP );
@@ -4262,7 +4265,9 @@ static HUData turbine_HU( Index T )
 
 /*--------------------------------------------------------------------------*/
 /// whether the point of flows f, powers p and volumes v (reservoir by
-/// reservoir) of the HydroUnitBlock is feasible, absolute tolerance 1e-9
+/// reservoir) of the HydroUnitBlock is feasible, absolute tolerance 1e-9; a
+/// flow or a power without its Variable has to be the one that the other
+/// Variable, or the data, give
 
 static bool hydro_point( HydroUnitBlock * b ,
 			 const std::vector< std::vector< double > > & f ,
@@ -4271,8 +4276,13 @@ static bool hydro_point( HydroUnitBlock * b ,
 {
  for( Index l = 0 ; l < f.size() ; ++l )
   for( Index t = 0 ; t < f[ l ].size() ; ++t ) {
-   b->get_flow_rate( l , t )->set_value( f[ l ][ t ] );
-   b->get_active_power( l , t )->set_value( p[ l ][ t ] );
+   const auto power = b->get_active_power( l , t );
+   b->set_flow_rate_value( l , t , f[ l ][ t ] );
+   if( power )
+    power->set_value( p[ l ][ t ] );
+   if( ( std::abs( b->get_flow_rate_value( l , t ) - f[ l ][ t ] ) > 1e-9 ) ||
+       ( ( ! power ) && ( p[ l ][ t ] != 0 ) ) )
+    return( false );
    }
  for( Index n = 0 ; n < v.size() ; ++n )
   for( Index t = 0 ; t < v[ n ].size() ; ++t )
@@ -13374,6 +13384,110 @@ static void test_hydro_cost_without_datum( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* An arc has only the Variable that the data and the other one do not give:
+ * the turbine with the equality and the pump only the power, the spillway
+ * only the flow, the idle arc none. With ramps that never bind every arc has
+ * the flow, and the problem is the same: the two values are equal and the
+ * Solution of each Block is a feasible point of the other one. */
+
+static void test_hydro_one_variable( void )
+{
+ // two reservoirs; arcs: turbine 0 -> 1 (power 2 per unit of flow), pump
+ // 0 -> 1 (power 4), spillway 0 -> 1, idle arc 0 -> 1, turbine 1 -> sea with
+ // a piece that may produce less (no spillway), spillway 1 -> sea too small
+ auto data = []( bool ramps ) {
+  HUData d;
+  d.T = 3;
+  d.R = 2;
+  d.A = 6;
+  d.start = { 0 , 0 , 0 , 0 , 1 , 1 };
+  d.end = { 1 , 1 , 1 , 1 , 2 , 2 };
+  d.dn = { 1 , 0 , 1 , 0 , 0 , 0 };
+  d.exact = { 1 , 0 , 0 , 0 , 0 , 0 };
+  d.lin = { 2 , 4 , 0 , 1 , 3 , 0 };
+  for( Index t = 0 ; t < d.T ; ++t ) {
+   for( double x : { 0 , -5 , 0 , 0 , 0 , 0 } )
+    d.minF.push_back( x );
+   for( double x : { 10 , 0 , 50 , 0 , 8 , 1 } )
+    d.maxF.push_back( x );
+   for( double x : { 0 , -12 , 0 , 0 , 0 , 0 } )
+    d.minP.push_back( x );
+   for( double x : { 14 , 0 , 0 , 0 , 24 , 0 } )
+    d.maxP.push_back( x );
+   }
+  d.initV = { 20 , 2 };
+  d.maxV = { 21 , 21 , 21 , 9 , 9 , 9 };
+  d.inflows = { 6 , 12 , 0 , 1 , 0 , 3 };
+  if( ramps )
+   d.rampUp.assign( d.T * d.A , 1000 );
+  return( d );
+  };
+
+ std::string why;
+ std::unique_ptr< HydroUnitBlock > one( new_HU( data( false ) , why ) );
+ std::unique_ptr< HydroUnitBlock > both( new_HU( data( true ) , why ) );
+ if( ( ! one ) || ( ! both ) ) {
+  check( false , "hydro one Variable: throws " + why );
+  return;
+  }
+ generate_all( one.get() );
+ generate_all( both.get() );
+
+ const std::vector< bool > flow = { false , false , true , false , true ,
+				    true };
+ const std::vector< bool > power = { true , true , false , false , true ,
+				     false };
+ for( Index l = 0 ; l < flow.size() ; ++l ) {
+  const auto arc = "hydro one Variable, arc " + std::to_string( l ) + ": ";
+  check( ( one->get_flow_rate( l ) != nullptr ) == flow[ l ] ,
+	 arc + "the flow is there or not against the data" );
+  check( ( one->get_active_power( l ) != nullptr ) == power[ l ] ,
+	 arc + "the power is there or not against the data" );
+  check( both->get_flow_rate( l ) != nullptr ,
+	 arc + "no flow with the ramps" );
+  }
+
+ // the costs reach the arcs without power as well, where they do nothing
+ std::vector< double > cost = { -3 , -2 , 5 , 5 , -1 , 5 };
+ one->set_active_power_cost( Block::MF_dbl_sp( cost ) , Range( 0 , 6 ) );
+ both->set_active_power_cost( Block::MF_dbl_sp( cost ) , Range( 0 , 6 ) );
+
+ const auto sname = milp_solver();
+ if( sname.empty() )
+  return;
+
+ SimpleConfiguration< std::pair< double , int > > tol( { 1e-6 , 0 } );
+ auto solve = [ & ]( HydroUnitBlock * from , HydroUnitBlock * to ,
+		     const std::string & what ) {
+  auto slv = Solver::new_Solver( sname );
+  from->register_Solver( slv );
+  double v = std::nan( "" );
+  if( slv->compute() == Solver::kOK ) {
+   v = slv->get_var_value();
+   slv->get_var_solution();
+   std::unique_ptr< Solution > sol( from->get_Solution( nullptr , false ) );
+   sol->write( to );
+   check( to->is_feasible( false , &tol ) ,
+	  "hydro one Variable: the Solution " + what +
+	    " is not feasible in the other Block" );
+   for( Index l = 0 ; l < flow.size() ; ++l )
+    for( Index t = 0 ; t < 3 ; ++t )
+     check( close( from->get_flow_rate_value( l , t ) ,
+		   to->get_flow_rate_value( l , t ) ) ,
+	    "hydro one Variable: the Solution " + what + " changes a flow" );
+   }
+  from->unregister_Solver( slv , true );
+  return( v );
+  };
+
+ const auto v1 = solve( one.get() , both.get() , "without the Variable" );
+ const auto v2 = solve( both.get() , one.get() , "with all of them" );
+ check( ( v1 < -1 ) && close( v1 , v2 ) , "hydro one Variable: the value is " +
+					  str( v1 ) + " instead of " +
+					  str( v2 ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 /* A volume bound given alone is checked against the other one, absent and
  * hence 0: a positive MinVolumetric without MaxVolumetric (an empty
  * feasible set) and a negative MaxVolumetric are refused, a zero
@@ -22045,6 +22159,7 @@ int main( int argc , char ** argv )
   test_hydro_set_inflow_subset();
   test_hydro_initial_flow_absent();
   test_hydro_cost_without_datum();
+  test_hydro_one_variable();
   test_hydro_volume_bound_alone();
   test_single_value_costs();
   test_battery_design_ub();
