@@ -3,14 +3,14 @@
 #
 # The BlockConfig of a ThermalUnitBlock that selects the restricted DP
 # formulation with the Perspective Cuts (static_variables = 11 + DPRestr =
-# 524299), the one of TUBCfg-DP-PC.txt but for the formulation.
+# 8388619), the one of TUBCfg-DP-PC.txt but for the formulation.
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 *TUBCfg-DP-PC.txt +
 1  # number of slots that change
-static_variables SimpleConfiguration<int> 524299
+static_variables SimpleConfiguration<int> 8388619
 
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - END TUBCfg-DPRestr-PC.txt - - - - - - - - - - - -

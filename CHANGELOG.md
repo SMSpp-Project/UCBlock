@@ -147,7 +147,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decision, and `intMaxSol` 1, the default, keeps the Solver as it was
 
 - `ThermalUnitBlock` has the restricted DP formulation, the bit `DPRestr`
-  (524288) of the formulation int on top of the DP formulation (3): it
+  (8388608) of the formulation int on top of the DP formulation (3): it
   begins with the arcs of the path of the minimum commitment and
   of that of the unit always on (and, if no run out of the source of these
   is feasible, of the path by the first one that is, so that it is feasible

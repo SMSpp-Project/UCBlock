@@ -268,13 +268,15 @@ class ThermalUnitBlock : public UnitBlock
  /// read other bits of the same int leave it free [see NuclearUnitBlock]
  static constexpr int TRes = 262144;
 
- /// bit of the formulation int that makes the DP formulation restricted
+ /// bit 23 of the formulation int, that makes the DP formulation restricted
  /** The formulation begins with the arcs of two paths of the graph, that
   * of the minimum commitment and that of the unit always on, and
   * generate_dynamic_variables() adds those of the paths of the schedules
   * it is given, with their powers and their rows. The bit is not kept in
-  * AR; it requires the DP formulation. */
- static constexpr int DPRestr = 524288;
+  * AR; it requires the DP formulation. It is the first bit above those
+  * that NuclearUnitBlock reads in the same int (8 to 22), which leaves it
+  * free. */
+ static constexpr int DPRestr = 8388608;
 
  /// the "three binaries" (3bin) formulation is used
  static constexpr unsigned char tbinForm = 0;
@@ -581,7 +583,7 @@ class ThermalUnitBlock : public UnitBlock
   * only with the T formulation (an exception is thrown otherwise), puts
   * the spinning reserves in the rows of the T formulation that bound the
   * active power, which tightens the continuous relaxation and does not
-  * change the optimum; the bit 524288 (DPRestr), allowed only with the DP
+  * change the optimum; the bit 8388608 (DPRestr), allowed only with the DP
   * formulation (an exception is thrown otherwise), makes the DP
   * formulation restricted: its arc variables \f$ y_\pm^{hk} \f$, the
   * powers \f$ p_t^{hk} \f$, with PCuts the \f$ z_t^{hk} \f$, and the rows
