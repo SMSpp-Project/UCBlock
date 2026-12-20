@@ -74,9 +74,11 @@ namespace SMSpp_di_unipi_it
  * whoever uses it fills from the unit and then completes by finalize(),
  * which computes the sizes of the labels; its methods give the labels of
  * the states and the moves out of them, as in table (1) of
- * NuclearUnitRules.h. The ramps of the unit and its initial power are given
- * to the methods that need them, so that a user that keeps them up to date
- * by itself needs no reload of the rules. */
+ * NuclearUnitRules.h. The ramps of the steps and the initial power are
+ * given to the methods that need them; finalize() reads the ramps and the
+ * operational bounds too, to decide whether \f$ L^M \f$ may bind, and is
+ * called again when they change. The modulation ramps only enter the
+ * window of the stable move, and set_mod_ramps() changes them in place. */
 
 class NuclearRules
 {
@@ -94,6 +96,10 @@ class NuclearRules
 
  /// the label that forbids a shut-down or a restart
  static constexpr Index NO_LABEL = Index( -1 );
+
+ /// the absolute tolerance with which the rules, and the formulations that
+ /// follow them, compare powers (MW)
+ static constexpr double Eps = 1e-9;
 
  /// the bits of the tag of a move [see on_moves()]: a modulation step
  static constexpr int TagStep = 1;
@@ -145,6 +151,16 @@ class NuclearRules
  void finalize( void ) {
   const std::vector< double > none;
   finalize( none , none , none , none );
+  }
+
+ /// changes the modulation ramps to \p up and \p down, which the labels,
+ /// their sizes and their dominations do not depend on: only the windows
+ /// of the stable moves change, and whether one may be a deep decrease
+ void set_mod_ramps( const std::vector< double > & up ,
+                     const std::vector< double > & down ) {
+  mod_ramp_up = up;
+  mod_ramp_down = down;
+  set_stable_deep();
   }
 
  /// whether \f$ L^M \f$ may bind
@@ -358,10 +374,11 @@ class NuclearRules
    if( ( l.mode == 0 ) && ( l.c >= C ) && ( l.lk <= r ) )
     l.lk = 0;
    // two starts are at least tau^M instants apart, and the first comes
-   // after the wait; in the middle of a modulation the counter that
-   // cannot bind is kept at 1 if it counts it, which a stable label that
-   // starts one matches [see label_dominance()]
-   const Index w = ( l.mode == 0 ) ? wait() : 0;
+   // after the wait of a stable label, after the end and the lockout of a
+   // modulation in progress; in the middle of a modulation the counter
+   // that cannot bind is kept at 1 if it counts it, which a stable label
+   // that starts one matches [see label_dominance()]
+   const Index w = ( l.mode == 0 ) ? wait() : mod_lockout() + 1;
    const Index ms = ( r > w ) ? fits( r - w , mod_lockout() + 1 ) : 0;
    if( C - std::min( l.c , C ) >= ms )
     l.c = ( l.mode == 0 ) ? 0 : std::min( l.c , Index( 1 ) );
@@ -618,7 +635,7 @@ class NuclearRules
   * the window of a stable instant is intersected with. The fixed Variable
   * of the rules [see fix_mod] admit only the moves that agree with them; a
   * deep decrease is never fixed to 1, the users of the rules refusing that
-  * fixing [see NuclearUnitRules::load_fixings()]. */
+  * fixing [see NuclearUnitRules::load_extra_fixings()]. */
 
  template< class MV >
  void on_moves( Index t , Index lab , double ru , double rd ,
@@ -664,7 +681,12 @@ class NuclearRules
   // to [ lo , hi ], splitting it for the deep decrease if its window reaches
   // a decrease of the deep-decrease gradient; a window whose decrease does
   // not exceed the gradient is not split, its deep part being a decrease
-  // exactly equal to the gradient, which is not a deep decrease
+  // exactly equal to the gradient, which is not a deep decrease. The deep
+  // part is otherwise the closure of the deep decreases, a decrease of at
+  // least the gradient to at most the threshold, as in the rows (29)-(31)
+  // and (70) of NuclearUnitBlock: a move on its boundary (a range reduced
+  // to the threshold, a decrease equal to the gradient) is counted or not,
+  // whichever is cheaper
   auto emit = [ & ]( Label to , double w_up , double w_dn , int tag ,
                      double lo , double hi ) {
    if( newday )
@@ -679,7 +701,7 @@ class NuclearRules
    if( ( ! agree( fix_mod , tag & TagStep ) ) ||
        ( ! agree( fix_down , tag & TagDown ) ) )
     return;
-   if( ( ! deep ) || deep_had || ( w_dn <= deep_grad[ t ] + 1e-9 ) ) {
+   if( ( ! deep ) || deep_had || ( w_dn <= deep_grad[ t ] + Eps ) ) {
     mv.push_back( { on_code( to ) , w_up , w_dn , tcost( tag ) , lo , hi ,
                     tag } );
     return;
@@ -704,7 +726,7 @@ class NuclearRules
    mv.push_back( { on_code( to ) , wu_deep , w_dn , cost ,
                    std::max( lo , th ) , hi , tag } );
    // a decrease of at most the gradient (or an increase)
-   if( w_up >= - dg - 1e-9 )
+   if( w_up >= - dg - Eps )
     mv.push_back( { on_code( to ) , w_up , std::min( w_dn , dg ) , cost ,
                     lo , hi , tag } );
    };
@@ -886,15 +908,19 @@ class NuclearRules
   if( on_labels() <= MAX_DECODED )
    for( Index lab = 0 ; lab < on_labels() ; ++lab )
     f_on_dec.push_back( decode_on( lab ) );
-  // the window of a stable instant reaches a deep decrease somewhere: its
-  // decrease is at most the modulation ramp down, and one exactly equal to
-  // the gradient is not split [see on_moves()]; a fixing can only remove
-  // the deep decreases, a deep decrease fixed to 1 being refused
+  set_stable_deep();
+  }
+
+ /// whether the window of a stable instant reaches a deep decrease
+ /// somewhere: its decrease is at most the modulation ramp down, and one
+ /// exactly equal to the gradient is not split [see on_moves()]; a fixing
+ /// can only remove the deep decreases, a deep decrease fixed to 1 being
+ /// refused
+ void set_stable_deep( void ) {
   f_stable_deep = false;
   if( ! deep_thr.empty() )
    for( Index t = 0 ; t < time_horizon ; ++t )
-    if( mod_ramp_down.empty() ||
-        ( mod_ramp_down[ t ] > deep_grad[ t ] + 1e-9 ) ) {
+    if( mod_ramp_down[ t ] > deep_grad[ t ] + Eps ) {
      f_stable_deep = true;
      break;
      }
@@ -929,7 +955,7 @@ class NuclearRules
    }
   if( ( r > 0 ) && ( r < inf ) &&
       ( double( f_max_mod_length ) >=
-        std::floor( W / r * ( 1 + 1e-9 ) ) + 1 ) ) {
+        std::floor( W / r * ( 1 + Eps ) ) + 1 ) ) {
    f_len_binds = false;
    f_max_mod_length = 2;
    }

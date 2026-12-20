@@ -311,6 +311,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data, with which `gen-all-nc4`, `gen-nuclear`, `gen-nuclear-scaling` and
   `gen-nuclear-uc` still build the data byte for byte; the nuclear units
   keep their ramps.
+
+- `NuclearRules::canon()` takes the first start of a modulation after a
+  label in the middle of one as tau^M instants away (its end and its
+  lockout), not 0, when it reduces the counter of the modulations, and
+  documents the deep move as the closure of the deep decreases, as the rows
+  (29)-(31) and (70) are; the values are the same, and on the units of 48,
+  96 and 672 periods the states built are up to 0.33% fewer and the
+  instructions of six of them 0.12% fewer in all.
+- The rows `ReachRows` of the compact formulations of `NuclearUnitBlock`
+  compute the reach of the output once per start-up and once per instant,
+  over the tau^+ instants they need (`rules_reach_all()` with a length),
+  instead of once per pair of instants up to the end of the horizon, which
+  was O(T^2 tau^+); `rules_reach()` is gone. The rows are the same.
+- `NuclearUnitExtDPSolver` takes a change of the modulation ramps
+  (`NuclearUnitBlockMod::eSetModDP`, `eSetModDM`) in place
+  (`NuclearRules::set_mod_ramps()`) and solves again from scratch, instead
+  of loading the unit and the labels again: the labels and their
+  dominations do not depend on these ramps, only the windows of the stable
+  moves do (0.2% to 10% fewer instructions on three units with ten changes
+  of the ramps). `NuclearUnitDPSolver`, which builds its graph again
+  anyway, still reloads, which measured faster on one of them.
+- `ThermalUnitDPSolverBase::label_dominance()` is the only virtual method of
+  the domination of the labels, `label_dominates()` being
+  `label_dominance() == 1`; `refuse_fixed()` and `FixEps` are the one check
+  and the one tolerance of the fixings that `load_fixings()` and
+  `NuclearUnitRules::load_extra_fixings()` refuse, and `NuclearRules::Eps`
+  the one tolerance on the powers of the rules and of the formulations that
+  follow them.
+- The row delta_t <= d_t of (70) is written at every instant, with
+  right-hand side 1 where a stable instant may be a deep decrease, so that
+  the rows of the deep decreases do not change with the ramps but in their
+  coefficients and right-hand sides [see `ThermalUnitBlock::update_rows()`].
 - In the default formulation of the operating rules of `NuclearUnitBlock`
   the rows (14') of the starts of the downward modulations also have
   d_t <= sum_{h=t-L^M+1}^t s^-_h and s^-_t <= s^M_t, which tighten the
@@ -744,6 +776,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `NuclearUnitRules::f_can_stay`, always true since the modulation ramps are
+  nonnegative, and the branch of `NuclearRules` for no modulation ramp down
+
 - the commented-out `add_Modification()` and `guts_of_add_Modification()`
   of `NuclearUnitBlock`
 
@@ -766,6 +801,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NuclearUnitBlock::generate_abstract_variables()` checks the bits of the
+  formulation of the rules (`check_form_bits()`) before generating anything,
+  so that a combination it refuses leaves the `Block` as it was: before,
+  the variables of `ThermalUnitBlock` were generated and the `Block` taken
+  as generated. `is_feasible()` checks the rows (68), (68') and (70) too.
 - The dynamic programs of `NuclearUnitBlock` and its formulations on the
   label graph (F5, F6, F7) allowed, with `DeepDecreasesPerDay` at least 2,
   one deep decrease more than the limit in a day that ends with a run of
@@ -776,20 +816,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   formulation and the enumeration of every schedule; no instance of the
   data has such a day (the units of EDF, with 2 a day, have no deep stable
   instant and count the deep decreases once per modulation).
-- Where a deep decrease is counted once per downward modulation
-  (`DeepDecreaseCount` 1 and L^M > 1), every formulation of the operating
-  rules of `NuclearUnitBlock` is exact for costs of the rules of any sign,
-  which a decomposition writes in the `Objective`: the rows (68') bound h_t
-  from
-  below and forbid a second deep decrease in a downward modulation that has
-  had one, (70) has delta_t <= u_t and, where no stable instant is a deep
-  decrease, delta_t <= d_t, and the rows (14') of the default formulation
-  make s^-_t the start of a downward modulation (s^-_t <= d_t,
-  s^-_t <= 1 - d_{t-1}). Only the rows (31) of F1, F0, JZ and of the bit
-  `DeepByF1Rows`, with the deep decreases counted at every instant
-  (`DeepDecreaseCount` 0, or L^M = 1), still bound delta_t from below
-  alone (`check_rule_costs()`). The unit test compares eight formulations with
-  the enumeration under signed costs.
+- Every formulation of the operating rules of `NuclearUnitBlock` is exact
+  for costs of the rules of any sign, which a decomposition writes in the
+  `Objective`, whether a deep decrease is counted at every instant or once
+  per downward modulation: the rows (68') bound h_t from below and forbid a
+  second deep decrease in a downward modulation that has had one, the rows
+  (70) bound delta_t from above with the indicators of (29)-(31) also with
+  `DeepDecreaseCount` 0 (group `DeepBound_Nuclear`), and the rows (14') of
+  the default formulation make s^-_t the start of a downward modulation
+  (s^-_t <= d_t, s^-_t <= 1 - d_{t-1}). With a gradient of 0, F1, F1T, F0,
+  JZ and the bit `DeepByF1Rows` counted a deep decrease at a start-up at
+  the output 0 and at an upward step that leaves the output unchanged,
+  which no move of the dynamic programs has: (70) has
+  delta_t + m_t - d_t + v_t <= u_t in place of delta_t <= u_t. The unit
+  test compares eight formulations with the enumeration under signed
+  costs, with the gradient and the minimum power 0 too.
 - `NuclearUnitDPSolver` and `NuclearUnitExtDPSolver` read the operating
   rules under the read lock under which they read the thermal unit, through
   `ThermalUnitDPSolverBase::load_extra_parameters()` and

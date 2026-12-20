@@ -129,6 +129,7 @@ NuclearUnitBlock::~NuclearUnitBlock()
  Constraint::clear( DeepDropConst );
  Constraint::clear( DeepLowConst );
  Constraint::clear( DeepOnceConst );
+ Constraint::clear( DeepBoundConst );
  Constraint::clear( DownModStartLink );
  Constraint::clear( StartUpsPerWeekConst );
  Constraint::clear( DeepDecreasesPerDayConst );
@@ -391,10 +392,78 @@ void NuclearUnitBlock::check_data_consistency( void ) const
 
 /*--------------------------------------------------------------------------*/
 
+void NuclearUnitBlock::check_form_bits( int wf )
+{
+ static const std::string fn =
+                       "NuclearUnitBlock::generate_abstract_variables: ";
+ const int form = wf & RulesFormMsk;
+ if( form > JZForm )
+  throw( std::logic_error( fn + "unknown formulation of the operating rules " +
+                           std::to_string( form >> 8 ) ) );
+ const bool f1 = ( form == F1Form );
+ const bool compact = ( ! f1 ) && ( ! graph_form( form ) );
+ // F2A is F2 with a flow added, and so it is for the bits of F2
+ const bool f2 = ( form == F2Form ) || ( form == F2AForm );
+ // the formulations with the starts, the ends and the turn-off row
+ const bool layer = f2 || ( form == F0Form ) || ( form == F3aForm );
+ const int base = wf & FormMsk;
+ const bool net = ( base == ptForm ) || ( base == DPForm ) ||
+                  ( base == SUForm ) || ( base == SDForm ) ||
+                  ( base == SUSDForm );
+ const bool pcuts = wf & PCuts;
+ const bool window_cuts = wf & TightCuts;
+
+ if( ( wf & ( TightRules | TightRamp ) ) && ( ! f1 ) )
+  throw( std::logic_error( fn + "TightRules and TightRamp need F1" ) );
+ // TightCuts separates the tight rows of F1, and the window rows of F2, F3a
+ // and F2A
+ if( window_cuts && ( f1 ? ( ! ( wf & TightRules ) )
+                         : ( ! ( f2 || ( form == F3aForm ) ) ) ) )
+  throw( std::logic_error( fn + "TightCuts needs F1 with TightRules, or "
+                                "F2, F3a or F2A" ) );
+ if( ( wf & ( StartUpStabSingle | DeepByF1Rows | ReachRows ) ) &&
+     ( ! compact ) )
+  throw( std::logic_error( fn + "StartUpStabSingle, DeepByF1Rows and "
+                           "ReachRows need F0, F2, F3a, F4, F2A or JZ" ) );
+ if( ( wf & RunReach ) && ( ! net ) )
+  throw( std::logic_error( fn + "RunReach needs the pt, DP, SU, SD or SUSD "
+                                "formulation of the thermal part" ) );
+ if( ( wf & RunRules ) && ( ( form != F2Form ) || ( ! net ) ||
+                            ( base == ptForm ) ) )
+  throw( std::logic_error( fn + "RunRules needs F2 and the DP, SU, SD or "
+                                "SUSD formulation of the thermal part" ) );
+ if( ( wf & BandPersp ) && ( ! pcuts ) )
+  throw( std::logic_error( fn + "BandPersp needs the Perspective Cuts" ) );
+ if( ( wf & CasePersp ) && ( ! pcuts ) )
+  throw( std::logic_error( fn + "CasePersp needs the Perspective Cuts" ) );
+ if( ( wf & BandConfig ) && ( form != F2Form ) )
+  throw( std::logic_error( fn + "BandConfig needs F2" ) );
+ if( ( wf & CoupledStab ) && ( ! layer ) )
+  throw( std::logic_error( fn + "CoupledStab needs F0, F2, F3a or F2A" ) );
+ // the starts and the ends are integer at the integer points by the
+ // turn-off row, which the lazy constraints only give to the integer ones
+ if( ( wf & ContStartEnd ) && ( ( ! layer ) || window_cuts ) )
+  throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
+                                "and the rows of the stability written" ) );
+
+ }  // end( NuclearUnitBlock::check_form_bits )
+
+/*--------------------------------------------------------------------------*/
+
 void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
 
  if( variables_generated() )
   return; // variables have already been generated
+
+ // the formulation of the operating rules, from the same Configuration that
+ // selects that of the ThermalUnitBlock [see TightRules], each bit needing
+ // a formulation that has what it is written on: checked before anything is
+ // generated, so that a refused one leaves the Block as it was
+ if( ( ! stvv ) && f_BlockConfig )
+  stvv = f_BlockConfig->f_static_variables_Configuration;
+ const auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv );
+ if( sci )
+  check_form_bits( sci->f_value );
 
  // defined here inside:
  // - init_t = first instant in which commitment is free
@@ -404,11 +473,7 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
  // - v_shut_down[ f_time_horizon - init_t ]
  ThermalUnitBlock::generate_abstract_variables( stvv );
 
- // the formulation of the operating rules, from the same Configuration that
- // selects that of the ThermalUnitBlock [see TightRules]
- if( ( ! stvv ) && f_BlockConfig )
-  stvv = f_BlockConfig->f_static_variables_Configuration;
- if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) ) {
+ if( sci ) {
   const int wf = sci->f_value;
   f_tight_rules = wf & TightRules;
   f_tight_ramp = wf & TightRamp;
@@ -426,62 +491,15 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   f_cont_se = wf & ContStartEnd;
   }
 
- // each bit of the rules needs a formulation that has what it is written on
- // [see generate_abstract_constraints()]
- static const std::string fn =
-                       "NuclearUnitBlock::generate_abstract_variables: ";
- if( f_rules_form > JZForm )
-  throw( std::logic_error( fn + "unknown formulation of the operating rules " +
-                           std::to_string( f_rules_form >> 8 ) ) );
  const bool f1 = ( f_rules_form == F1Form );
  const bool compact = ( ! f1 ) && ( ! graph_form( f_rules_form ) );
- // F2A is F2 with a flow added, and so it is for the bits of F2
- const bool f2 = ( f_rules_form == F2Form ) || ( f_rules_form == F2AForm );
- // the formulations with the starts, the ends and the turn-off row
- const bool layer = f2 || ( f_rules_form == F0Form ) ||
-                    ( f_rules_form == F3aForm );
- const auto base = get_formulation();
- const bool net = ( base == ptForm ) || ( base == DPForm ) ||
-                  ( base == SUForm ) || ( base == SDForm ) ||
-                  ( base == SUSDForm );
-
- if( ( f_tight_rules || f_tight_ramp ) && ( ! f1 ) )
-  throw( std::logic_error( fn + "TightRules and TightRamp need F1" ) );
- // TightCuts separates the tight rows of F1, and the window rows of F2, F3a
- // and F2A
- if( f_window_cuts && ( f1 ? ( ! f_tight_rules )
-                           : ( ! ( f2 || ( f_rules_form == F3aForm ) ) ) ) )
-  throw( std::logic_error( fn + "TightCuts needs F1 with TightRules, or "
-                                "F2, F3a or F2A" ) );
+ // TightCuts separates the tight rows with F1, the window rows otherwise
  f_tight_cuts = f1 && f_window_cuts;
  if( f1 )
   f_window_cuts = false;
- if( ( f_stab_single || f_deep_f1 || f_reach ) && ( ! compact ) )
-  throw( std::logic_error( fn + "StartUpStabSingle, DeepByF1Rows and "
-                                "ReachRows need F0, F2, F3a, F4, F2A or JZ" ) );
  // F0 and JZ write the deep decreases by the rows of F1 only
  if( ( f_rules_form == F0Form ) || ( f_rules_form == JZForm ) )
   f_deep_f1 = true;
- if( f_run_reach && ( ! net ) )
-  throw( std::logic_error( fn + "RunReach needs the pt, DP, SU, SD or SUSD "
-                                "formulation of the thermal part" ) );
- if( f_run_rules && ( ( f_rules_form != F2Form ) || ( ! net ) ||
-                      ( base == ptForm ) ) )
-  throw( std::logic_error( fn + "RunRules needs F2 and the DP, SU, SD or "
-                                "SUSD formulation of the thermal part" ) );
- if( f_band_persp && ( ! has_perspective_cuts() ) )
-  throw( std::logic_error( fn + "BandPersp needs the Perspective Cuts" ) );
- if( f_case_persp && ( ! has_perspective_cuts() ) )
-  throw( std::logic_error( fn + "CasePersp needs the Perspective Cuts" ) );
- if( f_band_config && ( f_rules_form != F2Form ) )
-  throw( std::logic_error( fn + "BandConfig needs F2" ) );
- if( f_coupled_stab && ( ! layer ) )
-  throw( std::logic_error( fn + "CoupledStab needs F0, F2, F3a or F2A" ) );
- // the starts and the ends are integer at the integer points by the
- // turn-off row, which the lazy constraints only give to the integer ones
- if( f_cont_se && ( ( ! layer ) || f_window_cuts ) )
-  throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
-                                "and the rows of the stability written" ) );
 
  // Modulation Variable- - - - - - - - - - - - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -1524,6 +1542,7 @@ void NuclearUnitBlock::build_deep_rows_f1(
                          "DeepDecreasesPerDay_Nuclear" );
   }
 
+ build_deep_bound_rows();
  build_deep_once_rows();
 
  }  // end( NuclearUnitBlock::build_deep_rows_f1 )
@@ -1558,7 +1577,7 @@ void NuclearUnitBlock::build_deep_once_rows( void )
  // h_t <= dd_{t-1}, which makes the recursion redundant
  const Index L = std::max( f_max_modulation_length , Index( 2 ) );
  const bool has_s = ! v_mod_start_dn.empty();
- DeepOnceConst.reserve( 13 * T + 1 );
+ DeepOnceConst.reserve( 7 * T + 1 );
  row( { coeff_pair( & v_deep_done[ 0 ] , 1.0 ) } , -INF , 0 );
  for( Index t = 1 ; t < T ; ++t ) {
   ColVariable * h = & v_deep_done[ t ];
@@ -1605,56 +1624,88 @@ void NuclearUnitBlock::build_deep_once_rows( void )
        -INF , 1 );
   }
 
+ add_rows( DeepOnceConst , "DeepOnce_Nuclear" );
+
+ }  // end( NuclearUnitBlock::build_deep_once_rows )
+
+/*--------------------------------------------------------------------------*/
+
+void NuclearUnitBlock::build_deep_bound_rows( void )
+{
+ if( v_deep_drop.empty() )
+  return;
+
+ const Index T = f_time_horizon;
+ const double INF = Inf< double >();
+
+ auto row = [ & ]( LinearFunction::v_coeff_pair && cf , double lhs ,
+                   double rhs ) {
+  push_row( DeepBoundConst , std::move( cf ) , lhs , rhs );
+  };
+
  // with the indicators of (29)-(31), a deep decrease only where both of
  // its conditions hold, at least at their boundary: dd_t <= dd'_t ,
  // dd_t <= dd''_t , p_t <= pd_t dd''_t + P^mx_t ( 1 - dd''_t ) and
  // p_{t-1} - p_t >= Dd_t dd'_t - M_t ( 1 - dd'_t ), the increase of the
  // output being at most M_t = min{ P^mx_t , max{ D+_t , P^su_t } } by the
- // rows (3) and (1); so the deep decrease that (69) reads is one
- if( ! v_deep_drop.empty() ) {
-  const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
-  for( Index t = t0 ; t < T ; ++t ) {
-   const double pd = v_deep_threshold[ t ];
-   const double Dd = v_deep_gradient[ t ];
-   const double up = get_operational_max_power( t );
-   const double M = std::min( up , std::max( v_DeltaRampUp[ t ] ,
-                                             v_StartUpLimit[ t ] ) );
-   // where the ramp down does not exceed the gradient, no step of an on
-   // unit decreases the output by more than it, and the closure of the
-   // deep decreases is empty: dd_t <= 0 there, as in the split of F2 and
-   // as in the dynamic programs [see deep_once()], with their margin of
-   // 1e-9 [see NuclearRules::on_moves()]
-   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
-          coeff_pair( & v_deep_drop[ t ] ,
-                      ( Dd + 1e-9 < v_DeltaRampDown[ t ] ) ? -1.0 : 0.0 ) } ,
-        -INF , 0 );
-   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
-          coeff_pair( & v_deep_low[ t ] , -1.0 ) } , -INF , 0 );
-   // an off unit has no deep decrease, nor has a stable instant whose
-   // window does not decrease the output by more than the gradient (with
-   // the margin of the dynamic programs), where (32) is not written
-   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
-          coeff_pair( & v_commitment[ t ] , -1.0 ) } , -INF , 0 );
-   const double Dm = v_modulation_ramp_down[ t ];
-   if( ( std::min( v_DeltaRampDown[ t ] , Dm ) <= Dd + 1e-9 ) &&
-       ! ( f_tight_rules && ( Dd >= Dm ) ) )
-    row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
-           coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -INF , 0 );
-   row( { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
-          coeff_pair( & v_deep_low[ t ] , std::max( up - pd , 0.0 ) ) } ,
-        -INF , up );
-   LinearFunction::v_coeff_pair cf;
-   if( t )
-    cf.push_back( coeff_pair( & v_active_power[ t - 1 ] , 1.0 ) );
-   cf.push_back( coeff_pair( & v_active_power[ t ] , -1.0 ) );
-   cf.push_back( coeff_pair( & v_deep_drop[ t ] , - ( Dd + M ) ) );
-   row( std::move( cf ) , - M - ( t ? 0 : f_InitialPower ) , INF );
-   }
+ // rows (3) and (1); and only at an instant that stays on and is not an
+ // upward step, dd_t + m_t - d_t + v_t <= u_t, since a start-up and an
+ // upward step may leave the output unchanged, which a gradient of 0
+ // would take as a deep decrease. So delta_t is the deep decrease of the
+ // move, whether it is counted at every instant or once per modulation
+ const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
+ DeepBoundConst.reserve( 6 * T );
+ for( Index t = t0 ; t < T ; ++t ) {
+  const double pd = v_deep_threshold[ t ];
+  const double Dd = v_deep_gradient[ t ];
+  const double up = get_operational_max_power( t );
+  const double M = std::min( up , std::max( v_DeltaRampUp[ t ] ,
+                                            v_StartUpLimit[ t ] ) );
+  // where the ramp down does not exceed the gradient, no step of an on
+  // unit decreases the output by more than it, and the closure of the
+  // deep decreases is empty: dd_t <= 0 there, as in the split of F2 and
+  // as in the dynamic programs [see deep_once()], with their margin [see
+  // NuclearRules::on_moves()]; the rows depend on the data only by their
+  // coefficients and right-hand sides [see update_rows()]
+  const double eps = NuclearRules::Eps;
+  row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+         coeff_pair( & v_deep_drop[ t ] ,
+                     ( Dd + eps < v_DeltaRampDown[ t ] ) ? -1.0 : 0.0 ) } ,
+       -INF , 0 );
+  row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+         coeff_pair( & v_deep_low[ t ] , -1.0 ) } , -INF , 0 );
+  LinearFunction::v_coeff_pair cu = {
+   coeff_pair( & v_deep[ t ] , 1.0 ) ,
+   coeff_pair( & v_modulation[ t ] , 1.0 ) ,
+   coeff_pair( & v_modulation_down[ t ] , -1.0 ) };
+  if( t >= init_t )
+   cu.push_back( coeff_pair( & v_start_up[ t - init_t ] , 1.0 ) );
+  cu.push_back( coeff_pair( & v_commitment[ t ] , -1.0 ) );
+  row( std::move( cu ) , -INF , 0 );
+  // a stable instant whose window does not decrease the output by more
+  // than the gradient (with the margin of the dynamic programs) has no
+  // deep decrease, dd_t <= d_t, where (32) is not written (dd_t <= d_t + 1
+  // elsewhere)
+  const double Dm = v_modulation_ramp_down[ t ];
+  const bool no_stable = ( std::min( v_DeltaRampDown[ t ] , Dm ) <= Dd + eps )
+                         && ! ( f_tight_rules && ( Dd >= Dm ) );
+  row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
+         coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -INF ,
+       no_stable ? 0 : 1 );
+  row( { coeff_pair( & v_active_power[ t ] , 1.0 ) ,
+         coeff_pair( & v_deep_low[ t ] , std::max( up - pd , 0.0 ) ) } ,
+       -INF , up );
+  LinearFunction::v_coeff_pair cf;
+  if( t )
+   cf.push_back( coeff_pair( & v_active_power[ t - 1 ] , 1.0 ) );
+  cf.push_back( coeff_pair( & v_active_power[ t ] , -1.0 ) );
+  cf.push_back( coeff_pair( & v_deep_drop[ t ] , - ( Dd + M ) ) );
+  row( std::move( cf ) , - M - ( t ? 0 : f_InitialPower ) , INF );
   }
 
- add_rows( DeepOnceConst , "DeepOnce_Nuclear" );
+ add_rows( DeepBoundConst , "DeepBound_Nuclear" );
 
- }  // end( NuclearUnitBlock::build_deep_once_rows )
+ }  // end( NuclearUnitBlock::build_deep_bound_rows )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2450,6 +2501,8 @@ bool NuclearUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
    && RowConstraint::is_feasible( DeepDropConst , tol , rel_viol )
    && RowConstraint::is_feasible( DeepLinkConst , tol , rel_viol )
    && RowConstraint::is_feasible( DeepDownLink , tol , rel_viol )
+   && RowConstraint::is_feasible( DeepOnceConst , tol , rel_viol )
+   && RowConstraint::is_feasible( DeepBoundConst , tol , rel_viol )
    && RowConstraint::is_feasible( Nuclear_cuts , tol , rel_viol )
    && RowConstraint::is_feasible( v_form_rows , tol , rel_viol )
    && ColVariable::is_feasible( v_mod_start_up , tol )

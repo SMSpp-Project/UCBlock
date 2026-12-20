@@ -18266,10 +18266,7 @@ static void fold_rule_costs( NuclearUnitBlock * nub ,
  * decrease turns negative), and the unit is solved again: every Solver has
  * to give the value of the enumeration. The :MILPSolver has to give it too
  * on the formulations F1, F0, F2, F3a, F4, F5, F2A and JZ, with the costs
- * folded in the same way, save where a cost of a deep decrease is negative
- * and the deep decreases are counted at every instant (DeepDecreaseCount
- * 0, or modulations of one step) in F1, F0 and JZ, whose rows (31) only
- * bound delta_t from below [see NuclearUnitBlock::check_rule_costs()]. */
+ * folded in the same way [see NuclearUnitBlock::check_rule_costs()]. */
 
 static void check_signed_rule_costs( const NURules & d ,
                                      const std::vector< double > & cdn ,
@@ -18277,9 +18274,6 @@ static void check_signed_rule_costs( const NURules & d ,
                                      const std::vector< double > & csm ,
                                      const std::string & what )
 {
- const bool neg_dd = std::any_of( cdd.begin() , cdd.end() ,
-                                  []( double c ) { return( c < 0 ); } );
- const bool once = d.once && ( d.L > 1 );
  const double bf = brute_force_rules( d , cdn , cdd , csm );
 
  auto nub = new_rules_NU( d );
@@ -18312,17 +18306,13 @@ static void check_signed_rule_costs( const NURules & d ,
  const auto sname = milp_solver( false );
  if( sname.empty() )
   return;
- // the formulations, true for those that write the deep decreases by (31)
- static const std::vector< std::pair< std::string , bool > > forms = {
-  { "TUBCfg-T.txt" , true } , { "NUBCfg-T-F0.txt" , true } ,
-  { "NUBCfg-T-F2.txt" , false } , { "NUBCfg-T-F3a.txt" , false } ,
-  { "NUBCfg-T-F4.txt" , false } , { "NUBCfg-T-F5.txt" , false } ,
-  { "NUBCfg-T-F2A.txt" , false } , { "NUBCfg-T-JZ.txt" , true } };
+ static const std::vector< std::string > forms = {
+  "TUBCfg-T.txt" , "NUBCfg-T-F0.txt" , "NUBCfg-T-F2.txt" ,
+  "NUBCfg-T-F3a.txt" , "NUBCfg-T-F4.txt" , "NUBCfg-T-F5.txt" ,
+  "NUBCfg-T-F2A.txt" , "NUBCfg-T-JZ.txt" };
  // F2, F3a and F4 need a stability ramp down that is not a deep decrease
  const bool by_dir = ( d.mrd < 0 ) || ( d.mrd <= d.grad );
- for( const auto & [ form , f31 ] : forms ) {
-  if( f31 && neg_dd && ( ! once ) )
-   continue;
+ for( const auto & form : forms ) {
   if( ( ! by_dir ) && ( form != "TUBCfg-T.txt" ) &&
       ( form != "NUBCfg-T-F0.txt" ) && ( form != "NUBCfg-T-JZ.txt" ) &&
       ( form != "NUBCfg-T-F5.txt" ) )
@@ -18347,9 +18337,11 @@ static void check_signed_rule_costs( const NURules & d ,
  * decrease of 1, -10, which is the optimum, -310; a domination of the
  * modulation that has had its deep decrease over the one that has not
  * would give -301. The same unit with modulations of one step, where
- * DeepDecreaseCount 1 counts every deep decrease as 0 does, and the
- * formulations with the rows (31) are left out [see
- * check_signed_rule_costs()]. Then random data. */
+ * DeepDecreaseCount 1 counts every deep decrease as 0 does. A unit with a
+ * gradient of 0, off at 0, with MinPower 0 and a deep decrease worth 5 at
+ * 1: a start-up at 1 at the output 0 does not decrease it, nor does an
+ * upward step that leaves it unchanged, hence the optimum is 0 and not -5.
+ * Then random data, with the gradient and MinPower 0 now and then. */
 
 static void test_nuclear_signed_rule_costs( void )
 {
@@ -18383,11 +18375,38 @@ static void test_nuclear_signed_rule_costs( void )
                           { 0 , 100 , 100 } ,
                           "signed rule costs, one-step modulations" );
 
+ NURules z;
+ z.T = 2;
+ z.minP = 0;
+ z.maxP = 10;
+ z.ru = z.rd = 5;
+ z.su = z.sd = 10;
+ z.initUD = -1;
+ z.minDown = 2;
+ z.modT = 2;
+ z.initMod = 2;
+ z.mru = z.mrd = 2;
+ z.L = 2;
+ z.thr = 8;
+ z.grad = 0;
+ z.once = 1;
+ z.downc = z.dcost = z.scost = 1;
+ z.lin.assign( z.T , 0 );
+ z.cnst.assign( z.T , 0 );
+ z.suc.assign( z.T , 0 );
+ check( close( brute_force_rules( z , { 0 , 0 } , { 0 , -5 } , { 0 , 0 } ) ,
+               0 ) , "signed rule costs, gradient 0: the enumeration" );
+ check_signed_rule_costs( z , { 0 , 0 } , { 0 , -5 } , { 0 , 0 } ,
+                          "signed rule costs, gradient 0" );
+ z.once = 0;
+ check_signed_rule_costs( z , { 0 , 0 } , { 0 , -5 } , { 0 , 0 } ,
+                          "signed rule costs, gradient 0, every instant" );
+
  for( int i = 0 ; i < 60 ; ++i ) {
   rg.seed( 20261218 + unsigned( i ) );
   NURules d;
   d.T = rnd( 3 , 5 );
-  d.minP = 10;
+  d.minP = rnd( 0 , 3 ) ? 10 : 0;
   d.maxP = rnd( 16 , 20 );
   d.ru = rnd( 2 , 5 );
   d.rd = rnd( 2 , 5 );
@@ -18413,7 +18432,8 @@ static void test_nuclear_signed_rule_costs( void )
     d.V = 1;
    }
   d.thr = rnd( 12 , 18 );
-  d.grad = rnd( std::max( int( d.mrd ) , 1 ) , int( d.rd ) + 1 );
+  d.grad = rnd( 0 , 3 ) ? rnd( std::max( int( d.mrd ) , 1 ) , int( d.rd ) + 1 )
+                        : 0;
   d.once = ( i % 4 ) ? 1 : 0;
   // placeholders, so that the Objective has the three costs
   d.downc = d.dcost = d.scost = 1;
@@ -18434,6 +18454,53 @@ static void test_nuclear_signed_rule_costs( void )
                            std::to_string( i ) + " (" + describe( d ) +
                            ")" );
   }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The fixings that the dynamic programs refuse: a deep decrease fixed to 1,
+ * which their moves do not filter, and a fixed indicator of (29)-(31),
+ * start or end of a modulation, which the labels do not read. */
+
+static void test_nuclear_refused_fixings( void )
+{
+ NURules d;               // with the starts (a daily limit on the
+ d.T = 4;                 // modulations) and the ends (the bands) of the
+ d.L = 3;                 // modulations
+ d.day = 2;
+ d.C = 1;
+ d.bands = { 25 , 40 };
+ d.thr = 35;
+ d.grad = 4;
+ d.downc = d.dcost = d.scost = 1;
+ d.lin.assign( d.T , 1 );
+ d.cnst.assign( d.T , -60 );
+
+ using Get = ColVariable * ( NuclearUnitBlock::* )( void );
+ const std::vector< std::tuple< Get , double , std::string > > fixed = {
+  { & NuclearUnitBlock::get_deep_decrease , 1 , "a deep decrease to 1" } ,
+  { & NuclearUnitBlock::get_deep_drop , 0 , "a deep drop" } ,
+  { & NuclearUnitBlock::get_deep_low , 0 , "a deep low" } ,
+  { & NuclearUnitBlock::get_modulation_start , 0 , "a modulation start" } ,
+  { & NuclearUnitBlock::get_modulation_end , 0 , "a modulation end" } };
+ for( const auto & [ get , val , what ] : fixed )
+  for( const auto & sn : NUCLEAR_DP ) {
+   auto nub = new_rules_NU( d );
+   generate_from_file( nub , "TUBCfg-T.txt" );
+   auto x = ( nub->*get )();
+   check( x , "refusals: " + what + " Variable are there" );
+   if( x ) {
+    x[ 2 ].set_value( val );
+    x[ 2 ].is_fixed( true );
+    auto slv = new_DP( sn );
+    nub->register_Solver( slv );
+    bool refused = false;
+    try { slv->compute(); }
+    catch( std::logic_error & ) { refused = true; }
+    check( refused , "refusals: " + what + " fixed is refused by " + sn );
+    nub->unregister_Solver( slv , true );
+    }
+   delete nub;
+   }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -22537,6 +22604,7 @@ int main( int argc , char ** argv )
   test_nuclear_rule_costs_unordered();
   test_nuclear_rule_costs_negative();
   test_nuclear_signed_rule_costs();
+  test_nuclear_refused_fixings();
   test_nuclear_min_up_down_rules();
   test_reactive_injection_bounds_on();
   test_ac_no_angle_bounds();

@@ -52,13 +52,6 @@ void NuclearUnitRules< Algo >::load_extra_parameters( void )
  f_rules = std::move( r );
  f_rules.inf = TUEDPINF;
 
- f_can_stay = std::none_of( f_rules.mod_ramp_up.begin() ,
-                            f_rules.mod_ramp_up.end() ,
-                            []( double x ) { return( x < 0 ); } ) &&
-              std::none_of( f_rules.mod_ramp_down.begin() ,
-                            f_rules.mod_ramp_down.end() ,
-                            []( double x ) { return( x < 0 ); } );
-
  // whether L^M can bind, and hence the sizes of the labels, have been
  // computed by rules_of() on the operational bounds and the ramps of the
  // unit, which are those of the dynamic program
@@ -81,15 +74,24 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
    }
 
  if( auto tmod = memo_cast< NuclearUnitBlockMod * >( mod ) ) {
-  // a change in the modulation ramps changes the windows, and which labels
-  // can bind: reload everything
+  // the modulation ramps only change the windows of the stable moves, not
+  // the labels nor their dominations: ThermalUnitExtDPSolver is run again
+  // from scratch, the schedule of the previous run being no incumbent any
+  // more, while ThermalUnitDPSolver, which builds its graph again anyway,
+  // is reloaded
+  auto b = static_cast< NuclearUnitBlock * >( f_Block );
   if( ( tmod->type() == NuclearUnitBlockMod::eSetModDP ) ||
-      ( tmod->type() == NuclearUnitBlockMod::eSetModDM ) )
-   return( true );
+      ( tmod->type() == NuclearUnitBlockMod::eSetModDM ) ) {
+   if constexpr( ! std::is_same_v< Algo , ThermalUnitExtDPSolver > )
+    return( true );
+   f_rules.set_mod_ramps( b->get_modulation_ramp_up() ,
+                          b->get_modulation_ramp_down() );
+   this->invalidate( Algo::eHistory );
+   return( false );
+   }
   // the costs of the downward steps, of the deep decreases and of the
   // downward modulations are costs of the moves, as those of the power are
   // costs of the instants
-  auto b = static_cast< NuclearUnitBlock * >( f_Block );
   if( tmod->type() == NuclearUnitBlockMod::eSetModCost ) {
    f_rules.down_cost = b->get_down_modulation_cost();
    this->invalidate( Algo::eCosts );
@@ -136,8 +138,9 @@ void NuclearUnitRules< Algo >::load_extra_fixings( void )
   for( Index t = 0 ; t < time_horizon ; ++t )
    if( v[ t ].is_fixed() ) {
     const double val = v[ t ].get_value();
-    if( ( val < -1e-9 ) || ( val > 1 + 1e-9 ) ||
-        ( ( val > 1e-9 ) && ( val < 1 - 1e-9 ) ) )
+    const double eps = Algo::FixEps;
+    if( ( val < - eps ) || ( val > 1 + eps ) ||
+        ( ( val > eps ) && ( val < 1 - eps ) ) )
      throw( std::logic_error( this->classname() + "::load_extra_fixings: the "
       "fixed value of a Variable of the operating rules is not 0 or 1" ) );
     if( f.empty() )
@@ -153,13 +156,10 @@ void NuclearUnitRules< Algo >::load_extra_fixings( void )
  // fixings cannot be honored, save the structural ones at 0 of the first
  // instant of a unit initially off [see generate_abstract_variables()]
  auto refuse = [ & ]( const ColVariable * v , Index n , const char * name ) {
-  for( Index t = 0 ; v && ( t < n ) ; ++t )
-   if( v[ t ].is_fixed() &&
-       ( ! ( ( t == 0 ) && ( init_up_down_time <= 0 ) &&
- 	     ( std::abs( v[ t ].get_value() ) <= 1e-9 ) ) ) )
-    throw( std::logic_error( this->classname() +
-                             "::load_extra_fixings: fixed " + name +
-                             " Variable not supported (yet)" ) );
+  this->refuse_fixed( v , n , "load_extra_fixings" , name ,
+                      [ & ]( Index t , double val ) {
+                       return( ( t == 0 ) && ( init_up_down_time <= 0 ) &&
+                               ( std::abs( val ) <= Algo::FixEps ) ); } );
   };
  refuse( b->get_const_deep_drop() , time_horizon , "deep drop" );
  refuse( b->get_const_deep_low() , time_horizon , "deep low" );
@@ -168,11 +168,8 @@ void NuclearUnitRules< Algo >::load_extra_fixings( void )
  refuse( b->get_const_modulation_end() , time_horizon , "modulation end" );
  refuse( b->get_const_band() , 3 * time_horizon , "band" );
 
- // a deep decrease fixed to 1 is, in the rows of NuclearUnitBlock, the cost
- // and the count of one at that instant, whatever the unit does there (no
- // row bounds it from above, save (32) of the tight rules): it is not a
- // move of the DP, which only has the decreases that are deep, hence it is
- // refused rather than solved as a stricter problem
+ // a deep decrease fixed to 1 forces one at that instant, which the moves
+ // do not filter (they only honor its fixing to 0): it is refused
  if( std::any_of( f_rules.fix_deep.begin() , f_rules.fix_deep.end() ,
                   []( signed char f ) { return( f > 0 ); } ) )
   throw( std::logic_error( this->classname() + "::load_extra_fixings: a deep "
@@ -216,8 +213,6 @@ template< class Algo >
 bool NuclearUnitRules< Algo >::can_hold( Index t , Index lab ) const
 {
  if( f_last_forced > int( t ) )
-  return( false );
- if( ! f_can_stay )
   return( false );
  return( f_rules.on_label( lab ).mode == 0 );
  }

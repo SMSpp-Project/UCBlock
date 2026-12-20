@@ -390,13 +390,13 @@ void NuclearUnitBlock::generate_form_variables( void )
 
   // the split of the downward cases for the deep decreases, at the
   // instants with an on predecessor where a downward step may be deep, i.e.,
-  // where the ramp down exceeds the gradient by more than the margin 1e-9 of
-  // the dynamic programs [see NuclearRules::on_moves()]
+  // where the ramp down exceeds the gradient by more than the margin of the
+  // dynamic programs [see NuclearRules::on_moves()]
   v_split_t.clear();
   if( has_deep_decrease() && ( ! f_deep_f1 ) ) {
    const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
    for( Index t = t0 ; t < T ; ++t )
-    if( v_deep_gradient[ t ] + 1e-9 < v_DeltaRampDown[ t ] )
+    if( v_deep_gradient[ t ] + NuclearRules::Eps < v_DeltaRampDown[ t ] )
      v_split_t.push_back( t );
    const Index ns = v_split_t.size();
    // the full steps that are not deep and the small last steps are in
@@ -910,11 +910,14 @@ void NuclearUnitBlock::build_compact_rows( void )
  // p_t <= P^mx_t u_t - sum_h ( P^mx_t - psi_{h,t} ) v_h and the same in w
  if( f_reach ) {
   const int tp = int( std::max( f_MinUpTime , Index( 1 ) ) );
-  // the largest move from the stable state of lockout lk0 after the
-  // instant s0 to the instant s1, upwards or downwards, by the stability
-  // and full ramps and the modulations of at most L^M steps
-  auto reach = [ & ]( int s0 , int s1 , int lk0 , bool upw ) {
-   return( rules_reach( s0 , s1 , lk0 , upw ) );
+  // the largest moves upwards from the start-up at h, the first tau^+ - 1
+  // of them [see rules_reach_all()], one call per start-up
+  std::vector< std::vector< double > > Rup( iT );
+  auto rup = [ & ]( int h , int t ) {
+   auto & r = Rup[ h ];
+   if( r.empty() )
+    r = rules_reach_all( h , std::max( Bv - 1 , 0 ) , true , tp - 1 );
+   return( r[ t - h ] );
    };
   StagedRows g;
   for( int t = 0 ; t < iT ; ++t ) {
@@ -922,8 +925,7 @@ void NuclearUnitBlock::build_compact_rows( void )
    Ex a = p( t ) - up * u( t );
    bool any = false;
    for( int h = std::max( it0 , t - tp + 1 ) ; h <= t ; ++h ) {
-    const double psi = std::min( up , v_StartUpLimit[ h ] +
-                       reach( h , t , std::max( Bv - 1 , 0 ) , true ) );
+    const double psi = std::min( up , v_StartUpLimit[ h ] + rup( h , t ) );
     a.add( ( up - psi ) * v( h ) );
     any = true;
     }
@@ -931,10 +933,13 @@ void NuclearUnitBlock::build_compact_rows( void )
     row( g , std::move( a ) , -INF , 0 );
    Ex b = p( t ) - up * u( t );
    any = false;
+   // the largest moves downwards from t, towards the shut-downs at k
+   const std::vector< double > rdn = rules_reach_all( t , 0 , false ,
+                                                      tp - 1 );
    for( int k = std::max( it0 , t + 1 ) ; k <= std::min( iT - 1 , t + tp ) ;
         ++k ) {
     const double psi = std::min( up , v_ShutDownLimit[ k ] +
-                                      reach( t , k - 1 , 0 , false ) );
+                                      rdn[ k - 1 - t ] );
     b.add( ( up - psi ) * w( k ) );
     any = true;
     }
@@ -1979,9 +1984,11 @@ void NuclearUnitBlock::set_form_solution( void )
 /*--------------------------------------------------------------------------*/
 
 std::vector< double > NuclearUnitBlock::rules_reach_all( int s0 , int lk0 ,
-                                                         bool upw ) const
+                                                         bool upw ,
+                                                         int len ) const
 {
- const int iT = int( f_time_horizon );
+ const int iT = ( len < 0 ) ? int( f_time_horizon )
+                            : std::min( int( f_time_horizon ) , s0 + len + 1 );
  const int B = f_modulation_interval - 1;
  const Index L = std::max( f_max_modulation_length , Index( 1 ) );
  const int nl = std::max( B , lk0 ) + 1;
@@ -1993,11 +2000,13 @@ std::vector< double > NuclearUnitBlock::rules_reach_all( int s0 , int lk0 ,
  st[ lk0 ] = 0;
  std::vector< double > r( 1 , 0.0 );
  r.reserve( iT - s0 );
+ std::vector< double > ns( nl ) , nm( L + 1 );
  for( int s = s0 + 1 ; s < iT ; ++s ) {
   const double D = upw ? v_DeltaRampUp[ s ] : v_DeltaRampDown[ s ];
   const double DM = upw ? v_modulation_ramp_up[ s ]
                         : v_modulation_ramp_down[ s ];
-  std::vector< double > ns( nl , NEG ) , nm( L + 1 , NEG );
+  ns.assign( nl , NEG );
+  nm.assign( L + 1 , NEG );
   for( int l = 0 ; l < nl ; ++l ) {
    if( st[ l ] == NEG )
     continue;
@@ -2025,14 +2034,6 @@ std::vector< double > NuclearUnitBlock::rules_reach_all( int s0 , int lk0 ,
   r.push_back( m );
   }
  return( r );
- }
-
-/*--------------------------------------------------------------------------*/
-
-double NuclearUnitBlock::rules_reach( int s0 , int s1 , int lk0 ,
-                                      bool upw ) const
-{
- return( rules_reach_all( s0 , lk0 , upw )[ s1 - s0 ] );
  }
 
 /*--------------------------------------------------------------------------*/

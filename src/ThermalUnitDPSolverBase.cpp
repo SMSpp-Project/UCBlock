@@ -2931,16 +2931,14 @@ void ThermalUnitDPSolverBase::load_fixings( void )
  // enforces anyway
  auto refuse = [ & ]( const ColVariable * v , Index n , const char * name ,
 		      auto && structural ) {
-  for( Index t = 0 ; v && ( t < n ) ; ++t )
-   if( v[ t ].is_fixed() && ( ! structural( t , v[ t ].get_value() ) ) )
-    throw( std::logic_error( classname() + "::load_fixings: fixed " + name +
-                             " Variable not supported (yet)" ) );
+  refuse_fixed( v , n , "load_fixings" , name , structural );
   };
 
  const bool init_on = init_up_down_time > 0;
+ auto zero = []( double val ) { return( std::abs( val ) <= FixEps ); };
  auto never = []( Index , double ) { return( false ); };
  auto pre_horizon_zero = [ & ]( Index t , double val ) {
-  return( ( ! init_on ) && ( t < t_init ) && ( val == 0 ) );
+  return( ( ! init_on ) && ( t < t_init ) && zero( val ) );
   };
 
  const Index nsd = time_horizon > t_init ? time_horizon - t_init : 0;
@@ -2954,10 +2952,10 @@ void ThermalUnitDPSolverBase::load_fixings( void )
 	 "secondary reserve" , pre_horizon_zero );
  refuse( b->get_start_up() , nsd , "start-up" ,
 	 [ & ]( Index k , double val ) {
-	  return( init_on && ( k < min_down_time ) && ( val == 0 ) ); } );
+	  return( init_on && ( k < min_down_time ) && zero( val ) ); } );
  refuse( b->get_shut_down() , nsd , "shut-down" ,
 	 [ & ]( Index k , double val ) {
-	  return( ( ! init_on ) && ( k < min_up_time ) && ( val == 0 ) ); } );
+	  return( ( ! init_on ) && ( k < min_up_time ) && zero( val ) ); } );
 
  // nor can a fixing of a Variable of an extended formulation be honoured,
  // and ThermalUnitBlock makes none

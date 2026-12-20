@@ -280,9 +280,9 @@
  * moves cost at least the smallest of 0 and of the sums of \f$ c^-_t \f$
  * with \f$ c^{dd}_t \f$ and \f$ c^{s-}_t \f$, or of \f$ c^{dd}_t \f$ alone
  * [see min_move_cost()], and a state can keep its output to the end if
- * its mode is \f$ \mathrm{st} \f$, the window of the stable move contains 0
- * at all the instants and no Variable of the rules is fixed to 1 after it
- * [see can_hold()], the stable move keeping the output in its band.
+ * its mode is \f$ \mathrm{st} \f$ and no Variable of the rules is fixed
+ * to 1 after it [see can_hold()], the stable move keeping the output in its
+ * band (its window contains 0, the modulation ramps being nonnegative).
  *
  * <b>Exactness.</b> Move by move, (1) and the rules on the start-ups, the
  * shut-downs and the idle instants are the rows of NuclearUnitBlock at a
@@ -290,11 +290,7 @@
  * piecewise quadratic functions. Hence, the value of the dynamic program is
  * the optimal value of the rows of NuclearUnitBlock, with the exceptions of
  * ThermalUnitDPSolverBase.h (a ReferenceSchedule, which it refuses), for
- * costs of the rules of any sign, save a negative cost of a deep decrease
- * counted at every instant (DeepDecreaseCount 0, or \f$ L^M = 1 \f$) in
- * the formulations whose rows (31) bound
- * \f$ \delta_t \f$ only from below, which then have a lower optimum [see
- * NuclearUnitBlock::check_rule_costs()].
+ * costs of the rules of any sign [see NuclearUnitBlock::check_rule_costs()].
  * Furthermore, the rule on the extreme bands at the end of the horizon is
  * also written as rows of NuclearUnitBlock, and therefore its abstract
  * representation and these solvers have the same optimal value there too.
@@ -527,10 +523,6 @@ class NuclearUnitRules : public Algo
                                  std::pair< double , double > > > & ls )
   const override { f_rules.start_labels( t , e , ls ); }
 
- bool label_dominates( Index a , Index b ) const override {
-  return( f_rules.label_dominates( a , b ) );
-  }
-
  int label_dominance( Index a , Index b ) const override {
   return( f_rules.label_dominance( a , b ) );
   }
@@ -570,9 +562,6 @@ class NuclearUnitRules : public Algo
  /// the last instant at which a Variable of the rules is fixed to 1 [see
  /// NuclearRules::on_forced()], -1 if there is none
  int f_last_forced{ -1 };
-
- /// true if the window of the stable move contains 0 at every instant
- bool f_can_stay{ true };
 
 /*--------------------------------------------------------------------------*/
 

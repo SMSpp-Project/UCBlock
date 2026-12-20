@@ -417,6 +417,23 @@ class ThermalUnitDPSolverBase : public Solver
  /// fixings may need them [see forced_on()]; nothing here
  virtual void load_extra_fixings( void ) {}
 
+ /// the tolerance within which a fixed value is taken as 0 or 1
+ static constexpr double FixEps = 1e-9;
+
+ /// throws std::logic_error, with the message beginning with the method
+ /// \p who, if one of the \p n Variable from \p v is fixed and
+ /// \p structural( t , value ) is false for it, i.e., if it is not one of
+ /// the fixings of the initial conditions that the DP enforces anyway;
+ /// \p name says what the Variable are
+ template< class F >
+ void refuse_fixed( const ColVariable * v , Index n , const char * who ,
+                    const char * name , F && structural ) const {
+  for( Index t = 0 ; v && ( t < n ) ; ++t )
+   if( v[ t ].is_fixed() && ( ! structural( t , v[ t ].get_value() ) ) )
+    throw( std::logic_error( classname() + "::" + who + ": fixed " + name +
+                             " Variable not supported (yet)" ) );
+  }
+
  /// true if the rules of a derived unit need it on at \p t
  /** E.g., because a Variable that implies the commitment is fixed to 1 at
   * \p t; load_fixings() then takes the commitment as fixed ON there. The
@@ -1609,13 +1626,16 @@ class ThermalUnitDPSolverBase : public Solver
    ls.push_back( { lab , { - TUEDPINF , TUEDPINF } } );
   }
 
- /// true if label \p a is at least as good as label \p b for the future
+ /// true if label \p a is at least as good as label \p b for the future,
+ /// i.e., if label_dominance( \p a , \p b ) is 1
  /** An on-state with label \p a can then take at least all the moves, the
   * start-ups after a shut-down and the shut-downs an on-state with label
   * \p b can, now and later, landing in labels that are again at least as
   * good, which is what allows the former to prune the latter when its value
   * function is pointwise not larger [see ThermalUnitExtDPSolver]. */
- virtual bool label_dominates( Index a , Index b ) const { return( true ); }
+ bool label_dominates( Index a , Index b ) const {
+  return( label_dominance( a , b ) == 1 );
+  }
 
  /// how label \p a dominates label \p b: 0 not, 1 as label_dominates(),
  /// 2 up to the offset label_offset()
@@ -1623,10 +1643,8 @@ class ThermalUnitDPSolverBase : public Solver
   * \f$ t \f$ does what one with label \p b does at the price of an extra
   * cost of label_offset( \f$ t \f$ ) at most, so that it prunes it where its
   * value function plus that offset is not larger [see prune_states()];
-  * 0 otherwise. The default has no offset. */
- virtual int label_dominance( Index a , Index b ) const {
-  return( label_dominates( a , b ) ? 1 : 0 );
-  }
+  * 0 otherwise. The default, with no labels, is 1. */
+ virtual int label_dominance( Index a , Index b ) const { return( 1 ); }
 
  /// the offset of the domination 2 of label_dominance() among the states
  /// of the instant \p t, i.e., for the moves into \p t + 1

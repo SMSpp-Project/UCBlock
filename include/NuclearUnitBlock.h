@@ -1201,34 +1201,40 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * i.e., a modulation that continues at \f$ t \f$ and has had its deep
  * decrease does not count another one, so that \f$ h_t \f$ is the deep
  * decrease done and \f$ \delta_t \f$ the one counted whatever the sign of
- * its cost. Since \f$ \delta_{t-1} \f$ enables \f$ h_t \f$, it is bounded
- * from above by the conditions it stands for, at least at their boundary
- * (in the same group)
+ * its cost.
+ *
+ * With the rows (29)-(31), \f$ \delta_t \f$ is also bounded from above by
+ * the conditions it stands for, at least at their boundary, for
+ * \f$ t \geq t^\delta \f$ ("DeepBound_Nuclear")
  * \f[
  *   \delta_t \leq \kappa_t \delta'_t , \quad \delta_t \leq \delta''_t ,
  *   \quad p^{ac}_t \leq \tilde p_t \delta''_t + P^{mx}_t ( 1 - \delta''_t
  *   ) , \quad p^{ac}_{t-1} - p^{ac}_t \geq \tilde\Delta_t \delta'_t -
- *   M_t ( 1 - \delta'_t ) , \quad \delta_t \leq u_t , \tag{70}
+ *   M_t ( 1 - \delta'_t ) , \quad \delta_t + m_t - d_t + v_t \leq u_t ,
+ *   \tag{70}
  * \f]
- * written with the rows (29)-(31), where \f$ M_t = \min\{ P^{mx}_t ,
- * \max\{ \Delta^+_t , P^{su}_t \} \} \f$ bounds the increase of the output
- * by (3) and (1), and \f$ \kappa_t = 1 \f$ if \f$ \tilde\Delta_t <
- * \Delta^-_t \f$ and 0 otherwise: where the ramp down does not exceed the
- * gradient no step of an on unit is strictly deep, the closure of the deep
- * decreases is empty [see deserialize()], and the boundary of the rows
- * (29)-(31) would let a step of exactly the gradient count as the deep
- * decrease of its modulation; for the same reason \f$ \delta_t \leq d_t
- * \f$ where \f$ \min\{ \Delta^-_t , \Delta^{M-}_t \} \leq \tilde\Delta_t
- * \f$ (a stable instant is not a deep decrease there), unless (32) is
- * written. In the split of the downward cases of
- * F2, F3a, F4 and F2A the row \f$ \delta_t = \phi^d_t + g^d_t \f$ of (43)
- * becomes \f$ \phi^d_t + g^d_t - h_t \leq \delta_t \leq \phi^d_t + g^d_t
- * \f$ (69), with the rows (68) and (68'). Hence, where a deep decrease is
- * counted once per downward modulation [see deep_once()], every
- * formulation of the rules is exact for costs of the rules of any sign;
- * where it is counted at every instant (DeepDecreaseCount 0, or
- * \f$ L^M = 1 \f$), all but those with the rows (31) are [see
- * check_rule_costs()].
+ * where \f$ M_t = \min\{ P^{mx}_t , \max\{ \Delta^+_t , P^{su}_t \} \}
+ * \f$ bounds the increase of the output by (3) and (1), and \f$ \kappa_t =
+ * 1 \f$ if \f$ \tilde\Delta_t < \Delta^-_t \f$ and 0 otherwise: where the
+ * ramp down does not exceed the gradient no step of an on unit is strictly
+ * deep, the closure of the deep decreases is empty [see deserialize()],
+ * and the boundary of the rows (29)-(31) would let a step of exactly the
+ * gradient be a deep decrease. The last row says that a deep decrease is
+ * a move of an instant that stays on and is not an upward step (the term
+ * \f$ v_t \f$ is absent for \f$ t < t_0 \f$), which the gradient does not
+ * say when it is 0: a start-up, or an upward step, may leave the output
+ * unchanged. For the same reason \f$ \delta_t \leq d_t \f$ where
+ * \f$ \min\{ \Delta^-_t , \Delta^{M-}_t \} \leq \tilde\Delta_t \f$ (a
+ * stable instant is not a deep decrease there), unless (32) is written
+ * (elsewhere the row is \f$ \delta_t \leq d_t + 1 \f$, so that a change of
+ * the ramps only changes its right-hand side). In the split of the
+ * downward cases of F2, F3a, F4 and F2A the row
+ * \f$ \delta_t = \phi^d_t + g^d_t \f$ of (43) becomes \f$ \phi^d_t + g^d_t
+ * - h_t \leq \delta_t \leq \phi^d_t + g^d_t \f$ (69), with the rows (68)
+ * and (68'). Hence, \f$ \delta_t \f$ is the deep decrease of the move,
+ * and every formulation of the rules is exact for costs of the rules of
+ * any sign, whether a deep decrease is counted at every instant or once
+ * per downward modulation.
  *
  * The rows above are the default formulation F1 of the operating rules,
  * F1T with the bits TightRules, TightRamp and TightCuts, which concern it
@@ -2413,16 +2419,24 @@ class NuclearUnitBlock : public ThermalUnitBlock
  void build_deep_rows_f1( const std::vector< std::pair< Index , Index > > &
                           days );
 
+ /// throws std::logic_error if a bit of the formulation \p wf of the rules
+ /// needs a formulation that \p wf does not select [see
+ /// generate_abstract_variables()]
+ static void check_form_bits( int wf );
+
  /// the days, as [ first , past-the-end ) intervals of instants
  std::vector< std::pair< Index , Index > > day_ranges( void ) const;
 
  /// the weeks, as [ first , past-the-end ) intervals of instants
  std::vector< std::pair< Index , Index > > week_ranges( void ) const;
 
- /// the rows (68), (68'), (69) of the deep decrease done in a downward
- /// modulation and, with the indicators of (29)-(31), the rows (70) [see
- /// deep_once()]
+ /// the rows (68), (68') of the deep decrease done in a downward
+ /// modulation [see deep_once()]
  void build_deep_once_rows( void );
+
+ /// the rows (70), which bound the deep decreases from above with the
+ /// indicators of (29)-(31)
+ void build_deep_bound_rows( void );
 
  /// the weekly limits on the start-ups of the rules that have no labels
  /// of them, as rows on \f$ v_t \f$ in StartUpsPerWeekConst
@@ -2451,16 +2465,15 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// set_form_solution()]
  void set_copy_solution( void );
 
- /// the largest move of the output that the rules allow from \p s0 to
- /// \p s1, upwards if \p upw and downwards otherwise, from a stable state
- /// at \p s0 whose next \p lk0 instants can have no step (the full and the
- /// stability ramps, the stability and the longest modulation; not the
- /// daily limits, nor the bands, which can only make it smaller)
- double rules_reach( int s0 , int s1 , int lk0 , bool upw ) const;
-
- /// the largest moves of rules_reach() from \p s0 to every instant: the
- /// entry \p j is the one to \p s0 + \p j , j = 0 , ... , T - 1 - \p s0
- std::vector< double > rules_reach_all( int s0 , int lk0 , bool upw ) const;
+ /// the largest moves of the output that the rules allow from \p s0 to
+ /// every later instant, upwards if \p upw and downwards otherwise, from a
+ /// stable state at \p s0 whose next \p lk0 instants can have no step (the
+ /// full and the stability ramps, the stability and the longest modulation;
+ /// not the daily limits, nor the bands, which can only make them smaller):
+ /// the entry \p j is the one to \p s0 + \p j, j = 0 , ... , \p len (to
+ /// T - 1 if \p len < 0 or the horizon ends before)
+ std::vector< double > rules_reach_all( int s0 , int lk0 , bool upw ,
+                                        int len = -1 ) const;
 
  /// the next group of rows of the formulations of the rules but the default
  /// one: a new one while the rows are generated, the same one again while
@@ -2631,13 +2644,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * objective_tail_change()]: a decomposition (a Lagrangian dual, a
   * proximal heuristic) writes the prices of its linking rows there, which
   * may make it negative. The dynamic programs pay it only at the moves,
-  * and so do the rows of every formulation, save the rows (31) where the
-  * deep decreases are counted at every instant (DeepDecreaseCount 0, or
-  * \f$ L^M = 1 \f$, i.e., not deep_once()), in F1, F0, JZ and with the
-  * bit DeepByF1Rows, which bound \f$ \delta_t \f$ only from below: a
-  * negative cost of a
-  * deep decrease sets it to 1 at every instant there, and their optimum
-  * is then lower than that of the dynamic programs. */
+  * and so do the rows of every formulation [see (70) in
+  * generate_abstract_constraints()]. */
 
  static void check_rule_costs( MF_dbl_sp values , Index n ,
                                const std::string & who );
@@ -3041,8 +3049,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// the start of a downward modulation, s^-_t >= d_t - d_{t-1} (F1)
  std::vector< FRowConstraint > DownModStartLink;
 
- /// the deep decrease done in the downward modulation, (68)-(70)
+ /// the deep decrease done in the downward modulation, (68) and (68')
  std::vector< FRowConstraint > DeepOnceConst;
+
+ /// the deep decreases bounded from above, (70)
+ std::vector< FRowConstraint > DeepBoundConst;
 
  /// the definition of the deep decreases
  std::vector< FRowConstraint > DeepLowConst;
