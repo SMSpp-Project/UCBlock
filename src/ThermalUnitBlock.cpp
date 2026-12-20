@@ -5583,6 +5583,11 @@ ThermalUnitBlock::start_up_tier_objective(
  std::vector< std::pair< ColVariable * , double > > ret;
  if( ! objective_generated() )
   return( ret );
+ if( f_su_fold && ( kappa.back() != v_StartUpTierCost.back() ) )
+  throw( std::invalid_argument( "ThermalUnitBlock::start_up_tier_objective: "
+                                "in 3bin and T the cost of the last start-up "
+                                "tier is on the start-up variables, and it "
+                                "changes only by set_startup_tier_costs()" ) );
  ret.reserve( v_tier_terms.size() );
  for( const auto & tt : v_tier_terms )
   ret.push_back( std::make_pair( tt.var , tier_coef( tt , kappa ) ) );

@@ -22543,6 +22543,20 @@ static void test_startup_tiers( void )
   tub->set_startup_tier_costs( Block::MF_dbl_sp( k1 ) , Range( 0 , 2 ) );
   solve( -195 , "tiers ( 2 , 3 ) by the setter" );
 
+  // the last tier, on the start-up variables in 3bin and T, is refused
+  // there through the Objective
+  const std::vector< double > k3 = { 1 , 4 };
+  bool refused = false;
+  try {
+   tub->start_up_tier_objective( k3 );
+   }
+  catch( std::invalid_argument & ) {
+   refused = true;
+   }
+  check( refused == ( ( wf & 7 ) <= 1 ) ,
+         what + ": the cost of the last tier through the Objective " +
+         ( refused ? "refused" : "accepted" ) );
+
   const std::vector< double > k2 = { 1 , 3 };
   auto of = static_cast< DQuadFunction * >(
    static_cast< FRealObjective * >( tub->get_objective() )->get_function() );

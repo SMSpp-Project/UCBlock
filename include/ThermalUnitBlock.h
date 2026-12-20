@@ -251,7 +251,11 @@ namespace SMSpp_di_unipi_it
  * \f$ W_s \f$ of the tier and \f$ \sum_s \eta^s_t \leq v_t \f$, fewer
  * variables and a weaker relaxation. Both are exact because the costs are
  * nondecreasing in the delay; the shut-down of a unit off before the horizon
- * is at \f$ \tau_0 \f$ (see "InitUpDownTime").
+ * is at \f$ \tau_0 \f$ (see "InitUpDownTime"). The relaxation does not
+ * tell the time of a MILP solver: on a NuclearUnitBlock of 48 instants with
+ * the default rows of its rules, T with the matching variables and no
+ * Perspective Cuts took Gurobi over 100 seconds, against a few with
+ * SUTypes or with PCuts.
  *
  * Several features of a thermal unit are not represented, and we list them
  * here once. (i) Only the separable convex quadratic function of
@@ -2129,9 +2133,11 @@ class ThermalUnitBlock : public UnitBlock
   * coefficients that set_startup_tier_costs() writes for the costs \p kappa
   * (the arcs of the off runs, or the matching variables or the indicators,
   * see the class documentation), so that a change of the costs can also be
-  * made through the Objective, all the Variable of a tier changing alike;
-  * in 3bin and T the cost of the last tier is also on the start-up
-  * variables, and it cannot change in this way. */
+  * made through the Objective, all the Variable of a tier changing alike.
+  * In 3bin and T the cost of the last tier is on the start-up variables,
+  * whose coefficients a change through the Objective gives to StartUpCost:
+  * there std::invalid_argument is thrown if the last cost in \p kappa is
+  * not the current one, which only set_startup_tier_costs() can change. */
 
  std::vector< std::pair< ColVariable * , double > > start_up_tier_objective(
                                   const std::vector< double > & kappa ) const;
