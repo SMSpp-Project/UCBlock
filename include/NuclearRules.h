@@ -95,6 +95,18 @@ class NuclearRules
  /// the label that forbids a shut-down or a restart
  static constexpr Index NO_LABEL = Index( -1 );
 
+ /// the bits of the tag of a move [see on_moves()]: a modulation step
+ static constexpr int TagStep = 1;
+ static constexpr int TagDown = 2;   ///< a downward step
+ static constexpr int TagDeep = 4;   ///< a deep decrease, counted and paid
+ static constexpr int TagFirst = 8;  ///< the first step of a modulation
+
+ /// true if the tag \p tag of a move [see on_moves()] has the bit \p bit,
+ /// false for the tag -1 of no move
+ static bool has_tag( int tag , int bit ) {
+  return( ( tag >= 0 ) && ( tag & bit ) );
+  }
+
 /*-------------------------------- TYPES -----------------------------------*/
 
  /// a label, decoded: the mode \f$ \varpi \f$ (0 stable, 1 up, 2 down),
@@ -152,7 +164,19 @@ class NuclearRules
 
  /// number of distinct labels of the off-states
  Index off_labels( void ) const {
-  return( ( lockout_max() + 1 ) * nc * na * nv * nw );
+  return( off_lockouts() * nc * na * nv * nw );
+  }
+
+ /// the lockouts of an off-label that a restart tells apart
+ /** A restart turns the lockout \f$ n^{lk} \f$ of an off-label into
+  * \f$ \max\{ n^{lk} - 1 , \tau^v - 1 \} \f$ [see start_label()], and the
+  * idle instants decrease it: all the lockouts up to
+  * \f$ \max\{ \tau^v , 1 \} \f$ have the same continuations, and the
+  * off-labels keep them as 0, those above as themselves. */
+
+ Index off_lockouts( void ) const {
+  const Index m = off_merged();
+  return( lockout_max() > m ? lockout_max() - m + 1 : 1 );
   }
 
  /// the lockout a modulation leaves behind, \f$ \tau^M - 1 \f$
@@ -204,10 +228,12 @@ class NuclearRules
   }
 
  /// encode an off-label (always stable, and with no band, an off unit
- /// having no output)
+ /// having no output), the lockouts that a restart does not tell apart
+ /// merged [see off_lockouts()]
  Index off_code( const Label & l ) const {
-  return( l.lk + ( lockout_max() + 1 ) *
-                 ( l.c + nc * ( l.a + na * ( l.s + nv * l.w ) ) ) );
+  const Index m = off_merged();
+  return( ( l.lk > m ? l.lk - m : 0 ) + off_lockouts() *
+          ( l.c + nc * ( l.a + na * ( l.s + nv * l.w ) ) ) );
   }
 
  /// the counters part of a label
@@ -215,8 +241,15 @@ class NuclearRules
   return( l.b + nband * ( l.c + nc * ( l.a + na * ( l.s + nv * l.w ) ) ) );
   }
 
- /// decode an on-label
+ /// decode an on-label, from the table of finalize() if there is one
  Label on_label( Index lab ) const {
+  if( lab < f_on_dec.size() )
+   return( f_on_dec[ lab ] );
+  return( decode_on( lab ) );
+  }
+
+ /// decode an on-label by its code
+ Label decode_on( Index lab ) const {
   Label l;
   Index core = lab % ncore;
   Index cnt = lab / ncore;
@@ -243,12 +276,14 @@ class NuclearRules
   return( l );
   }
 
- /// decode an off-label
+ /// decode an off-label, the merged lockouts as 0
  Label off_label( Index e ) const {
   Label l;
-  const Index L = lockout_max() + 1;
+  const Index L = off_lockouts();
   l.mode = 0;
   l.lk = e % L;
+  if( l.lk )
+   l.lk += off_merged();
   Index cnt = e / L;
   l.b = 0;
   l.c = cnt % nc;
@@ -261,10 +296,11 @@ class NuclearRules
   }
 
 
- /// the canonical form of a label entering t1
+ /// the canonical form of a label entering t1, of an off-state if \p off
  /** The counter of the deep decreases is set to 0 when its limit can no
   * longer bind in the day of \p t1: when it leaves room for one deep
-  * decrease at each instant left, or when no deep decrease can happen any
+  * decrease at each instant left (but the first one, for an off-state,
+  * which has to restart first), or when no deep decrease can happen any
   * more in the day, i.e., a stable instant cannot have one (its window
   * does not reach the gradient anywhere), the label is not in a downward
   * modulation that may still have one, and no modulation can start in the
@@ -274,12 +310,15 @@ class NuclearRules
   * in the middle of a modulation, which is just as unbinding and keeps the
   * domination of such a label by a stable one [see label_dominance()]; the
   * lockout is set to 0 when it expires within the day and no further
-  * modulation can start in it; the counters of the start-ups of the day and
-  * of the week are set to 0 when their limits can no longer bind in the
-  * rest of the day and of the week, two start-ups being at least
-  * \f$ \tau^+ + \tau^- \f$ instants apart (the minimum up and down times
-  * taken at least 1). The forms have the same continuations. */
- void canon( Label & l , Index t1 ) const {
+  * modulation can start in it. An off-state starts its first modulation
+  * after \f$ \max\{ n^{lk} , \tau^v , 1 \} \f$ instants, a restart taking
+  * one and its stability following it. The counters of the start-ups of
+  * the day and of the week are set to 0 when their limits can no longer
+  * bind in the rest of the day and of the week, two start-ups being at
+  * least \f$ \tau^+ + \tau^- \f$ instants apart and the first one of an
+  * on-state coming after \f$ \tau^- \f$ instants off (the minimum up and
+  * down times taken at least 1). The forms have the same continuations. */
+ void canon( Label & l , Index t1 , bool off = false ) const {
   if( t1 >= time_horizon )
    return;
   const Index dend = day_length ?
@@ -290,17 +329,22 @@ class NuclearRules
   auto fits = []( Index n , Index step ) {
    return( ( n + step - 1 ) / step );
    };
+  // the wait before the first modulation of a stable label
+  auto wait = [ & ]( void ) {
+   return( off ? std::max( l.lk , off_merged() ) : l.lk );
+   };
   if( ( na > 1 ) && l.a ) {
-   // at most one deep decrease per instant; otherwise none in the rest of
-   // the day if only the steps of a downward modulation have them, the
-   // label is not in one that may still have one, and no modulation can
-   // start: the first start comes after the lockout of a stable label,
-   // after the end and the lockout of a modulation in progress
+   // at most one deep decrease per instant (none at the restart of an
+   // off-state); otherwise none in the rest of the day if only the steps
+   // of a downward modulation have them, the label is not in one that may
+   // still have one, and no modulation can start: the first start comes
+   // after the wait of a stable label, after the end and the lockout of a
+   // modulation in progress
    const Index A = Index( deep_per_day );
-   bool none = ( A - std::min( l.a , A ) >= r );
+   bool none = ( A - std::min( l.a , A ) >= ( off && r ? r - 1 : r ) );
    if( ( ! none ) && ( ! f_stable_deep ) &&
        ( ( l.mode != 2 ) || ( l.g && deep_once_labels() ) ) ) {
-    const Index first = ( l.mode == 0 ) ? l.lk : mod_lockout() + 1;
+    const Index first = ( l.mode == 0 ) ? wait() : mod_lockout() + 1;
     none = ( first >= r ) ||
            ( ( nc > 1 ) && ( l.c >= Index( mod_per_day ) ) );
     }
@@ -314,19 +358,24 @@ class NuclearRules
    if( ( l.mode == 0 ) && ( l.c >= C ) && ( l.lk <= r ) )
     l.lk = 0;
    // two starts are at least tau^M instants apart, and the first comes
-   // after the lockout; in the middle of a modulation the counter that
+   // after the wait; in the middle of a modulation the counter that
    // cannot bind is kept at 1 if it counts it, which a stable label that
    // starts one matches [see label_dominance()]
-   const Index wait = ( l.mode == 0 ) ? l.lk : 0;
-   const Index ms = ( r > wait ) ? fits( r - wait , mod_lockout() + 1 ) : 0;
+   const Index w = ( l.mode == 0 ) ? wait() : 0;
+   const Index ms = ( r > w ) ? fits( r - w , mod_lockout() + 1 ) : 0;
    if( C - std::min( l.c , C ) >= ms )
     l.c = ( l.mode == 0 ) ? 0 : std::min( l.c , Index( 1 ) );
    }
   const Index gap = std::max( min_up , Index( 1 ) ) +
                     std::max( min_down , Index( 1 ) );
+  // the start-ups that fit in n instants, the first one after the minimum
+  // down time for an on-state
+  const Index fs = off ? 0 : std::max( min_down , Index( 1 ) );
+  auto starts = [ & ]( Index n ) { return( n > fs ? fits( n - fs , gap )
+                                                  : Index( 0 ) ); };
   if( nv > 1 ) {
    const Index S = Index( starts_per_day );
-   if( S - std::min( l.s , S ) >= fits( r , gap ) )
+   if( S - std::min( l.s , S ) >= starts( r ) )
     l.s = 0;
    }
   if( nw > 1 ) {
@@ -334,7 +383,7 @@ class NuclearRules
     std::min( time_horizon , ( week( t1 ) + 1 ) * week_length )
     : time_horizon;
    const Index W = Index( starts_per_week );
-   if( W - std::min( l.w , W ) >= fits( wend - t1 , gap ) )
+   if( W - std::min( l.w , W ) >= starts( wend - t1 ) )
     l.w = 0;
    }
   }
@@ -376,7 +425,7 @@ class NuclearRules
   if( l.mode != 0 )                    // no shut-down during a modulation
    return( NO_LABEL );
   l.b = 0;              // an off unit has no output, hence no band
-  canon( l , t + 1 );
+  canon( l , t + 1 , true );
   return( off_code( l ) );
   }
 
@@ -388,7 +437,7 @@ class NuclearRules
    l.c = l.a = l.s = 0;
   if( week( t + k ) != week( t ) )
    l.w = 0;
-  canon( l , t + k );
+  canon( l , t + k , true );
   return( off_code( l ) );
   }
 
@@ -453,11 +502,18 @@ class NuclearRules
  /// offset, 2 with the offset label_offset() of the instant
  /** 1 if a state with label \p a can do all that one with label \p b can,
   * landing in labels that are again at least as good, at no larger cost;
-  * 2 if it can at a cost larger by at most label_offset( t ) for the states
-  * of the instant t, which only happens when \p b is in the middle of a
-  * downward modulation and the downward modulations have a cost of their
-  * own [see down_start_cost]: \p a then starts a downward modulation where
-  * \p b continues its own, paying \f$ c^{s-}_{t+1} \f$ more. */
+  * 2 if it can at a cost larger by label_offset( t ) for the states of the
+  * instant t, which only happens when \p b is in the middle of a downward
+  * modulation and the downward modulations have a cost of their own [see
+  * down_start_cost]: \p a then starts a downward modulation where \p b
+  * continues its own, paying \f$ c^{s-}_{t+1} \f$ more (less, if this
+  * cost is negative). The answer holds for costs of any sign: a label of
+  * mode dn that has had its deep decrease dominates one that has not only
+  * if \f$ c^{dd}_t \geq 0 \f$ at every \f$ t \f$ [see
+  * deep_cost_nonneg()], the latter being able to collect a negative
+  * \f$ c^{dd}_t \f$ that the former cannot; every other comparison
+  * matches moves of the same cost, or of costs that differ by the offset
+  * alone. */
  int label_dominance( Index a , Index b ) const {
   const Label la = on_label( a );
   const Label lb = on_label( b );
@@ -467,9 +523,12 @@ class NuclearRules
       ( la.w > lb.w ) )
    return( 0 );
   // a downward modulation that has had its deep decrease has the next ones
-  // for free
+  // for free, which is at least as good only if they cost nothing less, i.e.,
+  // if no cost of a deep decrease is negative (one folded in from the
+  // Objective may be): otherwise the bit g has to be the same
   if( la.mode == lb.mode )
-   return( ( ( la.lk <= lb.lk ) && ( la.c <= lb.c ) && ( la.g >= lb.g ) )
+   return( ( ( la.lk <= lb.lk ) && ( la.c <= lb.c ) &&
+             ( f_deep_cost_nonneg ? ( la.g >= lb.g ) : ( la.g == lb.g ) ) )
            ? 1 : 0 );
   // a stable label that may start a modulation (which it counts) does what
   // a label in the middle of a modulation does: the step of a continuation
@@ -487,6 +546,20 @@ class NuclearRules
   if( lb.g )
    return( 0 );
   return( down_start_cost.empty() ? 1 : 2 );
+  }
+
+ /// true if no cost of a deep decrease is negative [see label_dominance()]
+ bool deep_cost_nonneg( void ) const { return( f_deep_cost_nonneg ); }
+
+ /// computes again whether no cost of a deep decrease is negative, after a
+ /// change of deep_cost, and tells whether this has changed, in which case
+ /// the dominations of the labels [see label_dominance()] have changed too
+ bool update_deep_cost_sign( void ) {
+  const bool nn = std::none_of( deep_cost.begin() , deep_cost.end() ,
+                                []( double c ) { return( c < 0 ); } );
+  const bool changed = ( nn != f_deep_cost_nonneg );
+  f_deep_cost_nonneg = nn;
+  return( changed );
   }
 
  /// the offset of the domination 2 of label_dominance() for the states of
@@ -509,8 +582,9 @@ class NuclearRules
   }
 
  /// the cost at \p t of a move with tag \p tag [see on_moves()]: that of
- /// a downward step (bit 1), plus that of a deep decrease (bit 2), plus that
- /// of a downward modulation if the step is its first one (bits 1 and 3)
+ /// a downward step (TagDown), plus that of a deep decrease (TagDeep), plus
+ /// that of a downward modulation if the step is its first one (TagDown and
+ /// TagFirst)
  double tag_cost( Index t , int tag ) const {
   return( cost_of_tag( tag , down_cost.empty() ? 0.0 : down_cost[ t ] ,
                        deep_cost.empty() ? 0.0 : deep_cost[ t ] ,
@@ -524,8 +598,9 @@ class NuclearRules
  static double cost_of_tag( int tag , double cdn , double cdd , double csm ) {
   if( tag < 0 )
    return( 0 );
-  return( ( ( tag & 2 ) ? cdn + ( ( tag & 8 ) ? csm : 0.0 ) : 0.0 ) +
-          ( ( tag & 4 ) ? cdd : 0.0 ) );
+  return( ( ( tag & TagDown ) ? cdn + ( ( tag & TagFirst ) ? csm : 0.0 )
+                             : 0.0 ) +
+          ( ( tag & TagDeep ) ? cdd : 0.0 ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -535,12 +610,15 @@ class NuclearRules
   * NuclearUnitRules.h. Each move is appended as the aggregate
   * { landing label , largest increase , largest decrease , cost ,
   * lowest landing power , highest landing power , tag } of the type MV;
-  * the tag has bit 0 for a modulation step, bit 1 for a downward one, bit 2
-  * for a deep decrease (one that is counted and paid) and bit 3 for the
-  * first step of a modulation. \p ru and \p rd are the ramps of the step
+  * the tag has the bit TagStep for a modulation step, TagDown for a
+  * downward one, TagDeep for a deep decrease (one that is counted and paid)
+  * and TagFirst for the first step of a modulation. \p ru and \p rd are
+  * the ramps of the step
   * \f$ t - 1 \to t \f$, the full ramps of a modulation step and the ones
   * the window of a stable instant is intersected with. The fixed Variable
-  * of the rules [see fix_mod] admit only the moves that agree with them. */
+  * of the rules [see fix_mod] admit only the moves that agree with them; a
+  * deep decrease is never fixed to 1, the users of the rules refusing that
+  * fixing [see NuclearUnitRules::load_fixings()]. */
 
  template< class MV >
  void on_moves( Index t , Index lab , double ru , double rd ,
@@ -565,12 +643,12 @@ class NuclearRules
   const bool deep_had = deep_once_labels() && ( from.mode == 2 ) && from.g;
 
   // a fixed Variable of the operating rules admits only the moves that agree
-  // with it: bit 0 of the tag of a move says that it is a modulation step,
-  // bit 1 that it goes downwards and bit 2 that it is a deep decrease
+  // with it: the bit TagStep of the tag of a move says that it is a
+  // modulation step, TagDown that it goes downwards and TagDeep that it is a
+  // deep decrease, which can only be fixed to 0
   auto agree = [ & ]( const std::vector< signed char > & f , bool what ) {
    return( f.empty() || ( f[ t ] < 0 ) || ( ( f[ t ] > 0 ) == what ) );
    };
-  const bool no_deep = agree( fix_deep , false );
   const bool yes_deep = agree( fix_deep , true );
 
   // the range of the output in each band: the bands only exist if the two
@@ -584,25 +662,26 @@ class NuclearRules
 
   // append the move landing in label to, whose landing power is restricted
   // to [ lo , hi ], splitting it for the deep decrease if its window reaches
-  // a decrease of the deep-decrease gradient
-  // a window whose decrease does not exceed the gradient is not split, its
-  // deep part being a decrease exactly equal to the gradient, which is not a
-  // deep decrease, unless a fixed Variable imposes it
+  // a decrease of the deep-decrease gradient; a window whose decrease does
+  // not exceed the gradient is not split, its deep part being a decrease
+  // exactly equal to the gradient, which is not a deep decrease
   auto emit = [ & ]( Label to , double w_up , double w_dn , int tag ,
                      double lo , double hi ) {
    if( newday )
     to.c = to.a = to.s = 0;
    if( newweek )
     to.w = 0;
+   // the deep move counts one more deep decrease than the label before
+   // canon(), which may zero the counter of the other moves; the rest of
+   // the canonical form of the latter only keeps more labels apart
+   const Index a0 = to.a;
    canon( to , t + 1 );
-   if( ( ! agree( fix_mod , tag & 1 ) ) ||
-       ( ! agree( fix_down , tag & 2 ) ) )
+   if( ( ! agree( fix_mod , tag & TagStep ) ) ||
+       ( ! agree( fix_down , tag & TagDown ) ) )
     return;
-   if( ( ! deep ) || deep_had || ( w_dn < deep_grad[ t ] - 1e-9 ) ||
-       ( no_deep && ( w_dn <= deep_grad[ t ] + 1e-9 ) ) ) {
-    if( no_deep )
-     mv.push_back( { on_code( to ) , w_up , w_dn , tcost( tag ) , lo ,
-                     hi , tag } );
+   if( ( ! deep ) || deep_had || ( w_dn <= deep_grad[ t ] + 1e-9 ) ) {
+    mv.push_back( { on_code( to ) , w_up , w_dn , tcost( tag ) , lo , hi ,
+                    tag } );
     return;
     }
    const double cost = tcost( tag );
@@ -614,15 +693,13 @@ class NuclearRules
                      ( from.a < Index( deep_per_day ) ) ) ) {
     Label td = to;
     if( ( na > 1 ) && ( ! newday ) )
-     ++td.a;
+     td.a = a0 + 1;
     if( deep_once_labels() && ( td.mode == 2 ) )
      td.g = true;
     canon( td , t + 1 );
-    mv.push_back( { on_code( td ) , wu_deep , w_dn , tcost( tag | 4 ) ,
-                    lo , std::min( hi , th ) , tag | 4 } );
+    mv.push_back( { on_code( td ) , wu_deep , w_dn , tcost( tag | TagDeep ) ,
+                    lo , std::min( hi , th ) , tag | TagDeep } );
     }
-   if( ! no_deep )      // the deep decrease is imposed: nothing else is left
-    return;
    // the same decrease to at least the threshold
    mv.push_back( { on_code( to ) , wu_deep , w_dn , cost ,
                    std::max( lo , th ) , hi , tag } );
@@ -661,13 +738,14 @@ class NuclearRules
      eu.b = from.b + 1;
      ed.b = from.b ? from.b - 1 : 0;
      }
+    const int up1 = TagStep | TagFirst , dn1 = up1 | TagDown;
     if( ! split )                                 // the two merged
-     emit( end , ru , rd , 9 , - inf , inf );
+     emit( end , ru , rd , up1 , - inf , inf );
     else {
      if( can_up )                                         // up, ends
-      emit( eu , ru , 0.0 , 9 , band_lo( eu.b ) , band_hi( eu.b ) );
+      emit( eu , ru , 0.0 , up1 , band_lo( eu.b ) , band_hi( eu.b ) );
      if( can_dn )                                         // down, ends
-      emit( ed , 0.0 , rd , 11 , band_lo( ed.b ) , band_hi( ed.b ) );
+      emit( ed , 0.0 , rd , dn1 , band_lo( ed.b ) , band_hi( ed.b ) );
      }
     if( f_max_mod_length > 1 ) {                  // up / down, continues
      // a step that is not the last one keeps the output in the band the
@@ -676,11 +754,11 @@ class NuclearRules
      go.lk = 1;
      if( can_up ) {
       go.mode = 1;
-      emit( go , ru , - ru , 9 , band_lo( from.b ) , band_hi( from.b ) );
+      emit( go , ru , - ru , up1 , band_lo( from.b ) , band_hi( from.b ) );
       }
      if( can_dn ) {
       go.mode = 2;
-      emit( go , - rd , rd , 11 , band_lo( from.b ) , band_hi( from.b ) );
+      emit( go , - rd , rd , dn1 , band_lo( from.b ) , band_hi( from.b ) );
       }
      }
     }
@@ -701,24 +779,26 @@ class NuclearRules
    ++go.lk;
   if( from.mode == 1 ) {                          // upward
    if( go.lk < f_max_mod_length )
-    emit( go , ru , - ru , 1 , band_lo( from.b ) , band_hi( from.b ) );
-   emit( end , ru , 0.0 , 1 , band_lo( end.b ) , band_hi( end.b ) );
+    emit( go , ru , - ru , TagStep , band_lo( from.b ) , band_hi( from.b ) );
+   emit( end , ru , 0.0 , TagStep , band_lo( end.b ) , band_hi( end.b ) );
    }
   else {                                          // downward
+   const int dn = TagStep | TagDown;
    if( go.lk < f_max_mod_length )
-    emit( go , - rd , rd , 3 , band_lo( from.b ) , band_hi( from.b ) );
-   emit( end , 0.0 , rd , 3 , band_lo( end.b ) , band_hi( end.b ) );
+    emit( go , - rd , rd , dn , band_lo( from.b ) , band_hi( from.b ) );
+   emit( end , 0.0 , rd , dn , band_lo( end.b ) , band_hi( end.b ) );
    }
   }
 
 /*--------------------------------------------------------------------------*/
  /// true if a Variable of the operating rules is fixed to 1 at t, which
- /// needs the unit on at t and not starting up at t
+ /// needs the unit on at t and not starting up at t (a deep decrease is
+ /// never fixed to 1 [see on_moves()])
  bool on_forced( Index t ) const {
   auto one = [ t ]( const std::vector< signed char > & f ) {
    return( ( ! f.empty() ) && ( f[ t ] == 1 ) );
    };
-  return( one( fix_mod ) || one( fix_down ) || one( fix_deep ) );
+  return( one( fix_mod ) || one( fix_down ) );
   }
 
 /** @} ---------------------------------------------------------------------*/
@@ -768,7 +848,8 @@ class NuclearRules
  /// them is fixed
  std::vector< signed char > fix_mod;
  std::vector< signed char > fix_down;  ///< as fix_mod, for \f$ d_t \f$
- std::vector< signed char > fix_deep;  ///< the same, for \f$ \delta_t \f$
+ /// the same, for \f$ \delta_t \f$, which is only ever fixed to 0
+ std::vector< signed char > fix_deep;
 
 /** @} ---------------------------------------------------------------------*/
 /*--------------------- PRIVATE PART OF THE CLASS --------------------------*/
@@ -777,6 +858,12 @@ class NuclearRules
  private:
 
 /*-------------------------- PRIVATE METHODS -------------------------------*/
+
+ /// the largest lockout of an off-label that a restart does not tell apart
+ /// from 0, \f$ \max\{ \tau^v , 1 \} \f$ [see off_lockouts()]
+ Index off_merged( void ) const {
+  return( std::max( stab_start , Index( 1 ) ) );
+  }
 
  /// the sizes of the parts of the labels from the data, after
  /// set_len_binds(): the (mode, lockout or steps) pairs, and the ranges of
@@ -792,6 +879,13 @@ class NuclearRules
   nw = ( starts_per_week >= 0 ) ? Index( starts_per_week ) + 1 : 1;
   nband = bands.empty() ? 1 : 3;
   ncount = nband * nc * na * nv * nw;
+  update_deep_cost_sign();
+  // the on-labels decoded once, if they are not too many, so that the
+  // methods that read them (the moves, the domination) only look them up
+  f_on_dec.clear();
+  if( on_labels() <= MAX_DECODED )
+   for( Index lab = 0 ; lab < on_labels() ; ++lab )
+    f_on_dec.push_back( decode_on( lab ) );
   // the window of a stable instant reaches a deep decrease somewhere: its
   // decrease is at most the modulation ramp down, and one exactly equal to
   // the gradient is not split [see on_moves()]; a fixing can only remove
@@ -857,6 +951,12 @@ class NuclearRules
  Index ncount{ 1 };  ///< nband * nc * na * nv * nw
  /// whether a stable instant may have a deep decrease [see canon()]
  bool f_stable_deep{ true };
+ /// true if no cost of a deep decrease is negative [see label_dominance()]
+ bool f_deep_cost_nonneg{ true };
+ /// the most on-labels that finalize() decodes in f_on_dec
+ static constexpr Index MAX_DECODED = 1 << 18;
+ /// the on-labels decoded [see on_label()], empty if they are too many
+ std::vector< Label > f_on_dec;
 
 /** @} ---------------------------------------------------------------------*/
 

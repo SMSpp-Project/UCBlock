@@ -176,6 +176,8 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
 
  fill_reactive_delta();  // the reactive increment of being on
 
+ load_extra_parameters();  // under the same read lock
+
 }  // end( ThermalUnitDPSolverBase::load_common_parameters )
 
 /*--------------------------------------------------------------------------*/
@@ -1416,13 +1418,21 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
                      hull[ k ].first , hull[ k + 1 ].first } );
       }
      }
-   // or shut down at s into the off label of l
+   // or shut down at s into the off label of l, and stay off for the
+   // minimum down time [see down_end()]
    const Index e = shut_label( t , l );
    const double psd = std::min( double( max_power[ t ] ) ,
                                 double( bound_down[ s ] ) );
-   if( ( e != NO_LABEL ) && can_off( s ) && ( Woff[ fs + e ] < TUEDPINF ) &&
+   const Index k = down_end( t , can_off );
+   // its label at k, idle instant after idle instant, as the labels are
+   // reached forwards
+   Index ek = e;
+   for( Index r = s ; ( ek != NO_LABEL ) && ( r < k ) && ( k < n ) ; ++r )
+    ek = idle_label( r , ek , 1 );
+   const std::size_t fk = std::size_t( k ) * E;
+   if( ( k < n ) && ( ek != NO_LABEL ) && ( Woff[ fk + ek ] < TUEDPINF ) &&
        ( psd >= lt - 1e-12 ) ) {
-    const double v = sd + Woff[ fs + e ];
+    const double v = sd + Woff[ fk + ek ];
     mag += std::abs( v );
     hull_with_point( A , lt , v );
     if( psd > lt )
@@ -1697,12 +1707,14 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels ,
     mag += coef_mag( C ) + coef_mag( Won[ s ] ) + coef_mag( A );
     }
    }
-  // or shut down at s
+  // or shut down at s, and stay off for the minimum down time [see
+  // down_end()]
   const double psd = std::min( double( max_power[ t ] ) ,
                                double( bound_down[ s ] ) );
-  if( can_off( s ) && ( Woff[ s ] < TUEDPINF ) &&
+  const Index k = down_end( t , can_off );
+  if( ( k < n ) && ( Woff[ k ] < TUEDPINF ) &&
       ( psd >= min_power[ t ] - 1e-12 ) ) {
-   const double v = sd + Woff[ s ];
+   const double v = sd + Woff[ k ];
    mag += std::abs( v );
    hull_with_point( A , min_power[ t ] , v );
    if( psd > min_power[ t ] )
@@ -2860,6 +2872,8 @@ void ThermalUnitDPSolverBase::load_fixings( void )
  ReadUnlock unlock{ owned ? nullptr : f_Block };
 
  auto b = static_cast< ThermalUnitBlock * >( f_Block );
+
+ load_extra_fixings();  // under the same read lock, before the commitment
 
  // commitment fixings, translated into the "first instant >= t fixed
  // OFF / ON" tables that the DP uses to prune the arcs or the states

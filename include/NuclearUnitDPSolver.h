@@ -20,10 +20,14 @@
  * start at it by the labelled economic dispatch, which carries the
  * on-states of the run with their labels [see ThermalUnitDPSolver]. The
  * value is that of NuclearUnitExtDPSolver, i.e., the optimal value of the
- * rows of NuclearUnitBlock. An on node dominated by another one of the same
- * instant is not expanded, and the search by the bounds of intBoundPrune,
- * which are valid under the rules, is available as for a thermal unit [see
- * ThermalUnitDPSolver].
+ * rows of NuclearUnitBlock for costs of the rules of any sign, save a
+ * negative cost of a deep decrease counted at every instant
+ * (DeepDecreaseCount 0, or \f$ L^M = 1 \f$) in the formulations whose
+ * rows (31) bound \f$ \delta_t \f$ only from below
+ * [see NuclearUnitBlock::check_rule_costs()]. An on node dominated by
+ * another one of the same instant is not expanded, and the search by the
+ * bounds of intBoundPrune, which are valid under the rules, is available
+ * as for a thermal unit [see ThermalUnitDPSolver].
  *
  * \author Antonio Frangioni \n
  *         Dipartimento di Informatica \n

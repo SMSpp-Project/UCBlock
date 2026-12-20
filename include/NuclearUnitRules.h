@@ -58,7 +58,7 @@
  *   \f$ t - 1 \f$ when \f$ p^{ac}_{t-1} - p^{ac}_t > \tilde\Delta_t \f$ and
  *   \f$ p^{ac}_t < \tilde p_t \f$ (DeepDecreaseGradient,
  *   DeepDecreaseThreshold); it is counted (against \f$ N^{dd} \f$) and paid
- *   \f$ c^{dd}_t \geq 0 \f$ (DeepDecreaseCost) at every instant at which it
+ *   \f$ c^{dd}_t \f$ (DeepDecreaseCost) at every instant at which it
  *   happens if DeepDecreaseCount is 0, and once per downward modulation, at
  *   its first deep step, if it is 1. A step on the boundary, i.e., with
  *   \f$ p^{ac}_{t-1} - p^{ac}_t = \tilde\Delta_t \f$ or \f$ p^{ac}_t =
@@ -75,9 +75,13 @@
  *   than \f$ \tilde\Delta_t \f$ is never a deep decrease, the closure of
  *   the strict condition being empty there.
  *
- * - Each downward step costs \f$ c^-_t \geq 0 \f$ (DownModulationCost),
- *   and each downward modulation costs \f$ c^{s-}_t \geq 0 \f$ more at its
- *   first step \f$ t \f$ (DownModulationStartCost).
+ * - Each downward step costs \f$ c^-_t \f$ (DownModulationCost), and each
+ *   downward modulation costs \f$ c^{s-}_t \f$ more at its first step
+ *   \f$ t \f$ (DownModulationStartCost). The three costs of the rules are
+ *   nonnegative in the data, but one folded in from the Objective (e.g., a
+ *   Lagrangian price) may be negative [see
+ *   NuclearUnitBlock::check_rule_costs()]: the dynamic programs are exact
+ *   for costs of any sign.
  *
  * - If the output is split into three bands by the breakpoints
  *   \f$ P^b_1 < P^b_2 \f$ (PowerBands), the output of a stable instant stays
@@ -177,12 +181,12 @@
  * third one to a decrease of at most \f$ \tilde\Delta_t \f$. The three are
  * closed, hence a step on their common boundary may take the deep move or
  * not, which is the closure of the strict inequalities of the deep decrease
- * (see above): with DeepDecreaseCount 0 the move that is not deep, cheaper
- * since \f$ c^{dd}_t \geq 0 \f$, prevails there. The split is not made when
- * the window does not exceed a decrease of \f$ \tilde\Delta_t \f$ (the deep
- * part would be a decrease of exactly \f$ \tilde\Delta_t \f$, which is not
- * the limit of deep ones), unless a fixed Variable imposes the deep
- * decrease. The moves (ii), (iii) and (iv) that start a modulation have the
+ * (see above): with DeepDecreaseCount 0 the cheaper of the two prevails
+ * there, i.e., the one that is not deep if \f$ c^{dd}_t \geq 0 \f$. The
+ * split is not made when the window does not exceed a decrease of
+ * \f$ \tilde\Delta_t \f$ (the deep part would be a decrease of exactly
+ * \f$ \tilde\Delta_t \f$, which is not the limit of deep ones). The moves
+ * (ii), (iii) and (iv) that start a modulation have the
  * tag of a first step, and those that start a downward one cost
  * \f$ c^{s-}_t \f$ more, as the table says; the cost of every move is that
  * of its tag [see NuclearRules::tag_cost()]. If a deep decrease is counted
@@ -240,7 +244,10 @@
  * had its deep decrease is not dominated by a stable one, whose modulation
  * would count it again. A label of mode
  * \f$ \mathrm{dn} \f$ that has had its deep decrease is at least as good
- * as one that has not. By (1), such a label allows any sequence of moves,
+ * as one that has not if \f$ c^{dd}_t \geq 0 \f$ at every \f$ t \f$,
+ * and is not comparable with it otherwise (the latter may still collect a
+ * negative \f$ c^{dd}_t \f$), the offset \f$ c^{s-}_{t+1} \f$ having
+ * either sign. By (1), such a label allows any sequence of moves,
  * start-ups and
  * shut-downs of the other one, landing again in labels at least as good, as
  * the pruning of the dynamic programs requires. Furthermore, the labels are
@@ -257,8 +264,13 @@
  * modulation can start any more in the day and it expires within it; the
  * counters \f$ n^{su} \f$ and \f$ n^{sw} \f$ are set to 0 when they can no
  * longer bind in the day and in the week, two start-ups being at least
- * \f$ \tau^+ + \tau^- \f$ instants apart (each time taken at least 1); and
- * the steps of a modulation are not counted when \f$ L^M \f$ cannot bind,
+ * \f$ \tau^+ + \tau^- \f$ instants apart and the first one of an on-state
+ * \f$ \tau^- \f$ instants away (each time taken at least 1); the lockouts
+ * up to \f$ \max\{ \tau^v , 1 \} \f$ of an off-state are one, a restart
+ * leaving \f$ \tau^v - 1 \f$ after all of them, and an off-state starts
+ * its first modulation after \f$ \max\{ n^{lk} , \tau^v , 1 \} \f$
+ * instants; and the steps of a modulation are not counted when \f$ L^M \f$
+ * cannot bind,
  * i.e., when it is at least \f$ \lfloor W / \Delta \rfloor + 1 \f$, with
  * \f$ W \f$ the widest band (the range of the output without bands) and
  * \f$ \Delta \f$ the smallest ramp. The labels so merged have the same
@@ -277,7 +289,12 @@
  * fixed schedule, and the value functions of the states are exact convex
  * piecewise quadratic functions. Hence, the value of the dynamic program is
  * the optimal value of the rows of NuclearUnitBlock, with the exceptions of
- * ThermalUnitDPSolverBase.h (a ReferenceSchedule, which it refuses).
+ * ThermalUnitDPSolverBase.h (a ReferenceSchedule, which it refuses), for
+ * costs of the rules of any sign, save a negative cost of a deep decrease
+ * counted at every instant (DeepDecreaseCount 0, or \f$ L^M = 1 \f$) in
+ * the formulations whose rows (31) bound
+ * \f$ \delta_t \f$ only from below, which then have a lower optimum [see
+ * NuclearUnitBlock::check_rule_costs()].
  * Furthermore, the rule on the extreme bands at the end of the horizon is
  * also written as rows of NuclearUnitBlock, and therefore its abstract
  * representation and these solvers have the same optimal value there too.
@@ -287,9 +304,9 @@
  * by generating only the moves that agree with them. A \f$ \delta_t \f$
  * fixed to 1, and a fixed \f$ \delta'_t \f$, \f$ \delta''_t \f$,
  * \f$ s^M_t \f$, \f$ e_t \f$ or \f$ b^k_t \f$ (save the fixings to 0 at
- * \f$ t = 0 \f$ of a unit off before the horizon), are instead refused [see
- * load_fixings()], and so is a fixed \f$ h_t \f$ or \f$ s^-_t \f$ (the deep
- * decrease done in a downward modulation and its start) [see
+ * \f$ t = 0 \f$ of a unit off before the horizon), are instead refused
+ * [see load_extra_fixings()], and so is a fixed \f$ h_t \f$ or \f$ s^-_t
+ * \f$ (the deep decrease done in a downward modulation and its start) [see
  * reads_group()]: the labels do not read the latter, and in the rows the
  * former is the cost and the count of a deep decrease at \f$ t \f$
  * whatever the unit does there, which is not a move of this program. The
@@ -350,8 +367,10 @@ namespace SMSpp_di_unipi_it
 /// the rules of a NuclearUnitBlock on top of a DP Solver of a thermal unit
 /** NuclearUnitRules< Algo > is the dynamic programming Solver Algo of a
  * ThermalUnitBlock (ThermalUnitDPSolver or ThermalUnitExtDPSolver) whose
- * states are labeled by the mode, the lockout, the band and the counters of
- * the day of the unit (cf. the file comment for the model and the labels).
+ * states are labeled by the mode, the lockout (or the steps), the band, the
+ * counters of the day and of the week of the unit and, in a downward
+ * modulation, the bit \f$ g \f$ (cf. the file comment for the model and
+ * the labels).
  * It implements the methods of the labels of ThermalUnitDPSolverBase, reads
  * the data and the fixings of the rules on top of those of Algo, and writes
  * the modulation of the schedule in the Solution; it is not in the factory,
@@ -431,15 +450,17 @@ class NuclearUnitRules : public Algo
   return( typeid( NuclearUnitBlock ) );
   }
 
- /// read the base parameters and, on top, the modulation data
- void load_parameters( void ) override;
+ /// read the data of the operating rules, under the read lock of the base
+ /// [see ThermalUnitDPSolverBase::load_common_parameters()]
+ void load_extra_parameters( void ) override;
 
  /// intercept the nuclear-specific Modifications (else delegate to base)
  bool guts_of_process_modifications( const p_Mod mod ) override;
 
- /// read the fixed Variable of the unit, those of the rules comprised
- /** On top of what Algo::load_fixings() does, reads the fixed Variable of
-  * the operating rules, i.e., the modulation, its direction and the deep
+ /// read the fixed Variable of the operating rules
+ /** Before what Algo::load_fixings() does, and under its read lock, reads
+  * the fixed Variable of the operating rules, i.e., the modulation, its
+  * direction and the deep
   * decrease: where one of them is fixed, only the moves that agree with its
   * value are generated [see on_moves()], so that the DP solves the problem
   * with the fixings as the rows of NuclearUnitBlock do. The fixings to 0
@@ -457,9 +478,9 @@ class NuclearUnitRules : public Algo
   * \f$ \delta'_t \f$, \f$ \delta''_t \f$, \f$ s^M_t \f$, \f$ e_t \f$ or
   * \f$ b^k_t \f$, is refused with std::logic_error as well, save the
   * fixings to 0 at \f$ t = 0 \f$ of a unit off before the horizon. */
- void load_fixings( void ) override;
+ void load_extra_fixings( void ) override;
 
- /// a Variable of the rules fixed to 1 at \p t [see load_fixings()]
+ /// a Variable of the rules fixed to 1 at \p t [see load_extra_fixings()]
  bool forced_on( Index t ) const override {
   return( f_rules.on_forced( t ) );
   }
@@ -526,6 +547,12 @@ class NuclearUnitRules : public Algo
 
  bool can_hold( Index t , Index lab ) const override;
 
+ /// 1 if the move that reaches the instant \p i of the schedule has the bit
+ /// \p bit in its tag [see NuclearRules::on_moves()] and the unit is built
+ /// and on there, 0 otherwise: the value of \f$ m_t \f$, \f$ d_t \f$ or
+ /// \f$ \delta_t \f$ (bit TagStep, TagDown or TagDeep) in the schedule
+ double rule_bit( Index i , int bit ) const;
+
  double tag_cost( Index t , int tag ) const override {
   return( f_rules.tag_cost( t , tag ) );
   }
@@ -535,9 +562,9 @@ class NuclearUnitRules : public Algo
 /*--------------------------------------------------------------------------*/
 
  /// the operating rules of the unit: their data, the labels of the states
- /// and the moves out of them, filled by load_parameters() out of
+ /// and the moves out of them, filled by load_extra_parameters() out of
  /// NuclearUnitBlock::rules_of() and, for the fixed Variable of the rules,
- /// by load_fixings()
+ /// by load_extra_fixings()
  NuclearRules f_rules;
 
  /// the last instant at which a Variable of the rules is fixed to 1 [see

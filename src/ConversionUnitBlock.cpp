@@ -70,29 +70,6 @@ static void copy_into( boost::multi_array< double , 2 > & a ,
  }
 
 /*--------------------------------------------------------------------------*/
-/* Sorts the indices of a Subset given unordered, together with the values
- * that go with them, as in ThermalUnitBlock: the values are copied, in the
- * new order, in sorted, and values is set to view it. */
-
-static void sort_by_index( Subset & subset ,
-                           Block::MF_dbl_sp & values ,
-                           std::vector< double > & sorted )
-{
- std::vector< std::pair< Index , double > > iv( subset.size() );
- for( Index i = 0 ; i < subset.size() ; ++i )
-  iv[ i ] = std::make_pair( subset[ i ] , values[ i ] );
- std::stable_sort( iv.begin() , iv.end() ,
-                   []( const auto & a , const auto & b ) {
-                    return( a.first < b.first ); } );
- sorted.resize( iv.size() );
- for( Index i = 0 ; i < iv.size() ; ++i ) {
-  subset[ i ] = iv[ i ].first;
-  sorted[ i ] = iv[ i ].second;
-  }
- values = sorted;
- }
-
-/*--------------------------------------------------------------------------*/
 /* The minimum up (down) time m of a unit with initial up/down time init over
  * a horizon of T instants, at least 1 and at most T + max( 1 , k ), k the
  * number of instants the unit has been on (off) before the horizon, as in

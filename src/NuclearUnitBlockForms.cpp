@@ -50,6 +50,12 @@ using v_coeff_pair = LinearFunction::v_coeff_pair;
 
 using Index = Block::Index;
 
+// the bits of the tag of a move of the rules [see NuclearRules::on_moves()]
+static constexpr int TagStep = NuclearRules::TagStep;
+static constexpr int TagDown = NuclearRules::TagDown;
+static constexpr int TagDeep = NuclearRules::TagDeep;
+static constexpr int TagFirst = NuclearRules::TagFirst;
+
 /*--------------------------------------------------------------------------*/
 /*------------------------------- FUNCTIONS --------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -383,20 +389,25 @@ void NuclearUnitBlock::generate_form_variables( void )
         "shut_down_power_nuclear" );
 
   // the split of the downward cases for the deep decreases, at the
-  // instants with an on predecessor where a downward step may be deep
+  // instants with an on predecessor where a downward step may be deep, i.e.,
+  // where the ramp down exceeds the gradient by more than the margin 1e-9 of
+  // the dynamic programs [see NuclearRules::on_moves()]
   v_split_t.clear();
   if( has_deep_decrease() && ( ! f_deep_f1 ) ) {
    const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
    for( Index t = t0 ; t < T ; ++t )
-    if( v_deep_gradient[ t ] < v_DeltaRampDown[ t ] )
+    if( v_deep_gradient[ t ] + 1e-9 < v_DeltaRampDown[ t ] )
      v_split_t.push_back( t );
    const Index ns = v_split_t.size();
+   // the full steps that are not deep and the small last steps are in
+   // [ 0 , 1 ], the rows (43) making them integer with the others
    make( v_full_deep , ns , ColVariable::kBinary , "full_deep_nuclear" );
-   make( v_full_nodeep , ns , ColVariable::kBinary ,
+   make( v_full_nodeep , ns , ColVariable::kPosUnitary ,
          "full_not_deep_nuclear" );
    make( v_last_deep , ns , ColVariable::kBinary , "last_deep_nuclear" );
    make( v_last_high , ns , ColVariable::kBinary , "last_high_nuclear" );
-   make( v_last_small , ns , ColVariable::kBinary , "last_small_nuclear" );
+   make( v_last_small , ns , ColVariable::kPosUnitary ,
+         "last_small_nuclear" );
    make( v_xi_deep , ns , ColVariable::kNonNegative ,
          "last_deep_step_nuclear" );
    make( v_xi_high , ns , ColVariable::kNonNegative ,
@@ -709,9 +720,9 @@ void NuclearUnitBlock::build_compact_rows( void )
    std::vector< std::array< Ex , 6 > > el( T );
    for( Index k = 0 ; k < arcs.size() ; ++k ) {
     const auto & a = arcs[ k ];
-    if( ! ( a.tag & 1 ) )
+    if( ! ( a.tag & TagStep ) )
      continue;
-    const int d = ( a.tag & 2 ) ? 1 : 0;
+    const int d = ( a.tag & TagDown ) ? 1 : 0;
     ColVariable * y = & v_ma_flow[ k ];
     el[ a.t ][ d ].add( y );
     if( a.start )
@@ -1274,8 +1285,8 @@ void NuclearUnitBlock::build_label_graph( std::vector< LGNode > & nodes ,
     const auto from = R.on_label( x.lab );
     for( const auto & m : mv ) {
      const auto to = R.on_label( m.lab );
-     const bool start = ( m.tag & 1 ) && ( from.mode == 0 );
-     const bool ends = ( m.tag & 1 ) && ( to.mode == 0 );
+     const bool start = ( m.tag & TagStep ) && ( from.mode == 0 );
+     const bool ends = ( m.tag & TagStep ) && ( to.mode == 0 );
      const Index tau = automaton ? 0 : std::min( x.tau + 1 , tp );
      if( ! f7 ) {
       add_arc( n , node( int( t ) , true , tau , m.lab , -1 ) , 0 , t ,
@@ -1469,17 +1480,17 @@ void NuclearUnitBlock::build_graph_rows( void )
    if( a.kind == 2 )
     ew[ t ].add( y );
    if( a.kind == 0 ) {
-    if( a.tag & 1 )
+    if( a.tag & TagStep )
      em[ t ].add( y );
-    if( a.tag & 2 )
+    if( a.tag & TagDown )
      ed[ t ].add( y );
-    if( a.tag & 4 )
+    if( a.tag & TagDeep )
      edd[ t ].add( y );
     if( a.ends )
      ee[ t ].add( y );
     if( a.start )
      es[ t ].add( y );
-    if( ( a.tag & 2 ) && ( a.tag & 8 ) )
+    if( ( a.tag & TagDown ) && ( a.tag & TagFirst ) )
      esd[ t ].add( y );
     }
    }
@@ -1633,13 +1644,13 @@ std::vector< Index > NuclearUnitBlock::label_graph_path( void ) const
   if( nodes[ a.to ].on != on )
    return( false );
   if( a.kind == 0 ) {
-   if( ( ( a.tag & 1 ) != 0 ) != bin( v_modulation , t ) )
+   if( ( ( a.tag & TagStep ) != 0 ) != bin( v_modulation , t ) )
     return( false );
    if( ( ! v_modulation_down.empty() ) &&
-       ( ( ( a.tag & 2 ) != 0 ) != bin( v_modulation_down , t ) ) )
+       ( ( ( a.tag & TagDown ) != 0 ) != bin( v_modulation_down , t ) ) )
     return( false );
    if( ( ! v_deep.empty() ) &&
-       ( ( ( a.tag & 4 ) != 0 ) != bin( v_deep , t ) ) )
+       ( ( ( a.tag & TagDeep ) != 0 ) != bin( v_deep , t ) ) )
     return( false );
    if( ( ! v_modulation_end.empty() ) &&
        ( a.ends != bin( v_modulation_end , t ) ) )
@@ -1873,9 +1884,9 @@ void NuclearUnitBlock::set_form_solution( void )
    Index next = Index( -1 );
    for( auto k : out[ n ] ) {
     const auto & a = v_ma_arcs[ k ];
-    if( ( ( a.tag & 1 ) != 0 ) != step )
+    if( ( ( a.tag & TagStep ) != 0 ) != step )
      continue;
-    if( step && ( ( ( ( a.tag & 2 ) != 0 ) != ( d == 1 ) ) ||
+    if( step && ( ( ( ( a.tag & TagDown ) != 0 ) != ( d == 1 ) ) ||
                   ( a.start != start ) || ( a.ends != ends ) ) )
      continue;
     next = k;
