@@ -491,6 +491,26 @@ class ThermalUnitDPSolverBase : public Solver
  /// before the horizon
  void compute_t_init( void );
 
+ /// read the start-up tiers of the unit [see su_layer_cost]
+ void load_start_up_tiers( void );
+
+ /// the cost of the tier of a start-up after \p d instants off, with
+ /// \p d at least the minimum down time [see su_layer_cost]
+ double su_tier( Index d ) const {
+  if( su_layer_cost.empty() )
+   return( 0 );
+  const Index mdt = std::max( min_down_time , Index( 1 ) );
+  return( su_layer_cost[ std::min( d > mdt ? d - mdt : Index( 0 ) ,
+                                   Index( su_layer_cost.size() - 1 ) ) ] );
+  }
+
+ /// the least cost of the tier of a start-up, 0 without tiers
+ double least_su_tier( void ) const {
+  return( su_layer_cost.empty() ? 0.0
+                                : *std::min_element( su_layer_cost.begin() ,
+                                                     su_layer_cost.end() ) );
+  }
+
  /// adds the instants at which "FixToMaximum" keeps the unit on
  /** If the unit is fixed to its maximum power [see
   * ThermalUnitBlock::is_fixed_to_maximum()], marks as fixed on, in the
@@ -1700,6 +1720,14 @@ class ThermalUnitDPSolverBase : public Solver
 
  std::vector< double > startup_costs;
  std::vector< double > shutdown_costs;   ///< empty if shutting down is free
+
+ /// the cost of the tier of a start-up by the duration of its off run
+ /** Entry \f$ l \f$ is \f$ \kappa_{s(\tau^- + l)} \f$ [see
+  * ThermalUnitBlock], the last one that of any longer run too, i.e., of the
+  * cold start \f$ L_S \f$, with \f$ \tau^- \f$ the minimum down time
+  * (at least 1); empty if the unit has no tiers. Its size \f$ L_r \f$ is
+  * the number of off layers of ThermalUnitExtDPSolver. */
+ std::vector< double > su_layer_cost;
  std::vector< double > delta_ramp_up;
  std::vector< double > delta_ramp_down;
  // whether the Block actually defines ramp limits (as opposed to defaulting

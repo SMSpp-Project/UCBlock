@@ -1233,8 +1233,7 @@ model:
   provides inertia, with the energy it absorbs at the start-up (its inertia
   alone can be described by a ThermalUnitBlock with zero power bounds, see
   ThermalUnitBlock);
-- a start-up cost that depends on how long the unit has been off, a cost
-  of the active power given as a maximum of affine functions, and a
+- a cost of the active power given as a maximum of affine functions, and a
   quadratic cost coupling different instants;
 - spinning reserves offered in fixed amounts by discrete reserve states,
   with a hierarchy between the two reserves, a minimum duration, a change

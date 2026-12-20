@@ -57,6 +57,7 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
  // startup and shutdown costs, power bounds and shutdown/startup ramp bounds
  startup_costs = b->get_start_up_cost();
  shutdown_costs = b->get_shut_down_cost();
+ load_start_up_tiers();
  // the operational bounds, i.e., those of the rows of ThermalUnitBlock:
  // MinPower (0 if the unit is unavailable) and Availability * MaxPower
  min_power.resize( time_horizon );
@@ -182,6 +183,25 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
 
 /*--------------------------------------------------------------------------*/
 
+void ThermalUnitDPSolverBase::load_start_up_tiers( void )
+{
+ auto b = static_cast< const ThermalUnitBlock * >( f_Block );
+ su_layer_cost.clear();
+ const auto & delay = b->get_start_up_tier_delay();
+ if( delay.empty() )
+  return;
+
+ // the durations min_down_time , ... , L_S, the last one standing for all
+ // the longer ones, which are in the cold tier
+ const Index mdt = std::max( min_down_time , Index( 1 ) );
+ const Index Lr = delay.back() > mdt ? delay.back() - mdt + 1 : 1;
+ su_layer_cost.resize( Lr );
+ for( Index l = 0 ; l < Lr ; ++l )
+  su_layer_cost[ l ] = b->start_up_tier_cost( mdt + l );
+
+ }  // end( ThermalUnitDPSolverBase::load_start_up_tiers )
+
+/*--------------------------------------------------------------------------*/
 // t_init: first instant at which the commitment decision is genuinely
 // free. If the unit was on before the horizon and min_up_time has not
 // been satisfied yet, the first few instants must stay on; symmetrically
@@ -1294,7 +1314,10 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
  std::vector< std::pair< double , double > > pts , hull;
  for( Index t = n - 1 ; t-- > t0 ; ) {
   const Index s = t + 1;
-  const double su = startup_costs.empty() ? 0.0 : startup_costs[ s ];
+  // the least start-up cost over the durations of the off run, a lower
+  // bound of the actual one
+  const double su = ( startup_costs.empty() ? 0.0 : startup_costs[ s ] ) +
+                    least_su_tier();
   const double sd = shutdown_costs.empty() ? 0.0 : shutdown_costs[ s ];
   const std::size_t o = std::size_t( t ) * NL , os = o + NL;
   const std::size_t f = std::size_t( t ) * E , fs = f + E;
@@ -1666,7 +1689,10 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels ,
  PQFun V , A , C;
  for( Index t = n - 1 ; t-- > t0 ; ) {
   const Index s = t + 1;
-  const double su = startup_costs.empty() ? 0.0 : startup_costs[ s ];
+  // the least start-up cost over the durations of the off run, a lower
+  // bound of the actual one
+  const double su = ( startup_costs.empty() ? 0.0 : startup_costs[ s ] ) +
+                    least_su_tier();
   const double sd = shutdown_costs.empty() ? 0.0 : shutdown_costs[ s ];
   // off at t: stay off, or start up at s
   double vsu = TUEDPINF;
@@ -3045,6 +3071,7 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
      min_up_time = b->get_min_up_time();
      min_down_time = b->get_min_down_time();
      compute_t_init();
+     load_start_up_tiers();   // their layers start at min_down_time
      invalidate( eHistory );
      return( false );
 
@@ -3053,6 +3080,11 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
 
     case( ThermalUnitBlockMod::eSetSUC ):
      startup_costs = b->get_start_up_cost();
+     invalidate( eFixedCosts );
+     return( false );
+
+    case( ThermalUnitBlockMod::eSetSUTC ):
+     load_start_up_tiers();
      invalidate( eFixedCosts );
      return( false );
 

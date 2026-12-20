@@ -124,15 +124,17 @@ namespace SMSpp_di_unipi_it
  * - From \f$ ( i , 0 ) \f$ to \f$ ( j , 1 ) \f$ for
  *   \f$ i + \tau^- \leq j \leq T - 1 \f$: the unit is off at
  *   \f$ i , \ldots , j - 1 \f$ and starts up at \f$ j \f$, at the cost
- *   \f$ c^{su}_j \f$, which depends on the instant of the start-up but not on
- *   how long the unit has been off.
+ *   \f$ c^{su}_j + \kappa_{s(j - i)} \f$ of the start-up after
+ *   \f$ j - i \f$ instants off (\f$ \kappa = 0 \f$ without start-up tiers,
+ *   see ThermalUnitBlock).
  *
  * - From \f$ ( i , 0 ) \f$ to \f$ d \f$, at no cost: the unit stays off to
  *   the end of the horizon.
  *
  * - From \f$ s \f$, if the unit is off before the horizon
  *   (\f$ \tau_0 \leq 0 \f$), to \f$ ( j , 1 ) \f$ for
- *   \f$ t_0 \leq j \leq T - 1 \f$, at the cost \f$ c^{su}_j \f$, and to
+ *   \f$ t_0 \leq j \leq T - 1 \f$, at the cost
+ *   \f$ c^{su}_j + \kappa_{s(j - \tau_0)} \f$, and to
  *   \f$ d \f$ at no cost. Here \f$ t_0 = \min\{ T , \max\{ 0 , \tau^- +
  *   \tau_0 \} \} \f$ is the first instant at which the unit may start up.
  *
@@ -1429,12 +1431,16 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
- double compute_startup_costs( Index h , Index k ) const {
-  // the cost of the off-run [ h , k ), which starts up at k: it depends on
-  // the instant of the start-up only
-  if( startup_costs.empty() )
-   return( 0 );
-  return( startup_costs[ k ] );
+ double compute_startup_costs( const node & nd , Index k ) const {
+  // the cost of the start-up at k after the off run of the off node nd,
+  // [ nd.h , k ) or, for the source of a unit off before the horizon,
+  // [ init_up_down_time , k ): that of the instant k plus the one of the
+  // start-up tier of the duration of the run
+  const Index d = ( & nd == & f_start ) ? Index( long( k ) -
+                                                 init_up_down_time )
+                                        : k - nd.h;
+  return( ( startup_costs.empty() ? 0 : startup_costs[ k ] ) +
+          su_tier( d ) );
  }
 
 /*--------------------------------------------------------------------------*/

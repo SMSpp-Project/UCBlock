@@ -269,8 +269,7 @@ namespace SMSpp_di_unipi_it
  *   class of the unit); the only rule is then the one of the ramp left after
  *   the move of the output stated above;
  *
- * - a start-up cost that depends on how long the unit has been off, and the
- *   other features that ThermalUnitBlock does not represent (synchronous
+ * - the features that ThermalUnitBlock does not represent (synchronous
  *   condensers, polyhedral costs; see ThermalUnitBlock);
  *
  * - a modulation, a start-up or a deep decrease in progress at the beginning

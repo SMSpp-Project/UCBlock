@@ -357,6 +357,8 @@ struct TUData {
  std::vector< double > quad;  // quadratic term
  std::vector< double > cnst;  // constant term
  std::vector< double > suc;   // start-up cost
+ std::vector< unsigned int > tierL;  // StartUpTierDelay, none if empty
+ std::vector< double > tierK;        // StartUpTierCost
  std::vector< double > sdc;   // shut-down cost
  double scale = 1;            // number of copies
  double inv = 0;              // InvestmentCost, 0 = no design variable
@@ -405,6 +407,12 @@ static void write_TU( netCDF::NcGroup g , const TUData & d )
   put( g , "StartUpCost" , NI , d.suc );
  if( ! d.sdc.empty() )
   put( g , "ShutDownCost" , NI , d.sdc );
+ if( ! d.tierL.empty() ) {
+  auto ns = g.addDim( "NumberStartUpTiers" , d.tierL.size() );
+  g.addVar( "StartUpTierDelay" , netCDF::NcUint() , ns ).putVar(
+                                                          d.tierL.data() );
+  put( g , "StartUpTierCost" , ns , d.tierK );
+  }
  if( ! d.prho.empty() )
   put( g , "PrimaryRho" , NI , d.prho );
  if( ! d.srho.empty() )
@@ -462,7 +470,8 @@ static ThermalUnitBlock * new_TU( const TUData & d )
  *   the modulation ramps (and the ramps), or, if the lockout is 0, within
  *   the ramps by a modulation that sets the lockout to ModulationTime - 1;
  *
- * - OFF -> ON: the power is at most the start-up limit;
+ * - OFF -> ON: the power is at most the start-up limit, and the start-up
+ *   pays the tier of the number of instants off before it;
  *
  * - ON -> OFF: the power before is at most the shut-down limit;
  *
@@ -486,6 +495,17 @@ static double brute_force( const TUData & d , const std::vector< int > & fix )
   return( at( d.cnst , t ) + at( d.lin , t ) * p +
 	  at( d.quad , t ) * p * p );
   };
+
+ // the cost of the start-up tier after off instants off
+ auto tier = [ & ]( int off ) {
+  if( d.tierK.empty() )
+   return( 0.0 );
+  std::size_t s = 0;
+  while( ( s + 1 < d.tierL.size() ) && ( int( d.tierL[ s + 1 ] ) <= off ) )
+   ++s;
+  return( d.tierK[ s ] );
+  };
+ std::vector< double > sut( d.T , 0 );
 
  double best = INF;
  const Index T = d.T;
@@ -513,6 +533,19 @@ static double brute_force( const TUData & d , const std::vector< int > & fix )
    }
   if( ! ok )
    continue;
+
+  // the tier of each start-up
+  {
+   bool pv = on0;
+   int off = on0 ? 0 : run0;
+   for( Index t = 0 ; t < T ; ++t ) {
+    const bool u = ( mask >> t ) & 1;
+    sut[ t ] = ( u && ( ! pv ) ) ? tier( off ) : 0;
+    if( ! u )
+     off = pv ? 1 : off + 1;
+    pv = u;
+    }
+   }
 
   // the dispatch
   std::fill( f.begin() , f.end() , INF );
@@ -542,7 +575,7 @@ static double brute_force( const TUData & d , const std::vector< int > & fix )
      for( int p = int( d.minP ) ; p <= P ; ++p ) {
       if( ! prev ) {
        if( p <= d.su )
-	relax( p , ld , cost_on( t , p ) + at( d.suc , t ) );
+	relax( p , ld , cost_on( t , p ) + at( d.suc , t ) + sut[ t ] );
        continue;
        }
       if( ( p - q <= nru ) && ( q - p <= nrd ) )
@@ -3132,6 +3165,8 @@ static void test_RT_thermal( void )
  d.cnst = { 4 , 5 , 6 };
  d.suc = { 7 , 8 , 9 };
  d.sdc = { 1 , 0 , 1 };
+ d.tierL = { 1 , 3 };
+ d.tierK = { 2 , 5 };
  d.scale = 2;
  auto g = new_group( "TU" , true );
  write_TU( g , d );
@@ -3158,6 +3193,11 @@ static void test_RT_thermal( void )
   check( b->get_const_term( 0 ) == 4 , "thermal: ConstTerm" );
   check( b->get_start_up_cost() == std::vector< double >( { 7 , 8 , 9 } ) ,
 	 "thermal: StartUpCost" );
+  check( ( b->get_start_up_tier_delay() ==
+           std::vector< Block::Index >( { 1 , 3 } ) ) &&
+         ( b->get_start_up_tier_cost() ==
+           std::vector< double >( { 2 , 5 } ) ) ,
+	 "thermal: StartUpTierDelay and StartUpTierCost" );
   check( b->get_shut_down_cost() == std::vector< double >( { 1 , 0 , 1 } ) ,
 	 "thermal: ShutDownCost" );
   check( b->get_availability( 2 ) == 0.75 , "thermal: Availability" );
@@ -22399,6 +22439,170 @@ static void test_balance_in_father( void )
 
 /*--------------------------------------------------------------------------*/
 
+/*--------------------------------------------------------------------------*/
+/* The start-up tiers: a start-up after d instants off costs the StartUpCost
+ * of its instant plus the cost of the tier of d [see ThermalUnitBlock]. The
+ * unit is wanted on at 0 and at 4 and costs 5 at the minimum power in
+ * between; with the tiers ( 1 , 2 ) and ( 3 , 20 ), i.e., 2 for a hot start
+ * after 1 or 2 instants off and 20 for a cold one after 3 or more, the best
+ * of the instants 1 , 2 , 3 is to be on at one of them and to restart once
+ * hot, 7, rather than to stay on (15) or to restart cold (20), and the
+ * optimum is 2 - 100 + 7 - 100 = -191. Then a negative and a zero tier, a
+ * unit cold before the horizon, a minimum down time 2 and a unit on before
+ * the horizon, in every formulation (3bin and T with the matching variables
+ * and with the indicators of SUTypes) and with every DP Solver, against the
+ * brute force. Then, with the Solver attached, the initial state and the
+ * costs of the tiers change by the setters and through the Objective, and
+ * finally the data checks of deserialize() and of the setter. */
+
+static void test_startup_tiers( void )
+{
+ TUData d;
+ d.T = 5;
+ d.minP = 1;
+ d.maxP = d.ru = d.rd = d.su = d.sd = 10;
+ d.initUD = -1;
+ d.lin = { -10 , 5 , 5 , 5 , -10 };
+ d.tierL = { 1 , 3 };
+ d.tierK = { 2 , 20 };
+ const std::vector< int > forms = { 0 , 1 , 2 , 3 , 4 , 5 , 6 ,
+                                    ThermalUnitBlock::SUTypes ,
+                                    1 | ThermalUnitBlock::SUTypes };
+ const std::vector< int > free( d.T , -1 );
+
+ auto run = [ & ]( double expected , const std::string & what ) {
+  check( close( brute_force( d , free ) , expected ) ,
+         what + ": the brute force gives " + str( brute_force( d , free ) ) +
+         " instead of " + str( expected ) );
+  check_all_forms( [ & ]() { return( new_TU( d ) ); } , expected , what ,
+                   forms );
+  };
+
+ run( -191 , "start-up tiers, keeping warm" );
+
+ // a hot start that pays back 5 out of a StartUpCost of 10, and a free
+ // cold one: 5 at 0, then 10 by either a cold restart or a hot one after
+ // an instant on
+ d.suc.assign( d.T , 10 );
+ d.tierK = { -5 , 0 };
+ run( -185 , "start-up tiers, a negative and a zero tier" );
+ d.suc.clear();
+ d.tierK = { 2 , 20 };
+
+ // off since 5 instants, the first start-up is cold
+ d.initUD = -5;
+ run( -173 , "start-up tiers, cold before the horizon" );
+
+ // the minimum down time 2 leaves the restarts after 2 instants off
+ d.initUD = -2;
+ d.minDown = 2;
+ run( -191 , "start-up tiers, minimum down time 2" );
+ d.minDown = 1;
+
+ // on before the horizon, no start-up at 0
+ d.initUD = 3;
+ d.initP = 5;
+ run( -193 , "start-up tiers, on before the horizon" );
+ d.initUD = -1;
+ d.initP = 0;
+
+ // the changes with the Solver attached: InitUpDownTime -5 (cold start at
+ // 0), back to -1, the tiers ( 2 , 3 ) by the setter, the cold restart
+ // now cheaper than keeping warm (-195), and ( 1 , 3 ) through the
+ // Objective (-196)
+ const auto sname = milp_solver();
+ for( int wf : forms ) {
+  const auto what = "start-up tiers changed, wf " + std::to_string( wf );
+  auto tub = new_TU( d );
+  generate_all_wf( tub , wf );
+  std::vector< Solver * > slv;
+  if( ! sname.empty() )
+   slv.push_back( attach_cfg( tub , sname ) );
+  for( const auto & s : THERMAL_DP ) {
+   slv.push_back( new_DP( s ) );
+   tub->register_Solver( slv.back() );
+   }
+
+  auto solve = [ & ]( double expected , const std::string & step ) {
+   for( auto s : slv ) {
+    const auto status = s->compute();
+    const double v = ( status == Solver::kOK ) ? s->get_ub() : INF;
+    check( close( v , expected ) , what + ", " + step + ": " +
+           s->classname() + " gives " + str( v ) + " instead of " +
+           str( expected ) );
+    }
+   };
+
+  solve( -191 , "as read" );
+  const std::vector< int > cold( 1 , -5 );
+  tub->set_init_updown_time( Block::MF_int_sp( cold ) , Range( 0 , 1 ) );
+  solve( -173 , "InitUpDownTime -5" );
+  const std::vector< int > hot( 1 , -1 );
+  tub->set_init_updown_time( Block::MF_int_sp( hot ) , Range( 0 , 1 ) );
+  const std::vector< double > k1 = { 2 , 3 };
+  tub->set_startup_tier_costs( Block::MF_dbl_sp( k1 ) , Range( 0 , 2 ) );
+  solve( -195 , "tiers ( 2 , 3 ) by the setter" );
+
+  const std::vector< double > k2 = { 1 , 3 };
+  auto of = static_cast< DQuadFunction * >(
+   static_cast< FRealObjective * >( tub->get_objective() )->get_function() );
+  Subset idx;
+  std::vector< double > val;
+  for( const auto & [ var , coef ] : tub->start_up_tier_objective( k2 ) ) {
+   idx.push_back( of->is_active( var ) );
+   val.push_back( coef );
+   }
+  of->modify_linear_coefficients( std::move( val ) , std::move( idx ) ,
+                                  false );
+  check( tub->get_start_up_tier_cost() == k2 ,
+         what + ": the costs ( 1 , 3 ) through the Objective are not those "
+         "of the unit" );
+  solve( -196 , "tiers ( 1 , 3 ) through the Objective" );
+
+  for( auto s : slv )
+   tub->unregister_Solver( s , true );
+  delete tub;
+  }
+
+ // decreasing costs, delays not increasing or 0: refused by deserialize()
+ // (the Block is then not built, see new_TU()), and decreasing costs by
+ // the setter, which changes nothing
+ auto refused = [ & ]( const std::string & what ) {
+  bool thrown = false;
+  try {
+   delete new_TU( d );
+   }
+  catch( std::exception & ) {
+   thrown = true;
+   }
+  check( thrown , "start-up tiers: " + what + " not refused" );
+  };
+ d.tierK = { 20 , 2 };
+ refused( "decreasing costs" );
+ d.tierK = { 2 , 20 };
+ d.tierL = { 3 , 3 };
+ refused( "equal delays" );
+ d.tierL = { 0 , 3 };
+ refused( "a delay 0" );
+ d.tierL = { 1 , 3 };
+
+ auto tub = new_TU( d );
+ bool thrown = false;
+ try {
+  const std::vector< double > k = { 30 };
+  tub->set_startup_tier_costs( Block::MF_dbl_sp( k ) , Range( 0 , 1 ) );
+  }
+ catch( std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown && ( tub->get_start_up_tier_cost() == d.tierK ) ,
+        "start-up tiers: a decreasing cost by the setter not refused, or the "
+        "costs changed" );
+ delete tub;
+ }
+
+/*--------------------------------------------------------------------------*/
+
 int main( int argc , char ** argv )
 {
  // --stats: the tests of the formulations of the nuclear unit print their
@@ -22477,6 +22681,7 @@ int main( int argc , char ** argv )
   test_thermal_power_limits_change();
   test_thermal_reactive_bounds();
   test_thermal_short_horizon_min_up_down();
+  test_startup_tiers();
   test_thermal_SUSD_varying_bounds();
   test_thermal_zero_ramp();
   test_thermal_initial_power_no_ramps();

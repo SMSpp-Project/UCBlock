@@ -217,26 +217,63 @@ namespace SMSpp_di_unipi_it
  * only the inertia requirement of the UCBlock (see "InertiaCommitment" in
  * deserialize()).
  *
+ * The cost of a start-up at \f$ t \f$ after \f$ d \f$ instants off is
+ * \f$ c^{su}_t + \kappa_{s(d)} \f$, where the start-up tiers
+ * \f$ ( L_s , \kappa_s ) \f$, \f$ s = 1 , \ldots , S \f$, of the unit
+ * (none by default, see "StartUpTierDelay" in deserialize()) have increasing
+ * delays \f$ L_1 < \ldots < L_S \f$ and nondecreasing costs, and
+ * \f$ s(d) = \max\{ s : L_s \leq d \} \f$ (1 if \f$ d < L_1 \f$), the tier
+ * \f$ S \f$ being the cold start. Any off-time-dependent cost of the
+ * literature, such as \f$ a + b ( 1 - e^{-d / \theta} ) \f$, is a table of
+ * tiers once sampled at the integer durations. In the pt, DP, SU, SD and SUSD
+ * formulations the cost of the tier is on the arc \f$ y^{kh}_- \f$ of the
+ * off run, which knows its duration; in the 3bin and T formulations it is
+ * given by the matching variables \f$ \mu_{t' t} \geq 0 \f$ of a shut-down
+ * at \f$ t' \f$ and a start-up at \f$ t \f$ with
+ * \f$ \tau^- \leq t - t' < L_S \f$ of
+ *
+ *  B. Knueven, J. Ostrowski, J.-P. Watson "A novel matching formulation for
+ *  startup costs in unit commitment" Mathematical Programming Computation
+ *  12(2), 225 - 248, 2020
+ *
+ * with the rows \f$ \sum_{t'} \mu_{t' t} \leq v_t \f$ and
+ * \f$ \sum_t \mu_{t' t} \leq w_{t'} \f$, the start-up variable paying
+ * \f$ c^{su}_t + \kappa_S \f$ and \f$ \mu_{t' t} \f$ paying
+ * \f$ \kappa_{s(t - t')} - \kappa_S \leq 0 \f$, or, with the bit SUTypes
+ * of the formulation, by the start-up type indicators of
+ *
+ *  G. Morales-Espana, J. M. Latorre, A. Ramos "Tight and Compact MILP
+ *  Formulation for the Thermal Unit Commitment Problem" IEEE Transactions on
+ *  Power Systems 28(4), 4897 - 4908, 2013
+ *
+ * one variable \f$ \eta^s_t \geq 0 \f$ for each tier \f$ s < S \f$, with
+ * \f$ \eta^s_t \leq \sum_{t - t' \in W_s} w_{t'} \f$ over the durations
+ * \f$ W_s \f$ of the tier and \f$ \sum_s \eta^s_t \leq v_t \f$, fewer
+ * variables and a weaker relaxation. Both are exact because the costs are
+ * nondecreasing in the delay; the shut-down of a unit off before the horizon
+ * is at \f$ \tau_0 \f$ (see "InitUpDownTime").
+ *
  * Several features of a thermal unit are not represented, and we list them
  * here once. (i) Only the separable convex quadratic function of
  * generate_objective() is available as the cost of the power: a cost given as
  * the maximum of affine functions, and a quadratic form coupling different
- * instants, are not supported. (ii) The start-up cost depends on the instant
- * of the start-up but not on how long the unit has been off before it (e.g.,
- * logarithmically). (iii) The spinning reserves are continuous quantities
- * bounded by a fraction of the active power and by the ramps (cf.
- * generate_abstract_constraints()). Hence, reserves offered in fixed amounts
- * in discrete reserve states, a secondary reserve that requires the primary
- * one, a minimum duration of a reserve once it is offered, a change of the
- * output forced by the start of a reserve, and different reserve amounts in
- * different power bands are not represented. (iv) A limit on the number of
- * start-ups, the modulation and stability rules and the deep decreases are
- * not rows of a ThermalUnitBlock; a thermal unit subject to them (nuclear or
- * not) is a NuclearUnitBlock (with "DayLength" equal to the horizon for a
- * limit over the whole horizon). (v) A unit whose power is nonpositive, such
- * as a synchronous condenser that only consumes its rotating losses (and the
- * energy of a start-up), cannot be described, since MinPower, MaxPower,
- * InitialPower and \f$ p^{ac}_t \f$ are nonnegative. Yet, its inertia (but
+ * instants, are not supported. (ii) The cost of the tier of a start-up does
+ * not depend on the instant of the start-up, and the delays of the tiers
+ * cannot change once the unit is loaded. (iii) The spinning reserves are
+ * continuous quantities bounded by a fraction of the active power and by
+ * the ramps (cf. generate_abstract_constraints()). Hence, reserves offered
+ * in fixed amounts in discrete reserve states, a secondary reserve that
+ * requires the primary one, a minimum duration of a reserve once it is
+ * offered, a change of the output forced by the start of a reserve, and
+ * different reserve amounts in different power bands are not represented.
+ * (iv) A limit on the number of start-ups, the modulation and stability
+ * rules and the deep decreases are not rows of a ThermalUnitBlock; a thermal
+ * unit subject to them (nuclear or not) is a NuclearUnitBlock (with
+ * "DayLength" equal to the horizon for a limit over the whole horizon).
+ * (v) A unit whose power is nonpositive, such as a synchronous condenser
+ * that only consumes its rotating losses (and the energy of a start-up),
+ * cannot be described, since MinPower, MaxPower, InitialPower and
+ * \f$ p^{ac}_t \f$ are nonnegative. Yet, its inertia (but
  * not its consumption) can be described by a unit with MinPower = MaxPower =
  * 0, InertiaCommitment set to its contribution, ConstTerm set to its rotating
  * cost and StartUpCost to the cost of a start-up. Of course, this omits the
@@ -267,6 +304,12 @@ class ThermalUnitBlock : public UnitBlock
  /// the T formulation; it is not kept in AR, and the derived classes that
  /// read other bits of the same int leave it free [see NuclearUnitBlock]
  static constexpr int TRes = 262144;
+
+ /// bit 23 of the formulation int, that gives the start-up tiers of the
+ /// 3bin and T formulations by the start-up type indicators instead of the
+ /// matching variables; it is not kept in AR, and the other formulations
+ /// ignore it [see the class documentation]
+ static constexpr int SUTypes = 1 << 23;
 
  /// the "three binaries" (3bin) formulation is used
  static constexpr unsigned char tbinForm = 0;
@@ -408,6 +451,22 @@ class ThermalUnitBlock : public UnitBlock
   *   default 0, and if "ShutDownCost" is absent or zero at every
   *   instant the Objective has no shut-down term.
   *
+  * - The dimension "NumberStartUpTiers" \f$ S \f$ and the variables
+  *   "StartUpTierDelay", of type netCDF::NcUint, and "StartUpTierCost",
+  *   both indexed over it: the delays \f$ L_1 < \ldots < L_S \f$, in
+  *   instants and with \f$ L_1 \geq 1 \f$, and the costs
+  *   \f$ \kappa_1 \leq \ldots \leq \kappa_S \f$ of the start-up tiers, a
+  *   start-up at \f$ t \f$ after \f$ d \f$ instants off costing
+  *   \f$ c^{su}_t + \kappa_{s(d)} \f$ (see the class documentation); a cost
+  *   may be negative or zero. They are optional: with no
+  *   "NumberStartUpTiers" (or \f$ S = 0 \f$) the start-up cost is
+  *   \f$ c^{su}_t \f$, and the two variables are required otherwise;
+  *   std::invalid_argument is thrown if the delays are not increasing or the
+  *   costs decrease. A unit off before the horizon has been off for
+  *   \f$ - \tau_0 \f$ instants at 0 (see "InitUpDownTime"), so that the
+  *   default \f$ \tau_0 = - \tau^- \f$ makes it a hot unit, and a cold one
+  *   needs \f$ \tau_0 \leq - L_S \f$.
+  *
   * - The variable "ReactiveLinearTerm", the coefficient \f$ b^q_t \f$ of
   *   the reactive power in the Objective (see set_reactive_linear_term());
   *   optional with default 0.
@@ -525,11 +584,9 @@ class ThermalUnitBlock : public UnitBlock
 
 /*--------------------------------------------------------------------------*/
 
- /* extends UnitBlock::expected_dims()
-  * not necessary, no new dimensions
+ /// extends UnitBlock::expected_dims()
 
  std::vector< std::string > expected_dims( void ) const override;
- */
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
  /// extends UnitBlock::expected_vars()
@@ -573,8 +630,10 @@ class ThermalUnitBlock : public UnitBlock
   * only with the T formulation (an exception is thrown otherwise), puts
   * the spinning reserves in the rows of the T formulation that bound the
   * active power, which tightens the continuous relaxation and does not
-  * change the optimum. The rows of each formulation are given in
-  * generate_abstract_constraints().
+  * change the optimum; the bit 8388608 (SUTypes) gives the start-up tiers
+  * of the 3bin and T formulations by the start-up type indicators instead
+  * of the matching variables, and the other formulations ignore it. The
+  * rows of each formulation are given in generate_abstract_constraints().
   *
   * Let \f$ \tau_0 \f$, \f$ \tau^+ \f$ and \f$ \tau^- \f$ be InitUpDownTime,
   * MinUpTime and MinDownTime (see deserialize()). The first instant
@@ -694,7 +753,17 @@ class ThermalUnitBlock : public UnitBlock
   *
   * - in the SUSD formulation with PCuts, the variables
   *   \f$ \vartheta_t \geq 0 \f$ ("teta_thermal"), \f$ t \in \mathcal{T} \f$,
-  *   that replace \f$ ( p^{ac}_t )^2 \f$ in the Objective. */
+  *   that replace \f$ ( p^{ac}_t )^2 \f$ in the Objective.
+  *
+  * If the unit has start-up tiers with \f$ L_S > \tau^- \f$ (see the class
+  * documentation), the 3bin and T formulations also have, for every
+  * \f$ t \geq t_0 \f$, the matching variables \f$ \mu_{t' t} \geq 0 \f$
+  * ("mu_su_thermal") of the shut-downs \f$ t' \geq t_0 \f$ with
+  * \f$ \tau^- \leq t - t' < L_S \f$ and, if the unit is off before the
+  * horizon, \f$ \mu_{\tau_0 t} \f$ for \f$ t < t_0 + L_S - \tau^- \f$ (which
+  * covers every \f$ \tau_0 \f$ that set_init_updown_time() accepts), or,
+  * with SUTypes, the indicators \f$ \eta^s_t \geq 0 \f$ ("eta_su_thermal")
+  * of the tiers \f$ s < S \f$ with \f$ L_{s+1} > \tau^- \f$. */
 
  void generate_abstract_variables( Configuration * stvv = nullptr ) override;
 
@@ -1321,6 +1390,25 @@ class ThermalUnitBlock : public UnitBlock
   * representation is then the one a fresh load of the changed data would
   * generate, apart from the order of the dynamic rows.
   *
+  * <b>Start-up tiers.</b> With the matching variables of
+  * generate_abstract_variables(), the 3bin and T formulations have the rows
+  * \f[
+  *   \sum_{ t' } \mu_{t' t} \leq v_t \; , \qquad
+  *   \sum_{ t } \mu_{t' t} \leq w_{t'} \; , \qquad
+  *   \sum_{ t } \mu_{\tau_0 t} \leq 1
+  * \f]
+  * ("StartUpTierOn_Const_Thermal" the first, "StartUpTierOff_Const_Thermal"
+  * the others), and with the indicators the rows
+  * \f[
+  *   \sum_{ s } \eta^s_t \leq v_t \; , \qquad
+  *   \eta^s_t \leq \sum_{ t - t' \in W_s } w_{t'} + [ t - \tau_0 \in W_s ]
+  * \f]
+  * in the same two groups, where \f$ W_s \f$ are the durations
+  * \f$ d \geq \tau^- \f$ of the tier \f$ s \f$ and the last term is 1
+  * only for a unit off before the horizon whose duration
+  * \f$ t - \tau_0 \f$ is in \f$ W_s \f$; a change of InitUpDownTime
+  * only changes these sides.
+  *
   * Before the ramp rows are built, the method throws std::logic_error if the
   * unit is on before the horizon and DeltaRampUp is given with
   * \f$ p_{-1} + \Delta^+_0 < P^{mn}_0 \f$, or DeltaRampDown is given with
@@ -1383,7 +1471,7 @@ class ThermalUnitBlock : public UnitBlock
   *     ( p^{ac}_t )^2 + b_t p^{ac}_t + c_t u_t \bigr) \\
   *   & + \sum_{ t \in \mathcal{T} } \bigl( c^{pr}_t p^{pr}_t
   *     + c^{sc}_t p^{sc}_t + a^{ref}_t + b^q_t q_t \bigr)
-  *     + c^{inv} x \; , \tag{34}
+  *     + \kappa( y ) + c^{inv} x \; , \tag{34}
   * \f}
   * the cost of one copy of the unit (see UnitBlock::replicate()), where
   * \f$ a_t \f$, \f$ b_t \f$,
@@ -1410,9 +1498,15 @@ class ThermalUnitBlock : public UnitBlock
   * Objective is generated, as set_shutdown_costs() does for a unit whose
   * Objective has no shut-down term.
   *
-  * Each term is the cost of one instant (see the class documentation),
-  * and the start-up cost \f$ c^{su}_t \f$ depends on the instant of the
-  * start-up only, not on how long the unit has been off before it. All the
+  * Each term is the cost of one instant (see the class documentation).
+  * The term \f$ \kappa( y ) \f$ of the start-up tiers, absent without
+  * them, is \f$ \sum \kappa_{s(h - 1 - k)} y^{kh}_- \f$ over the off-arcs
+  * \f$ ( k , h ) \f$ with \f$ h \leq T \f$ in the pt, DP, SU, SD and SUSD
+  * formulations (\f$ k \f$ read as \f$ \tau_0 \f$ for the off run of a
+  * unit off before the horizon), and in the 3bin and T formulations
+  * \f$ \sum_t \kappa_S v_t \f$ plus \f$ \sum ( \kappa_{s(t - t')} -
+  * \kappa_S ) \mu_{t' t} \f$, or \f$ \sum ( \kappa_s - \kappa_S ) \eta^s_t
+  * \f$ with SUTypes [see the class documentation]. Apart from it, all the
   * formulations have the same Objective, with one exception: with PCuts the
   * quadratic term \f$ a_t ( p^{ac}_t )^2 \f$ is replaced by \f$ a_t z_t \f$
   * in the 3bin, T and pt formulations, by
@@ -1425,7 +1519,8 @@ class ThermalUnitBlock : public UnitBlock
   * DQuadFunction is that of (34): \f$ v \f$, \f$ w \f$ (if any),
   * \f$ p^{ac} \f$, \f$ u \f$, \f$ a^{ref} \f$ (if any), \f$ p^{pr} \f$,
   * \f$ p^{sc} \f$ (if any), the perspective variables (if any), \f$ q \f$
-  * (if any), and \f$ x \f$ (if any) last. */
+  * (if any), the Variable of \f$ \kappa( y ) \f$ but \f$ v \f$ (if any),
+  * and \f$ x \f$ (if any) last. */
 
  void generate_objective( Configuration * objc = nullptr ) override;
 
@@ -1976,6 +2071,72 @@ class ThermalUnitBlock : public UnitBlock
   }
 
 /*--------------------------------------------------------------------------*/
+ /// returns the delays \f$ L_s \f$ of the start-up tiers, empty if none
+
+ const std::vector< Index > & get_start_up_tier_delay( void ) const {
+  return( v_StartUpTierDelay );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// returns the costs \f$ \kappa_s \f$ of the start-up tiers, empty if none
+
+ const std::vector< double > & get_start_up_tier_cost( void ) const {
+  return( v_StartUpTierCost );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the tier \f$ s(d) - 1 \f$, from 0, of a start-up after \p d instants
+ /// off with the delays \p delay (0 if there are none)
+
+ static Index start_up_tier( const std::vector< Index > & delay , Index d ) {
+  return( Index( std::max( std::upper_bound( delay.begin() , delay.end() ,
+                                             d ) - delay.begin() ,
+                           std::ptrdiff_t( 1 ) ) - 1 ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the cost \f$ \kappa_{s(d)} \f$ of the tier of a start-up after \p d
+ /// instants off, 0 if the unit has no tiers
+
+ double start_up_tier_cost( Index d ) const {
+  if( v_StartUpTierCost.empty() )
+   return( 0 );
+  return( v_StartUpTierCost[ start_up_tier( v_StartUpTierDelay , d ) ] );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the cost \f$ c^{su}_t + \kappa_{s(d)} \f$ of a start-up at \p t after
+ /// \p d instants off
+
+ double start_up_cost( Index t , Index d ) const {
+  return( ( v_StartUpCost.empty() ? 0 : v_StartUpCost[ t ] ) +
+          start_up_tier_cost( d ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the least cost of a start-up at \p t over the durations the minimum
+ /// down time allows, i.e., \f$ c^{su}_t + \kappa_{s(\tau^-)} \f$, the
+ /// costs of the tiers being nondecreasing
+
+ double least_start_up_cost( Index t ) const {
+  return( start_up_cost( t , f_MinDownTime ) );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the Variable of the Objective that pay the start-up tiers, each with the
+ /// coefficient that the tier costs \p kappa give it
+ /** Empty without tiers and before generate_objective(). These are the
+  * coefficients that set_startup_tier_costs() writes for the costs \p kappa
+  * (the arcs of the off runs, or the matching variables or the indicators,
+  * see the class documentation), so that a change of the costs can also be
+  * made through the Objective, all the Variable of a tier changing alike;
+  * in 3bin and T the cost of the last tier is also on the start-up
+  * variables, and it cannot change in this way. */
+
+ std::vector< std::pair< ColVariable * , double > > start_up_tier_objective(
+                                  const std::vector< double > & kappa ) const;
+
+/*--------------------------------------------------------------------------*/
  /// returns the reference schedule of the unit, if it has one
  /** Returns the vector of the power the unit is asked to follow, empty if it
   * has none; the deviation from it is a term of the Objective [see
@@ -2457,6 +2618,29 @@ class ThermalUnitBlock : public UnitBlock
  void set_startup_costs( MF_dbl_sp values , Range rng = INFRange ,
                          ModParam issuePMod = eNoBlck ,
                          ModParam issueAMod = eNoBlck );
+
+/*--------------------------------------------------------------------------*/
+ /// sets the costs of the start-up tiers in \p subset
+ /** Sets \f$ \kappa_s \f$ for the tiers \f$ s \f$ (from 0) in \p subset to
+  * the values from \p values on, which the costs of the other tiers keep:
+  * std::invalid_argument is thrown, changing nothing, if a tier is not one
+  * of the unit or if the costs would decrease with the delay. The delays
+  * cannot change. Once the Objective is generated its coefficients follow,
+  * those of the start-up variables included in the 3bin and T formulations,
+  * which also pay the cost of the last tier (see the class documentation).
+  * The same rules hold for the Range version. */
+
+ void set_startup_tier_costs( MF_dbl_sp values ,
+                              Subset && subset ,
+                              const bool ordered = false ,
+                              ModParam issuePMod = eNoBlck ,
+                              ModParam issueAMod = eNoBlck );
+
+/*--------------------------------------------------------------------------*/
+
+ void set_startup_tier_costs( MF_dbl_sp values , Range rng = INFRange ,
+                              ModParam issuePMod = eNoBlck ,
+                              ModParam issueAMod = eNoBlck );
 
 /*--------------------------------------------------------------------------*/
  /// sets the shut-down cost at the instants of \p subset
@@ -3077,8 +3261,86 @@ class ThermalUnitBlock : public UnitBlock
 
  Index reactive_objective_start( const DQuadFunction * qf ) const {
   return( qf->get_num_active_var() - objective_tail() -
-          ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) - f_time_horizon );
+          ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) - v_tier_terms.size() -
+          f_time_horizon );
   }
+
+/*--------------------------------------------------------------------------*/
+ /// a Variable of the Objective that pays the cost of a start-up tier
+ /** The arc \f$ y^{kh}_- \f$ of an off run in the pt, DP, SU, SD and SUSD
+  * formulations, the matching variable \f$ \mu_{t' t} \f$ or the start-up
+  * type indicator \f$ \eta^s_t \f$ in the 3bin and T ones [see the class
+  * documentation]: \p off is the first off instant \f$ t' \f$, or the tier
+  * \f$ s \f$ (from 0) of an indicator, \p on the instant of the start-up,
+  * and \p pre is true for the off run of a unit off before the horizon,
+  * whose first off instant is \f$ \tau_0 \f$, read when the coefficient
+  * is computed [see tier_coef()]. */
+
+ struct TierTerm {
+  ColVariable * var;  ///< the Variable
+  int off;            ///< the first off instant, or the tier
+  Index on;           ///< the instant of the start-up
+  bool pre;           ///< the off run starts before the horizon
+  };
+
+/*--------------------------------------------------------------------------*/
+ /// the coefficient of \p tt in the Objective with the tier costs \p kappa
+
+ double tier_coef( const TierTerm & tt ,
+                   const std::vector< double > & kappa ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the cost of the last tier with the costs \p kappa if the start-up
+ /// variables pay it (3bin and T formulations with tiers), 0 otherwise
+
+ double su_fold( const std::vector< double > & kappa ) const {
+  return( f_su_fold ? kappa.back() : 0 );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the index of the first Variable of v_tier_terms in the Objective
+ /** They come after the reactive power Variable and before the design
+  * variable (if any) [see generate_objective()]. */
+
+ Index tier_objective_start( const DQuadFunction * qf ) const {
+  return( qf->get_num_active_var() - objective_tail() -
+          ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) - v_tier_terms.size() );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// throws std::invalid_argument if the tier costs \p kappa decrease
+
+ void check_tier_costs( const std::vector< double > & kappa ,
+                        const std::string & who ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// gives the Objective the coefficients of the tier costs \p kappa
+ /** Those of the Variable of v_tier_terms and, if \f$ \kappa_S \f$ is on
+  * the start-up variables [see su_fold()], those of the latter, modifying
+  * only the coefficients that change, in one Modification. */
+
+ void update_objective_tiers( const std::vector< double > & kappa ,
+                              c_ModParam issueAMod );
+
+/*--------------------------------------------------------------------------*/
+ /// maps a change of the coefficients of v_tier_terms back to the tiers
+ /** [ \p first , \p last ) are the positions of the changed coefficients
+  * among those of v_tier_terms: each gives the cost of its tier, which all
+  * the Variable of the tier must then have (std::invalid_argument is thrown
+  * otherwise), and set_startup_tier_costs() is called with \p par and
+  * eDryRun. */
+
+ void tier_objective_change( const DQuadFunction * qf , Index first ,
+                             Index last , ModParam par );
+
+/*--------------------------------------------------------------------------*/
+ /// writes the start-up tiers of the schedule in their Variable
+ /** Called by set_solution() in the 3bin and T formulations: from an integer
+  * commitment, sets to 1 the matching variable of each start-up whose last
+  * shut-down is less than \f$ L_S \f$ instants before (or the indicator of
+  * its tier, if it is not the last one), and to 0 the others. */
+
+ void set_tier_solution( void );
 
 
 /*--------------------------------------------------------------------------*/
@@ -3290,6 +3552,12 @@ class ThermalUnitBlock : public UnitBlock
 
  /// the vector of ShutDownCost, empty if the unit pays nothing to shut down
  std::vector< double > v_ShutDownCost;
+
+ /// the delays of the start-up tiers, empty if the unit has none
+ std::vector< Index > v_StartUpTierDelay;
+
+ /// the costs of the start-up tiers, as many as the delays
+ std::vector< double > v_StartUpTierCost;
 
  /// true if the Objective has the shut-down variables
  /** The shut-down variables enter the Objective only if the unit pays
@@ -3515,6 +3783,22 @@ class ThermalUnitBlock : public UnitBlock
  /// the y^- arc variables of the pt, DP, SU, SD and SUSD formulations
  std::vector< ColVariable > v_commitment_minus;
 
+ /// the matching variables of the start-up tiers in the 3bin and T
+ /// formulations, or the start-up type indicators with SUTypes
+ std::vector< ColVariable > v_su_tier;
+
+ /// the Variable of the Objective that pay the start-up tiers, in their
+ /// order there [see TierTerm]: those of v_su_tier, or the arcs of
+ /// v_commitment_minus of the off runs that end with a start-up
+ std::vector< TierTerm > v_tier_terms;
+
+ /// true if the start-up variables pay the cost of the last tier, i.e., in
+ /// the 3bin and T formulations of a unit with tiers
+ bool f_su_fold = false;
+
+ /// true if v_su_tier are the start-up type indicators [see SUTypes]
+ bool f_su_sti = false;
+
  /// the active power variables, in all formulations
  std::vector< ColVariable > v_active_power;
 
@@ -3564,6 +3848,15 @@ class ThermalUnitBlock : public UnitBlock
 
  /// the turn on min up and down time constraints
  std::vector< FRowConstraint > StartUp_Const;
+
+ /// the rows of the start-up tiers that bound the matching variables (or
+ /// the indicators) of a start-up by the start-up variable
+ std::vector< FRowConstraint > SUTierOn_Const;
+
+ /// the rows of the start-up tiers that bound the matching variables of a
+ /// shut-down by the shut-down variable (or the indicator of a tier by the
+ /// shut-downs of its durations)
+ std::vector< FRowConstraint > SUTierOff_Const;
 
  /// the shut-down min up and down time constraints
  std::vector< FRowConstraint > ShutDown_Const;
@@ -3721,6 +4014,14 @@ class ThermalUnitBlock : public UnitBlock
    & ThermalUnitBlock::set_startup_costs );
 
   register_method< ThermalUnitBlock , MF_dbl_sp , Subset && , bool >(
+   "ThermalUnitBlock::set_startup_tier_costs" ,
+   & ThermalUnitBlock::set_startup_tier_costs );
+
+  register_method< ThermalUnitBlock , MF_dbl_sp , Range >(
+   "ThermalUnitBlock::set_startup_tier_costs" ,
+   & ThermalUnitBlock::set_startup_tier_costs );
+
+  register_method< ThermalUnitBlock , MF_dbl_sp , Subset && , bool >(
    "ThermalUnitBlock::set_shutdown_costs" ,
    & ThermalUnitBlock::set_shutdown_costs );
 
@@ -3822,6 +4123,7 @@ class ThermalUnitBlockMod : public UnitBlockMod
   eSetReactiveLinT ,           ///< set reactive power linear term
   eSetInvCost ,                ///< set design (investment) cost
   eFixVars ,                   ///< the fixed status of some Variable changed
+  eSetSUTC ,                   ///< set the costs of the start-up tiers
   eTUBModLastParam   ///< first allowed parameter value for derived classes
   /**< Convenience value to easily allow derived classes to extend the set of
    * types of ThermalUnitBlockMod. */
@@ -3851,6 +4153,7 @@ class ThermalUnitBlockMod : public UnitBlockMod
    case( eSetSecSpResCost ):
    case( eSetReactiveLinT ):
    case( eSetInvCost ):
+   case( eSetSUTC ):
     return( ePhysObj );
    case( eFixVars ):
     return( ePhysVars );
@@ -3927,6 +4230,9 @@ class ThermalUnitBlockMod : public UnitBlockMod
     break;
    case( eFixVars ):
     output << "Changed fixed status of some Variable";
+    break;
+   case( eSetSUTC ):
+    output << "Set start-up tier costs";
     break;
    default:;
    }

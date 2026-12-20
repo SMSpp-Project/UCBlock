@@ -136,6 +136,8 @@ ThermalUnitBlock::~ThermalUnitBlock()
  Constraint::clear( StartUp_ShutDown_Variables_Const );
  Constraint::clear( StartUp_Const );
  Constraint::clear( ShutDown_Const );
+ Constraint::clear( SUTierOn_Const );
+ Constraint::clear( SUTierOff_Const );
  Constraint::clear( RampUp_Const );
  Constraint::clear( RampDown_Const );
  Constraint::clear( MinPower_Const );
@@ -263,6 +265,25 @@ void ThermalUnitBlock::deserialize( const netCDF::NcGroup & group )
  if( ! ::deserialize( group , "StartUpCost" , f_time_horizon , v_StartUpCost ,
                       true , true , v_change_intervals ) )
   v_StartUpCost.resize( f_time_horizon );
+
+ // the start-up tiers, none if NumberStartUpTiers is absent or 0
+ Index ntiers = 0;
+ deserialize_dim( group , "NumberStartUpTiers" , ntiers );
+ v_StartUpTierDelay.clear();
+ v_StartUpTierCost.clear();
+ if( ntiers > 0 ) {
+  ::deserialize( group , "StartUpTierDelay" , ntiers , v_StartUpTierDelay ,
+                 false , false );
+  ::deserialize( group , "StartUpTierCost" , ntiers , v_StartUpTierCost ,
+                 false , false );
+  for( Index s = 0 ; s < ntiers ; ++s )
+   if( v_StartUpTierDelay[ s ] <
+       ( s ? v_StartUpTierDelay[ s - 1 ] + 1 : Index( 1 ) ) )
+    throw( std::invalid_argument( "ThermalUnitBlock::deserialize: "
+                                  "StartUpTierDelay must be increasing and "
+                                  "at least 1" ) );
+  check_tier_costs( v_StartUpTierCost , "ThermalUnitBlock::deserialize" );
+  }
 
  // a unit that pays nothing to shut down keeps the vector empty, and then
  // the Objective has no term for the shut-down variables
@@ -401,10 +422,9 @@ void ThermalUnitBlock::deserialize( const netCDF::NcGroup & group )
 
 /*--------------------------------------------------------------------------*/
 
-/*
 std::vector< std::string > ThermalUnitBlock::expected_dims( void )
  const {
- static const std::vector< std::string > ed = { };
+ static const std::vector< std::string > ed = { "NumberStartUpTiers" };
 
  auto ret = UnitBlock::expected_dims();
  ret.insert( ret.end() , ed.begin() , ed.end() );
@@ -412,7 +432,7 @@ std::vector< std::string > ThermalUnitBlock::expected_dims( void )
  return( ret );
  }
 
-----------------------------------------------------------------------------*/
+/*--------------------------------------------------------------------------*/
 
 std::vector< std::string > ThermalUnitBlock::expected_vars( void )
  const {
@@ -422,7 +442,7 @@ std::vector< std::string > ThermalUnitBlock::expected_vars( void )
     "PrimarySpinningReserveCost" , "SecondarySpinningReserveCost" ,
     "ReactiveLinearTerm" ,
     "LinearTerm" , "QuadTerm" , "ConstTerm" , "StartUpCost" ,
-    "ShutDownCost" ,
+    "StartUpTierDelay" , "StartUpTierCost" , "ShutDownCost" ,
     "FixedConsumption" , "InertiaCommitment" , "InitialPower" , "MinUpTime" ,
     "MinDownTime" , "InitUpDownTime" , "Availability" , "StartUpLimit" ,
     "ShutDownLimit" , "MaxRampUpSteps" , "MaxRampDownSteps" ,
@@ -968,6 +988,58 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
     "ThermalUnitBlock::generate_abstract_variables: invalid formulation" ) );
 
   }  // end( switch )
+
+ // the start-up tiers- - - - - - - - - - - - - - - - - - - - - - - - - - - -
+ // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+ // the Variable that pay them [see TierTerm]: in the arc formulations the
+ // arcs of the off runs that end with a start-up; in 3bin and T, a matching
+ // variable for each start-up at t and each shut-down t - d with
+ // tau^- <= d < L_S (also the one before the horizon of a unit off, whose
+ // duration t - tau_0 is less than L_S at the instants t < init_t +
+ // L_S - tau^- whatever tau_0 the first free instant init_t allows [see
+ // set_init_updown_time()]), or with SUTypes an indicator for each start-up
+ // at t and each tier but the last whose durations reach tau^-
+
+ v_tier_terms.clear();
+ const auto form = wf & FormMsk;
+ f_su_fold = ( ( form == tbinForm ) || ( form == TForm ) ) &&
+             ( ! v_StartUpTierCost.empty() );
+ f_su_sti = f_su_fold && ( wf & SUTypes );
+
+ if( ( ! v_StartUpTierCost.empty() ) && ( ! v_commitment_minus.empty() ) )
+  for( Index j = 0 ; j < v_Y_minus.size() ; ++j )
+   if( v_Y_minus[ j ].second <= f_time_horizon )
+    v_tier_terms.push_back( { & v_commitment_minus[ j ] ,
+                              int( v_Y_minus[ j ].first ) ,
+                              v_Y_minus[ j ].second - 1 ,
+                              ( f_InitUpDownTime <= 0 ) &&
+                              ( v_Y_minus[ j ].first == 0 ) } );
+
+ const Index LS = v_StartUpTierDelay.empty() ? 0
+                                             : v_StartUpTierDelay.back();
+ if( f_su_fold && ( LS > f_MinDownTime ) ) {
+  const Index S = v_StartUpTierDelay.size();
+  for( Index t = init_t ; t < f_time_horizon ; ++t )
+   if( f_su_sti ) {
+    for( Index s = 0 ; s + 1 < S ; ++s )
+     if( v_StartUpTierDelay[ s + 1 ] > f_MinDownTime )
+      v_tier_terms.push_back( { nullptr , int( s ) , t , false } );
+    }
+   else {
+    for( Index d = f_MinDownTime ; ( d < LS ) && ( d <= t - init_t ) ; ++d )
+     v_tier_terms.push_back( { nullptr , int( t - d ) , t , false } );
+    if( ( f_InitUpDownTime <= 0 ) && ( t < init_t + LS - f_MinDownTime ) )
+     v_tier_terms.push_back( { nullptr , 0 , t , true } );
+    }
+
+  v_su_tier.resize( v_tier_terms.size() );
+  for( Index i = 0 ; i < v_su_tier.size() ; ++i ) {
+   v_su_tier[ i ].set_type( ColVariable::kNonNegative );
+   v_tier_terms[ i ].var = & v_su_tier[ i ];
+   }
+  add_static_variable( v_su_tier , f_su_sti ? "eta_su_thermal"
+                                            : "mu_su_thermal" );
+  }
 
  // the variables for the reference schedule, if there- - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -3233,6 +3305,75 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
    }
   }
 
+ // the rows of the start-up tiers in 3bin and T [see the class
+ // documentation]: those of a start-up t, the sum of its Variable at most
+ // v_t, and either those of a shut-down t', the sum of its matching
+ // variables at most w_t' (at most 1 for the one before the horizon), or
+ // those of the indicator of the tier s at t, at most the sum of the w_t'
+ // with t - t' a duration of s (plus 1 if t - tau_0 is one of them for a
+ // unit off before the horizon, the only datum that the rows depend on)
+ if( ! v_su_tier.empty() ) {
+  const Index T = f_time_horizon;
+  const auto & L = v_StartUpTierDelay;
+  std::vector< LinearFunction::v_coeff_pair > on( T );
+  std::vector< LinearFunction::v_coeff_pair > off;
+  std::vector< double > off_rhs;
+  if( f_su_sti )
+   for( const auto & tt : v_tier_terms ) {
+    on[ tt.on ].push_back( std::make_pair( tt.var , 1.0 ) );
+    const Index s = Index( tt.off );
+    const Index lo = std::max( s ? L[ s ] : Index( 0 ) , f_MinDownTime );
+    LinearFunction::v_coeff_pair row;
+    row.push_back( std::make_pair( tt.var , 1.0 ) );
+    for( Index d = lo ; ( d < L[ s + 1 ] ) && ( d <= tt.on - init_t ) ; ++d )
+     row.push_back( std::make_pair( & v_shut_down[ tt.on - d - init_t ] ,
+                                    -1.0 ) );
+    const long d0 = long( tt.on ) - long( f_InitUpDownTime );
+    off_rhs.push_back( ( f_InitUpDownTime <= 0 ) && ( d0 >= long( lo ) ) &&
+                       ( d0 < long( L[ s + 1 ] ) ) ? 1.0 : 0.0 );
+    off.push_back( std::move( row ) );
+    }
+  else {
+   std::vector< LinearFunction::v_coeff_pair > from( T );
+   LinearFunction::v_coeff_pair pre;
+   for( const auto & tt : v_tier_terms ) {
+    on[ tt.on ].push_back( std::make_pair( tt.var , 1.0 ) );
+    ( tt.pre ? pre : from[ tt.off ] ).push_back(
+                                        std::make_pair( tt.var , 1.0 ) );
+    }
+   for( Index t = init_t ; t < T ; ++t )
+    if( ! from[ t ].empty() ) {
+     from[ t ].push_back( std::make_pair( & v_shut_down[ t - init_t ] ,
+                                          -1.0 ) );
+     off.push_back( std::move( from[ t ] ) );
+     off_rhs.push_back( 0 );
+     }
+   if( ! pre.empty() ) {
+    off.push_back( std::move( pre ) );
+    off_rhs.push_back( 1 );
+    }
+   }
+
+  Index non = 0;
+  for( Index t = init_t ; t < T ; ++t )
+   if( ! on[ t ].empty() )
+    ++non;
+  size_rows( SUTierOn_Const , non );
+  for( Index t = init_t , i = 0 ; t < T ; ++t )
+   if( ! on[ t ].empty() ) {
+    on[ t ].push_back( std::make_pair( & v_start_up[ t - init_t ] , -1.0 ) );
+    put_row( SUTierOn_Const , i++ , std::move( on[ t ] ) , -Inf< double >() ,
+             0 );
+    }
+  add_rows( SUTierOn_Const , "StartUpTierOn_Const_Thermal" );
+
+  size_rows( SUTierOff_Const , off.size() );
+  for( Index i = 0 ; i < off.size() ; ++i )
+   put_row( SUTierOff_Const , i , std::move( off[ i ] ) , -Inf< double >() ,
+            off_rhs[ i ] );
+  add_rows( SUTierOff_Const , "StartUpTierOff_Const_Thermal" );
+  }
+
  // the box of the active power, 0 <= p[ t ] <= the operational maximum
  // power: the rows that tie the power to the commitment imply it, but a
  // Solver that only reads the boxes (say, a BoxSolver bounding the
@@ -4050,7 +4191,8 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
  //
  // the order of the variables in the Objective Function is:
  //
- // - first f_time_horizon - init_t start-up variables
+ // - first f_time_horizon - init_t start-up variables, which in 3bin and T
+ //   also pay the cost of the last start-up tier [see su_fold()]
  //
  // - then, if the unit pays to shut down, f_time_horizon - init_t shut-down
  //   variables
@@ -4065,6 +4207,8 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
  // - then possibly f_time_horizon secondary reserve variables
  //
  // - then possibly the perspective-cut and reactive power variables
+ //
+ // - then the Variable that pay the start-up tiers, if any [see TierTerm]
  //
  // - and FINALLY, if present, the single design (investment) variable
  //
@@ -4096,9 +4240,10 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
  // add the start-up variables- - - - - - - - - - - - - - - - - - - - - - - -
  // add start-up variables for tbin and T formulations
  //if( ( AR & FormMsk ) == tbinForm || ( AR & FormMsk ) == TForm )
+ const double fold = su_fold( v_StartUpTierCost );
  for( Index t = init_t ; t < f_time_horizon ; ++t )
   vars.push_back( std::make_tuple( & v_start_up[ t - init_t ] ,
-                                   v_StartUpCost[ t ] , 0 ) );
+                                   v_StartUpCost[ t ] + fold , 0 ) );
 
  // add the shut-down variables, if the unit pays anything to shut down - - -
  f_shut_down_in_obj = ! v_ShutDownCost.empty();
@@ -4106,17 +4251,6 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
   for( Index t = init_t ; t < f_time_horizon ; ++t )
    vars.push_back( std::make_tuple( & v_shut_down[ t - init_t ] ,
                                     v_ShutDownCost[ t ] , 0 ) );
- // add start-up variables for pt, DP, SU, SD and SUSD formulations
- /*
- if( ( AR & FormMsk ) == ptForm || ( AR & FormMsk ) == DPForm ||
-     ( AR & FormMsk ) == SUForm || ( AR & FormMsk ) == SDForm ||
-     ( AR & FormMsk ) == SUSDForm )
-   for( Index j = 0 ; j < v_Y_minus.size() ; ++j )
-   if( v_Y_minus[ j ].second != f_time_horizon + 1 )
-    vars.push_back( std::make_tuple( &v_commitment_minus[ j ] ,
-                                 v_StartUpCost[ v_Y_minus[ j ].second - 1 ] ,
-                                 0.0 ) );
- */
 
  // add the active power variables- - - - - - - - - - - - - - - - - - - - - -
  for( Index t = 0 ; t < f_time_horizon ; ++t )
@@ -4240,6 +4374,12 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
     & v_reactive_power[ t ] ,
     ( v_ReactiveLinearTerm.empty() ? 0.0 : v_ReactiveLinearTerm[ t ] ) ,
     0.0 ) );
+
+ // add the Variable that pay the start-up tiers- - - - - - - - - - - - - - -
+ for( const auto & tt : v_tier_terms )
+  vars.push_back( std::make_tuple( tt.var ,
+                                   tier_coef( tt , v_StartUpTierCost ) ,
+                                   0.0 ) );
 
  // add the design (investment) variable LAST - - - - - - - - - - - - - - - -
  // x carries the (per-module) investment cost; a dualizing Solver may
@@ -4697,6 +4837,14 @@ void ThermalUnitBlock::serialize( netCDF::NcGroup & group ) const
  serialize( "ConstTerm" , v_ConstTerm );
  serialize( "StartUpCost" , v_StartUpCost );
  serialize( "ShutDownCost" , v_ShutDownCost );
+
+ if( ! v_StartUpTierDelay.empty() ) {
+  auto ns = group.addDim( "NumberStartUpTiers" , v_StartUpTierDelay.size() );
+  ::serialize( group , "StartUpTierDelay" , netCDF::NcUint() , ns ,
+               v_StartUpTierDelay , false );
+  ::serialize( group , "StartUpTierCost" , netCDF::NcDouble() , ns ,
+               v_StartUpTierCost , false );
+  }
  serialize( "FixedConsumption" , v_FixedConsumption );
  serialize( "InertiaCommitment" , v_InertiaCommitment );
  serialize( "StartUpLimit" , v_StartUpLimit );
@@ -5302,9 +5450,13 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
 
  if( not_dry_run( issueAMod ) && objective_generated() ) {
   // Change the abstract representation
+  // in 3bin and T the start-up variables also pay the last tier
   Subset tmps = subset_sbtrct( subset , init_t );
   DQuadFunction::Vec_FunctionValue tmpv( values.begin() ,
                                          values.begin() + subset.size() );
+  if( f_su_fold )
+   for( auto & v : tmpv )
+    v += su_fold( v_StartUpTierCost );
   static_cast< DQuadFunction * >( objective.get_function()
   )->modify_linear_coefficients( std::move( tmpv ) , std::move( tmps ) ,
                                  true , un_ModBlock( issueAMod ) );
@@ -5371,8 +5523,12 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
 
  if( not_dry_run( issueAMod ) && objective_generated() ) {
   // Change the abstract representation
+  // in 3bin and T the start-up variables also pay the last tier
   DQuadFunction::Vec_FunctionValue tmpv( values.begin() ,
                                          values.begin() + sz );
+  if( f_su_fold )
+   for( auto & v : tmpv )
+    v += su_fold( v_StartUpTierCost );
   static_cast< DQuadFunction * >( objective.get_function()
   )->modify_linear_coefficients( std::move( tmpv ) ,
                                  Range( rng.first - init_t ,
@@ -5388,6 +5544,196 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
                            Observer::par2chnl( issuePMod ) );
 
 }  // end( ThermalUnitBlock::set_startup_costs( range ) )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::check_tier_costs( const std::vector< double > & kappa ,
+                                         const std::string & who ) const
+{
+ for( Index s = 1 ; s < kappa.size() ; ++s )
+  if( kappa[ s ] < kappa[ s - 1 ] )
+   throw( std::invalid_argument( who + ": the cost of the start-up tier " +
+                                 std::to_string( s ) + " is less than the "
+                                 "one of the tier before it" ) );
+
+ }  // end( ThermalUnitBlock::check_tier_costs )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitBlock::tier_coef( const TierTerm & tt ,
+                                    const std::vector< double > & kappa )
+ const
+{
+ if( f_su_sti )
+  return( kappa[ tt.off ] - su_fold( kappa ) );
+
+ const long d = long( tt.on ) - ( tt.pre ? long( f_InitUpDownTime )
+                                         : long( tt.off ) );
+ return( kappa[ start_up_tier( v_StartUpTierDelay , Index( d ) ) ] -
+         su_fold( kappa ) );
+
+ }  // end( ThermalUnitBlock::tier_coef )
+
+/*--------------------------------------------------------------------------*/
+
+std::vector< std::pair< ColVariable * , double > >
+ThermalUnitBlock::start_up_tier_objective(
+                                   const std::vector< double > & kappa ) const
+{
+ std::vector< std::pair< ColVariable * , double > > ret;
+ if( ! objective_generated() )
+  return( ret );
+ ret.reserve( v_tier_terms.size() );
+ for( const auto & tt : v_tier_terms )
+  ret.push_back( std::make_pair( tt.var , tier_coef( tt , kappa ) ) );
+ return( ret );
+
+ }  // end( ThermalUnitBlock::start_up_tier_objective )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::update_objective_tiers(
+                                         const std::vector< double > & kappa ,
+                                         c_ModParam issueAMod )
+{
+ if( ! objective_generated() )
+  return;
+
+ auto qf = static_cast< DQuadFunction * >( objective.get_function() );
+ Subset idx;
+ DQuadFunction::Vec_FunctionValue val;
+ auto put = [ & ]( Index i , double v ) {
+  if( qf->get_linear_coefficient( i ) != v ) {
+   idx.push_back( i );
+   val.push_back( v );
+   }
+  };
+
+ // the start-up variables are the first section of the Objective
+ if( f_su_fold )
+  for( Index t = init_t ; t < f_time_horizon ; ++t )
+   put( t - init_t , v_StartUpCost[ t ] + su_fold( kappa ) );
+
+ const Index first = tier_objective_start( qf );
+ for( Index i = 0 ; i < v_tier_terms.size() ; ++i )
+  put( first + i , tier_coef( v_tier_terms[ i ] , kappa ) );
+
+ if( ! idx.empty() )
+  qf->modify_linear_coefficients( std::move( val ) , std::move( idx ) , true ,
+                                  un_ModBlock( issueAMod ) );
+
+ }  // end( ThermalUnitBlock::update_objective_tiers )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::set_startup_tier_costs( MF_dbl_sp values ,
+                                               Subset && subset ,
+                                               const bool ordered ,
+                                               ModParam issuePMod ,
+                                               ModParam issueAMod )
+{
+ static const std::string fn = "ThermalUnitBlock::set_startup_tier_costs";
+
+ if( subset.empty() )
+  return;
+
+ if( values.size() < subset.size() )
+  throw( std::invalid_argument( fn + ": the span is shorter than the "
+                                "Subset" ) );
+
+ std::vector< double > sorted;  // the values in the order of the subset
+ if( ! ordered )
+  sort_by_index( subset , values , sorted );
+
+ if( subset.back() >= v_StartUpTierCost.size() )
+  throw( std::invalid_argument( fn + ": invalid tier in subset" ) );
+
+ if( identical( v_StartUpTierCost , subset , values ) )  // nothing changes
+  return;
+
+ auto kappa = v_StartUpTierCost;
+ assign( kappa , subset , values );
+ check_tier_costs( kappa , fn );
+
+ if( not_dry_run( issueAMod ) )
+  // Change the abstract representation
+  update_objective_tiers( kappa , issueAMod );
+
+ if( not_dry_run( issuePMod ) )
+  // Change the physical representation
+  v_StartUpTierCost = std::move( kappa );
+
+ if( issue_pmod( issuePMod , ThermalUnitBlockMod::changes_of(
+                 ThermalUnitBlockMod::eSetSUTC ) ) )
+  // Issue a Physical Modification
+  Block::add_Modification( std::make_shared< ThermalUnitBlockSbstMod >(
+                            this , ThermalUnitBlockMod::eSetSUTC ,
+                            std::move( subset ) ) ,
+                           Observer::par2chnl( issuePMod ) );
+
+ }  // end( ThermalUnitBlock::set_startup_tier_costs( subset ) )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::set_startup_tier_costs( MF_dbl_sp values ,
+                                               Range rng ,
+                                               ModParam issuePMod ,
+                                               ModParam issueAMod )
+{
+ rng.second = std::min( rng.second , Index( v_StartUpTierCost.size() ) );
+ if( rng.second <= rng.first )
+  return;
+
+ Subset subset( rng.second - rng.first );
+ std::iota( subset.begin() , subset.end() , rng.first );
+ set_startup_tier_costs( values , std::move( subset ) , true , issuePMod ,
+                         issueAMod );
+
+ }  // end( ThermalUnitBlock::set_startup_tier_costs( range ) )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::tier_objective_change( const DQuadFunction * qf ,
+                                              Index first , Index last ,
+                                              ModParam par )
+{
+ // the tier of each Variable of v_tier_terms
+ auto tier = [ & ]( const TierTerm & tt ) -> Index {
+  if( f_su_sti )
+   return( Index( tt.off ) );
+  const long d = long( tt.on ) - ( tt.pre ? long( f_InitUpDownTime )
+                                          : long( tt.off ) );
+  return( start_up_tier( v_StartUpTierDelay , Index( d ) ) );
+  };
+
+ // the new cost of the tier of each changed coefficient; the last tier is
+ // on the start-up variables too in 3bin and T, where no Variable of
+ // v_tier_terms pays it, so that it does not change
+ const Index start = tier_objective_start( qf );
+ const double fold = su_fold( v_StartUpTierCost );
+ auto kappa = v_StartUpTierCost;
+ std::vector< bool > seen( kappa.size() , false );
+ for( Index i = first ; i < last ; ++i ) {
+  const Index s = tier( v_tier_terms[ i ] );
+  kappa[ s ] = qf->get_linear_coefficient( start + i ) + fold;
+  seen[ s ] = true;
+  }
+
+ for( Index i = 0 ; i < v_tier_terms.size() ; ++i ) {
+  const Index s = tier( v_tier_terms[ i ] );
+  if( seen[ s ] &&
+      ( qf->get_linear_coefficient( start + i ) != kappa[ s ] - fold ) )
+   throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: the "
+                                 "cost of a start-up tier is the same for "
+                                 "all its Variable, and a change of the "
+                                 "Objective has to give it to all of "
+                                 "them" ) );
+  }
+
+ set_startup_tier_costs( MF_dbl_sp( kappa ) ,
+                         Range( 0 , kappa.size() ) , par , eDryRun );
+
+ }  // end( ThermalUnitBlock::tier_objective_change )
 
 /*--------------------------------------------------------------------------*/
 
@@ -6587,6 +6933,11 @@ void ThermalUnitBlock::guts_of_set_init_updown_time( int value ,
    throw;
    }
 
+ // the first start-up of a unit off before the horizon pays the tier of
+ // its duration from tau_0
+ if( not_dry_run( issueAMod ) )
+  update_objective_tiers( v_StartUpTierCost , issueAMod );
+
  if( issue_pmod( issuePMod , ThermalUnitBlockMod::changes_of(
                  ThermalUnitBlockMod::eSetInitUD ) ) )
   // Issue a Physical Modification
@@ -6687,7 +7038,8 @@ void ThermalUnitBlock::update_objective_start_up( const Subset & subset ,
   auto var_index = function->is_active( &v_start_up[ t - init_t ] );
   assert( var_index < function->get_num_active_var() );
   function->modify_linear_coefficient( var_index ,
-                                       v_StartUpCost[ t ] ,
+                                       v_StartUpCost[ t ] +
+                                       su_fold( v_StartUpTierCost ) ,
                                        un_ModBlock( issueAMod ) );
  }
 }  // end( ThermalUnitBlock::update_objective_start_up )
@@ -7001,7 +7353,64 @@ void ThermalUnitBlock::set_solution( void )
  if( ! v_commitment_plus.empty() )
   set_path_solution();
 
+ // the matching variables or the indicators of the start-up tiers
+ if( ! v_su_tier.empty() )
+  set_tier_solution();
+
  }  // end( ThermalUnitBlock::set_solution )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::set_tier_solution( void )
+{
+ auto Ci = get_const_commitment( 0 );
+ const Index T = f_time_horizon;
+
+ // defined only for an integer commitment, as the path [see
+ // set_path_solution()]
+ for( Index t = 0 ; t < T ; ++t ) {
+  const double ut = Ci[ t ].get_value();
+  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > 1e-6 )
+   return;
+  }
+
+ // the first off instant of the off run that ends with the start-up at t
+ // (none if there is no start-up at t), and whether the run starts before
+ // the horizon
+ constexpr long none = std::numeric_limits< long >::max();
+ std::vector< long > from( T , none );
+ std::vector< bool > from_pre( T , false );
+ bool on = f_InitUpDownTime > 0;
+ bool pre = ! on;
+ long first = f_InitUpDownTime;
+ for( Index t = 0 ; t < T ; ++t ) {
+  const bool u = Ci[ t ].get_value() > 0.5;
+  if( u && ( ! on ) ) {
+   from[ t ] = first;
+   from_pre[ t ] = pre;
+   }
+  if( ( ! u ) && on ) {
+   first = long( t );
+   pre = false;
+   }
+  on = u;
+  }
+
+ for( const auto & tt : v_tier_terms ) {
+  const long f = from[ tt.on ];
+  bool one;
+  if( f_su_sti )
+   one = ( f != none ) &&
+         ( start_up_tier( v_StartUpTierDelay , Index( long( tt.on ) - f ) )
+           == Index( tt.off ) );
+  else
+   one = ( f != none ) && ( from_pre[ tt.on ] == tt.pre ) &&
+         ( tt.pre || ( f == long( tt.off ) ) );
+  if( ! tt.var->is_fixed() )
+   tt.var->set_value( one ? 1 : 0 );
+  }
+
+ }  // end( ThermalUnitBlock::set_tier_solution )
 
 /*--------------------------------------------------------------------------*/
 
@@ -7220,11 +7629,21 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
     return;  // only the design coefficient changed
    }
 
+  // the Variable that pay the start-up tiers come right before the design
+  // variable: peel off a change to them [see tier_objective_change()]
+  const Index ntv = nav - v_tier_terms.size();
+  if( r > ntv ) {
+   tier_objective_change( qf , std::max( l , ntv ) - ntv , r - ntv , par );
+   r = ntv;
+   if( r <= l )
+    return;  // only the coefficients of the tiers changed
+   }
+
   // reactive power variables are the trailing section: peel off any index in
-  // [ q_start , nav ) and route it to set_reactive_linear_term(),
+  // [ q_start , ntv ) and route it to set_reactive_linear_term(),
   // then let the code below handle the remaining (non-reactive) prefix only.
   if( f_reactive_power ) {
-   const Index q_start = nav - th;
+   const Index q_start = ntv - th;
    if( r > q_start ) {
     const Index rl = std::max( l , q_start );
     std::vector< double > qv( r - rl );
@@ -7247,11 +7666,14 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
   Index gl = 0;
   Index gr = th - init_t;
 
+  // in 3bin and T the start-up variables also pay the last tier
+  const double fold = su_fold( v_StartUpTierCost );
+
   if( l < gr ) {  // startup variables
    Index r2 = std::min( r , gr );
    auto nvit = nv.begin();
    for( Index i = l ; i < r2 ; )
-    *( nvit++ ) = coef( i++ );
+    *( nvit++ ) = coef( i++ ) - fold;
    // set_startup_costs( Range ) expects rng in time-space [ init_t ,
    // f_time_horizon ); active-var indices [ l , r2 ) correspond to time
    // indices [ l + init_t , r2 + init_t )
@@ -7469,6 +7891,7 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
 
  Subset tail_reduced;  // storage when the appended indices are peeled off
  Subset des_reduced;  // storage when the trailing design index is peeled off
+ Subset tier_reduced;  // storage when the indices of the tiers are peeled off
  Subset reduced;  // storage when the reactive tail has to be peeled off
  if( sbs ) {
   if( sbs->back() > qf->get_num_active_var() )
@@ -7501,11 +7924,22 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
     return;  // only the design coefficient changed
    }
 
+  // the Variable that pay the start-up tiers (see the ranged case)
+  const Index ntv = nav - v_tier_terms.size();
+  auto tit = std::lower_bound( sbs->begin() , sbs->end() , ntv );
+  if( tit != sbs->end() ) {
+   tier_objective_change( qf , *tit - ntv , sbs->back() + 1 - ntv , par );
+   tier_reduced.assign( sbs->begin() , tit );
+   sbs = & tier_reduced;
+   if( sbs->empty() )
+    return;  // only the coefficients of the tiers changed
+   }
+
   // peel off the trailing reactive section (see the ranged case): entries in
-  // [ q_start , nav ) go to set_reactive_linear_term(); the
+  // [ q_start , ntv ) go to set_reactive_linear_term(); the
   // remaining prefix is handled by the section walk below unchanged.
   if( f_reactive_power ) {
-   const Index q_start = nav - th;
+   const Index q_start = ntv - th;
    auto qit = std::lower_bound( sbs->begin() , sbs->end() , q_start );
    if( qit != sbs->end() ) {
     Subset qms( std::distance( qit , sbs->end() ) );
@@ -7542,9 +7976,11 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    auto nmsit = nms.begin();
    // set_startup_costs( Subset ) expects subset entries in time-space
    // [ init_t , f_time_horizon ); active-var indices [ 0 , th - init_t )
-   // map to time indices by adding init_t
+   // map to time indices by adding init_t; in 3bin and T the start-up
+   // variables also pay the last tier
+   const double fold = su_fold( v_StartUpTierCost );
    while( l != r ) {
-    *( nvit++ ) = coef( *l );
+    *( nvit++ ) = coef( *l ) - fold;
     *( nmsit++ ) = *( l++ ) + init_t;
     }
    set_startup_costs( MF_dbl_sp( nv ) , std::move( nms ) , true , par ,

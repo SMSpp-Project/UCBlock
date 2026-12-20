@@ -40,7 +40,15 @@
  * \f$ c^{any}_t \f$, the least cost of a schedule that is off at \f$ t \f$,
  * which is used only at the end of the horizon. Finally, the values
  * \f$ \phi^{sd}_h( o ) \f$ are the least costs of the schedules that are on
- * at \f$ h \f$ and off at \f$ h + 1 \f$ with off-label \f$ o \f$.
+ * at \f$ h \f$ and off at \f$ h + 1 \f$ with off-label \f$ o \f$. A unit
+ * with start-up tiers [see ThermalUnitBlock], whose start-up costs
+ * \f$ \kappa_{s(d)} \f$ more after \f$ d \f$ instants off, has
+ * \f$ L_r = \max\{ 1 , L_S - \tau^- + 1 \} \f$ off layers instead of one:
+ * \f$ c^{rdy}_t( o ) \f$ is then \f$ c^{rdy}_t( o , l ) \f$, the schedule
+ * being off since exactly \f$ \tau^- + l \f$ instants for
+ * \f$ l < L_r - 1 \f$ and since at least \f$ L_S \f$ for
+ * \f$ l = L_r - 1 \f$, which suffices since every longer run is in the cold
+ * tier.
  *
  * <b>Moves.</b> An on-state with label \f$ \ell \f$ at \f$ t - 1 \f$
  * continues at \f$ t \f$ by the moves \f$ j \in J_t( \ell ) \f$ of
@@ -65,23 +73,25 @@
  *     p - \omega^+_j \leq q \leq p + \omega^-_j \, \bigr\} \, , \quad
  *     \tau \geq 2 \, , \; j \in J_t( \ell ) \, , \tag{1} \\
  *   F^{1,\ell'}_t( p ) &= f_t( p ) + c^{su}_t + g_t( p , \min\{ p -
- *     P^{mn}_t , P^{su}_t - p \} ) + \min \{ \, c^{rdy}_{t-1}( o ) \, : \,
- *     \ell' \in S_t( o ) \, \} \, , \tag{2} \\
+ *     P^{mn}_t , P^{su}_t - p \} ) + \min \{ \, c^{rdy}_{t-1}( o , l ) +
+ *     \kappa_{s(\tau^- + l)} \, : \, \ell' \in S_t( o ) \, \} \, ,
+ *     \tag{2} \\
  *   \phi^{sd}_h( o ) &= c^{sd}_{h+1} + \min \{ \, \widetilde F^{\tau,\ell}_h(
  *     p ) \, : \, \tau \geq \tau^+ \, , \; \varsigma_h( \ell ) = o \, , \;
  *     P^{mn}_h \leq p \leq P^{sd}_{h+1} \, \} \, , \tag{3} \\
- *   c^{rdy}_t( o ) &= \min \Bigl( \bigl\{ \, c^{rdy}_{t-1}( o' ) \, : \,
- *     \iota_t( o' , 1 ) = o \, \bigr\} \cup \bigl\{ \,
- *     \phi^{sd}_{t-\tau^-}( o' ) \, : \, \iota_{t-\tau^-+1}( o' , \tau^- ) = o
- *     \, \bigr\} \Bigr) \, , \tag{4} \\
+ *   c^{rdy}_t( o , l ) &= \min \Bigl( \bigl\{ \, c^{rdy}_{t-1}( o' , l' )
+ *     \, : \, \iota_t( o' , 1 ) = o \, , \; \min\{ l' + 1 , L_r - 1 \} = l
+ *     \, \bigr\} \cup \bigl\{ \, \phi^{sd}_{t-\tau^-}( o' ) \, : \,
+ *     \iota_{t-\tau^-+1}( o' , \tau^- ) = o \, , \; l = 0 \, \bigr\}
+ *     \Bigr) \, , \tag{4} \\
  *   c^{any}_t &= \min \bigl\{ \, c^{any}_{t-1} \, , \; \min_o
  *     \phi^{sd}_{t-1}( o ) \, \bigr\} \, , \tag{5}
  * \f}
  * where (1) is defined for \f$ p \in [ \max\{ P^{mn}_t , p^{lo}_j \} , \min\{
  * P^{mx}_t , p^{hi}_j \} ] \f$, (2) for \f$ p \in [ P^{mn}_t , \min\{
  * P^{mx}_t , P^{su}_t \} ] \f$ intersected with the range of \f$ \ell' \f$
- * (the start-up cost \f$ c^{su}_t \f$ depends only on the instant of the
- * start-up, since the state does not carry how long the unit has been off).
+ * (without tiers \f$ L_r = 1 \f$, \f$ \kappa = 0 \f$ and the layer index
+ * \f$ l = 0 \f$ is dropped).
  * In (3), \f$ \widetilde F^{\tau,\ell}_h \f$ is \f$ F^{\tau,\ell}_h \f$ with
  * the cap of the reserve band of instant \f$ h \f$ lowered to
  * \f$ P^{sd}_{h+1} \f$; this requires recomputing (1) at \f$ h \f$ (or
@@ -125,12 +135,15 @@
  * and \f$ p_{-1} < P^{mn}_0 \f$, which ThermalUnitBlock excludes. When it is
  * off there, the unit is then ready to start up at \f$ t + 1 \f$ as soon as
  * \f$ t + 1 \geq \tau^- \f$, which adds the value \f$ c^{sd}_0 \f$ (the
- * initial off-trail) to the sets of (4). If, instead, the unit is off before
+ * initial off-trail) to the sets of (4), in the layer of the
+ * \f$ t + 1 \f$ instants off. If, instead, the unit is off before
  * the horizon (\f$ \tau_0 \leq 0 \f$), it may start up at 0 if
- * \f$ - \tau_0 \geq \tau^- \f$, by (2) with \f$ c^{rdy}_{-1} = 0 \f$. It may
- * also be off at 0 at no cost, and it is then ready to start up at
- * \f$ t + 1 \f$ as soon as \f$ - \tau_0 + t + 1 \geq \tau^- \f$, which adds
- * the value 0 to the sets of (4). In both cases the initial off-trail needs
+ * \f$ - \tau_0 \geq \tau^- \f$, by (2) with \f$ c^{rdy}_{-1} = 0 \f$ and
+ * the tier of \f$ - \tau_0 \f$ instants off. It may also be off at 0 at no
+ * cost, and it is then ready to start up at \f$ t + 1 \f$ as soon as
+ * \f$ - \tau_0 + t + 1 \geq \tau^- \f$, which adds the value 0 to the sets
+ * of (4), in the layer of the \f$ - \tau_0 + t + 1 \f$ instants off. In
+ * both cases the initial off-trail needs
  * no instant fixed on in \f$ 0 , \ldots , t \f$.
  *
  * <b>End of the horizon.</b> The optimal value is
@@ -631,8 +644,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   *   \f$ t - 1 \f$, BAD for a start-up and for the states at
   *   \f$ t = 0 \f$;
   *
-  * - off : the label of the off-state the unit started up from, for a
-  *   start-up (\f$ \tau = 1 \f$);
+  * - off : the off-state the unit started up from, for a start-up
+  *   (\f$ \tau = 1 \f$), i.e., \f$ l E + o \f$ for its layer \f$ l \f$
+  *   and its label \f$ o \f$, with \f$ E \f$ = off_labels();
   *
   * - move : the tag of the move that has been taken, -1 for a start-up;
   *
@@ -833,10 +847,12 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  // -- OFF-side values -------------------------------------------------- //
  // the arrays indexed by time and off label are flat, entry t * E + e with
  // E = off_labels(), so that a unit with a single label keeps one value per
- // time instant
+ // time instant; those of the ready values also by the off layer l, entry
+ // ( t * Lr + l ) * E + e with Lr the size of su_layer_cost (1 without
+ // start-up tiers)
 
- /// c_off_ready[ t * E + e ] is \f$ c^{rdy}_t( o ) \f$, o = e, of the file
- /// comment
+ /// c_off_ready[ ( t * Lr + l ) * E + e ] is \f$ c^{rdy}_t( o , l ) \f$,
+ /// o = e, of the file comment
  std::vector< double > c_off_ready;
 
  /// c_off_any[ t ] is \f$ c^{any}_t \f$ of the file comment
@@ -854,9 +870,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< double > v_shutdown_p;
  std::vector< OnLink > v_shutdown_link;
 
- /// the instant h of the shut-down that c_off_ready[ t * E + e ] comes from
- /// through the second set of (4), -1 if it is +INF or it comes from the
- /// initial off-trail, and the off-label of that shut-down
+ /// the instant h of the shut-down that c_off_ready[ ( t * Lr + l ) * E + e ]
+ /// comes from through the second set of (4), -1 if it is +INF or it comes
+ /// from the initial off-trail, and the off-label of that shut-down
  std::vector< int > f_ready_pred;
  std::vector< Index > f_ready_lab;
 

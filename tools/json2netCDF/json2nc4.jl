@@ -30,7 +30,9 @@
   time-step: minimum up/down times in PERIODS, ramps in MW/period, costs per
   period. The converter copies them verbatim, but for the ramps and the
   start-up and shut-down limits, which by default it takes from the
-  literature, see `unit_ramps`; with --ramps tight those of the data.
+  literature, see `unit_ramps` (with --ramps tight those of the data), and
+  for the start-up cost of --su-tiers, which depends on the time off (see
+  `def_startup_tiers`).
 
   Author: Fabrizio Lacalandra / Antonio Frangioni
   Date:   2026
@@ -38,6 +40,59 @@
 
 using JSON
 using NCDatasets
+
+# =========================================================================
+#  Start-up tiers
+# =========================================================================
+
+"""
+    def_startup_tiers(grp, c, tau_max, dt)
+
+Write in `grp` the start-up tiers of a unit whose start-up after `y` hours
+off costs `c (1 - 1 / (y + 1))` for `y = 1, ..., tau_max` and as much as
+after `tau_max` hours beyond, the law of the catalogue of the generator: the
+tier of `y` hours begins after `round(y / dt)` periods of `dt` hours (at
+least 1), and of two hours that begin after the same periods the later one
+is kept. The StartUpCost of the unit is then 0.
+"""
+function def_startup_tiers(grp, c::Float64, tau_max::Int, dt::Float64)
+    delay = Int[]
+    cost = Float64[]
+    for y in 1:tau_max
+        L = max(1, round(Int, y / dt))
+        k = c * (1 - 1 / (y + 1))
+        if !isempty(delay) && delay[end] == L
+            cost[end] = k
+        else
+            push!(delay, L)
+            push!(cost, k)
+        end
+    end
+    defDim(grp, "NumberStartUpTiers", length(delay))
+    defVar(grp, "StartUpTierDelay", UInt32, ("NumberStartUpTiers",))[:] =
+        UInt32.(delay)
+    defVar(grp, "StartUpTierCost", Float64, ("NumberStartUpTiers",))[:] =
+        cost
+end
+
+"""
+    def_startup_cost(grp, c, th, g, su_tiers, dt)
+
+Write in `grp` the start-up cost `c` of the unit `g`: as StartUpCost, or,
+if `su_tiers` > 0, as the start-up tiers of `def_startup_tiers` whose
+`tau_max` is the field "tau_max" of the unit (hours) if the data have it,
+and `su_tiers` otherwise.
+"""
+function def_startup_cost(grp, c::Float64, th, g::Int, su_tiers::Int,
+                          dt::Float64)
+    if su_tiers > 0
+        tau_max = haskey(th, "tau_max") ? Int(th["tau_max"][g]) : su_tiers
+        defVar(grp, "StartUpCost", Float64, ())[:] = 0.0
+        def_startup_tiers(grp, c, tau_max, dt)
+    else
+        defVar(grp, "StartUpCost", Float64, ())[:] = c
+    end
+end
 
 # =========================================================================
 #  Main conversion function
@@ -51,9 +106,10 @@ With `nuclear` every unit is a NuclearUnitBlock, and the remaining keywords
 (`rules`) are its operating rules, see `def_nuclear_rules`. `su_frac` scales
 the start-up cost of every unit, whose real value is worth thousands of
 periods of production and therefore keeps the whole fleet on: with it the
-commitment of the marginal units becomes a decision, and they cycle.
-`ramps` chooses the ramps, see `unit_ramps`; but for "tight" the secondary
-demand follows them, see `secondary_for_ramps`.
+commitment of the marginal units becomes a decision, and they cycle. With
+`su_tiers` > 0 the start-up cost depends on the time off, see
+`def_startup_cost`. `ramps` chooses the ramps, see `unit_ramps`; but for
+"tight" the secondary demand follows them, see `secondary_for_ramps`.
 
 With `nuclear_share` < 1 only part of the fleet is nuclear: the units are
 taken by decreasing MaxPower (the first one in the file first on a tie), and
@@ -70,7 +126,7 @@ unit in the data, if any.
 function convert_json_to_nc4(json_path::String, nc_path::String;
                              nuclear::Bool = false, mod_time::Int = 8,
                              mod_frac::Float64 = 0.25,
-                             su_frac::Float64 = 1.0,
+                             su_frac::Float64 = 1.0, su_tiers::Int = 0,
                              nuclear_share::Float64 = 0.0,
                              ramps::String = "literature", rules...)
 
@@ -214,8 +270,8 @@ function convert_json_to_nc4(json_path::String, nc_path::String;
             defVar(ug, "LinearTerm",    Float64, ())[:] = c_lin[g]
             defVar(ug, "QuadTerm",      Float64, ())[:] = c_quad[g]
             defVar(ug, "ConstTerm",     Float64, ())[:] = c_fixed[g]
-            defVar(ug, "StartUpCost",   Float64, ())[:] =
-                su_frac * startup_cost[g]
+            def_startup_cost(ug, su_frac * startup_cost[g], th, g, su_tiers,
+                             Float64(get(meta, "dt_hours", 1.0)))
             defVar(ug, "DeltaRampUp",   Float64, ())[:] = ramp_up[g]
             defVar(ug, "DeltaRampDown", Float64, ())[:] = ramp_down[g]
             defVar(ug, "StartUpLimit",  Float64, ())[:] = min(ramp_up_str[g],   p_max[g])
@@ -368,7 +424,7 @@ end
 # =========================================================================
 
 """
-    emit_thermal_single_tubs(json_path, outdir; n_units, ramps)
+    emit_thermal_single_tubs(json_path, outdir; n_units, su_tiers, ramps)
 
 For the first `n_units` thermal generators of the JSON instance, write a
 *standalone* ThermalUnitBlock netCDF file (one per unit) directly testable by
@@ -388,7 +444,7 @@ load-following target swinging between `MinPower` and `MaxPower` with the
 Returns the list of written file paths.
 """
 function emit_thermal_single_tubs(json_path::String, outdir::String;
-                                  n_units::Int = 5,
+                                  n_units::Int = 5, su_tiers::Int = 0,
                                   ramps::String = "literature")
     data = JSON.parsefile(json_path)
     meta = data["metadata"]
@@ -446,7 +502,8 @@ function emit_thermal_single_tubs(json_path::String, outdir::String;
             # unit then wants to stay on and track the demand, so ramps and
             # start-up/shut-down limits actually bind
             defVar(blk, "ConstTerm",      Float64, ())[:] = 0.0
-            defVar(blk, "StartUpCost",    Float64, ())[:] = startup_cost[g]
+            def_startup_cost(blk, startup_cost[g], th, g, su_tiers,
+                             Float64(get(meta, "dt_hours", 0.25)))
             defVar(blk, "StartUpLimit",   Float64, ())[:] = min(ramp_up_str[g],   p_max[g])
             defVar(blk, "ShutDownLimit",  Float64, ())[:] = min(ramp_down_str[g], p_max[g])
             defVar(blk, "MinUpTime",      UInt32,  ())[:] = UInt32(min_up_time[g])
@@ -729,7 +786,7 @@ function emit_nuclear_single_tubs(json_path::String, outdir::String;
                                   week_length::Int = 0,
                                   init_off::Bool = false,
                                   swing::Float64 = 0.0,
-                                  su_frac::Float64 = 1.0,
+                                  su_frac::Float64 = 1.0, su_tiers::Int = 0,
                                   deep::Bool = false, deeps_per_day::Int = -1,
                                   deep_frac::Float64 = 0.4,
                                   deep_pn::Float64 = 0.0,
@@ -834,8 +891,9 @@ function emit_nuclear_single_tubs(json_path::String, outdir::String;
             # one is worth thousands of periods of production, so the unit
             # would simply never start and the rules that follow a start-up
             # would never be exercised
-            defVar(blk, "StartUpCost",    Float64, ())[:] =
-                init_off ? 0.0 : su_frac * startup_cost[g]
+            def_startup_cost(blk, init_off ? 0.0 : su_frac * startup_cost[g],
+                             th, g, su_tiers,
+                             Float64(get(meta, "dt_hours", 0.25)))
             defVar(blk, "StartUpLimit",   Float64, ())[:] = min(ramp_up_str[g],   p_max[g])
             defVar(blk, "ShutDownLimit",  Float64, ())[:] = min(ramp_down_str[g], p_max[g])
             defVar(blk, "MinUpTime",      UInt32,  ())[:] = UInt32(min_up_time[g])
@@ -927,6 +985,10 @@ Options (nuclear modes; the operating rules of NuclearUnitBlock):
   --swing F           the trough of the load-following target goes F of the
                       range below MinPower, default 0
   --su-frac F         multiply the start-up cost by F, default 1
+  --su-tiers H        the start-up cost c depends on the hours y off,
+                      c (1 - 1 / (y + 1)) up to y = H (or to the field
+                      tau_max of the unit in the data), as start-up tiers
+                      (also in the other modes), default none
   --day-length D      periods of a day (DayLength), default the horizon
   --mods-per-day C    modulations per day, default unlimited
   --starts-per-day V  start-ups per day, default unlimited
@@ -1024,6 +1086,8 @@ function main()
             rules[:swing] = parse(Float64, ARGS[i += 1])
         elseif a == "--su-frac"
             rules[:su_frac] = parse(Float64, ARGS[i += 1])
+        elseif a == "--su-tiers"
+            rules[:su_tiers] = parse(Int, ARGS[i += 1])
         elseif a == "--day-length"
             rules[:day_length] = parse(Int, ARGS[i += 1])
         elseif a == "--mods-per-day"
@@ -1096,7 +1160,8 @@ function main()
     # mode 1a: standalone single-unit ThermalUnitBlock files
     if !isempty(thermal_single_dir)
         emit_thermal_single_tubs(json_path, thermal_single_dir;
-                                 n_units = n_units, ramps = ramps)
+                                 n_units = n_units, ramps = ramps,
+                                 su_tiers = pop!(rules, :su_tiers, 0))
         return
     end
 
@@ -1113,6 +1178,7 @@ function main()
     nc_path = length(positional) >= 2 ? positional[2] :
               (replace(json_path, r"\.json$" => ".nc4") == json_path ?
                json_path * ".nc4" : replace(json_path, r"\.json$" => ".nc4"))
+    su_tiers = pop!(rules, :su_tiers, 0)
 
     single_only = intersect(keys(rules),
                             (:periods, :reserve, :reactive, :suffix,
@@ -1129,7 +1195,8 @@ function main()
     convert_json_to_nc4(json_path, nc_path;
                         nuclear = nuclear, mod_time = mod_time,
                         mod_frac = mod_frac, su_frac = su_frac,
-                        nuclear_share = nuclear_share, ramps = ramps,
+                        su_tiers = su_tiers, nuclear_share = nuclear_share,
+                        ramps = ramps,
                         rules...)
 end
 

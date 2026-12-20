@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitBlock` has start-up costs that depend on how long the unit has
+  been off: the optional start-up tiers of its netCDF group
+  (`NumberStartUpTiers`, `StartUpTierDelay`, `StartUpTierCost`), increasing
+  delays in instants and nondecreasing costs, a start-up after `d` instants
+  off costing `StartUpCost` plus the cost of the tier of `d`, the off time
+  before the horizon being that of `InitUpDownTime`; without them nothing
+  changes. The costs of the tiers change by `set_startup_tier_costs()` and
+  the `Modification` `ThermalUnitBlockMod::eSetSUTC`, or through the
+  `Objective`, the delays are fixed once the unit is loaded. In the pt, DP,
+  SU, SD and SUSD formulations the tier is paid on the arcs of the off runs,
+  in 3bin and T by the matching variables of Knueven, Ostrowski and Watson
+  (2020), or, with the bit `SUTypes` of the formulation, by the start-up
+  type indicators of Morales-España, Latorre and Ramos (2013), both exact
+  for nondecreasing costs; `start_up_tier_objective()` gives the `Variable`
+  that pay them. `ThermalUnitDPSolver` prices each start-up by the duration
+  of its off run, `ThermalUnitExtDPSolver` keeps the off states by duration
+  from the minimum down time to the cold start, and their bounds take the
+  least tier; so do the dynamic programs of `NuclearUnitBlock`.
+- `json2nc4.jl` writes the start-up cost of the catalogue,
+  `c (1 - 1 / (y + 1))` after `y` hours off up to the cold time, as
+  start-up tiers with `--su-tiers`, and `nc4generator` those of the
+  cooling and banking costs of the MOD files, which it refused; the script
+  `data/gen_startup_tiers.py` gives the start-up tiers to single-unit
+  instances.
+
 - `HydroUnitBlock::get_flow_rate_value()` and `set_flow_rate_value()` read
   and write the flow of an arc whether its flow Variable is there or not.
 - `NuclearUnitBlock` has two more operating rules and one more way of

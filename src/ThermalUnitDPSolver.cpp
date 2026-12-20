@@ -596,7 +596,7 @@ void ThermalUnitDPSolver::build_graph( void )
    // construct the "normal" arcs up to ( s , jend - 1 ); the on node is
    // created when it is first reached [see on_node()]
    for( Index j = t_init ; j < jend ; ++j , ++ai ) {
-    ai->cost1 = compute_startup_costs( 0 , j );
+    ai->cost1 = compute_startup_costs( f_start , j );
     ai->cost2 = 0;
     ai->tail = & on_node( j , 0 , - TUDPINF , TUDPINF );
     }
@@ -741,7 +741,7 @@ void ThermalUnitDPSolver::build_graph( void )
 
    // construct the "normal" arcs up to ( i , jend - 1 )
    for( Index j = i + mdt ; j < jend ; ++j , ++ai ) {
-    ai->cost1 = compute_startup_costs( i , j );
+    ai->cost1 = compute_startup_costs( nd , j );
     ai->cost2 = 0;
     ai->tail = & on_node( j , 0 , - TUDPINF , TUDPINF );
     }
@@ -792,7 +792,8 @@ void ThermalUnitDPSolver::price_arcs( void )
   if( ! nd.on ) {  // the start-up at the tail, none into d
    for( auto & a : nd.v_arcs )
     a.cost1 = ( a.tail == &f_end ) ? 0
-                                   : compute_startup_costs( h , a.tail->h );
+                                   : compute_startup_costs( nd ,
+                                                            a.tail->h );
    continue;
    }
   // the shut-down and the fixed costs of the on-run [ h , k ), summed in
@@ -1211,7 +1212,7 @@ void ThermalUnitDPSolver::off_heads( const node & nd , F && f )
  if( e != NO_LABEL )
   for( Index j = jbeg ; j < jend ; ++j ) {
    const auto s = start_at( j , ( j > h ) ? idle_label( h , e , j - h ) : e );
-   const double c = compute_startup_costs( h , j );
+   const double c = compute_startup_costs( nd , j );
    for( Index i = s.first ; i < s.first + s.second ; ++i )
     f( v_on_nodes[ f_start_ids[ i ] ] , c );
    }
@@ -1472,6 +1473,11 @@ void ThermalUnitDPSolver::build_bounds( void )
  f_cf.assign( T + 1 , 0 );
  f_bscale = 0;
 
+ // the largest cost of a start-up tier, which any start-up may add
+ double su_scale = 0;
+ for( const double k : su_layer_cost )
+  su_scale = std::max( su_scale , std::abs( k ) );
+
  const PQFun nodisc;
  PQFun G;
  for( Index t = 0 ; t < T ; ++t ) {
@@ -1492,6 +1498,7 @@ void ThermalUnitDPSolver::build_bounds( void )
     std::abs( quad_term[ t ] ) * P * P + std::abs( linear_term[ t ] ) * P +
     std::abs( c ) +
     ( startup_costs.empty() ? 0 : std::abs( startup_costs[ t ] ) ) +
+    su_scale +
     ( shutdown_costs.empty() ? 0 : std::abs( shutdown_costs[ t ] ) ) +
     ( lb[ t ] < TUDPINF ? std::abs( lb[ t ] ) : 0 );
   }

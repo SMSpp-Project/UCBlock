@@ -15,6 +15,7 @@
  * \copyright &copy; by Antonio Frangioni, Niccolo' Iardella
  */
 
+#include <cmath>
 #include <iomanip>
 #include <getopt.h>
 
@@ -54,6 +55,10 @@ struct ThermalUnit
  double StartUpCost{};
  double BoundOn{};
  double BoundDown{};
+
+ // the start-up tiers [see generate_startup_cost()], none if empty
+ std::vector< unsigned int > StartUpTierDelay;
+ std::vector< double > StartUpTierCost;
 
  /// Loads the data from a line of a MOD file
  void load( std::istream & in ) {
@@ -100,18 +105,27 @@ struct ThermalUnit
       << DeltaRampUp << " \t " << DeltaRampDown << "\n";
  }
 
- /// Generates StartUpCost from
+ /// Generates StartUpCost and the start-up tiers from the data of a MOD file
+ /** A start-up after d periods off costs fixedCost plus the cheaper of
+  * cooling the boiler, coolAndFuelCost ( 1 - e^{ - d / tau } ), and keeping
+  * it hot, hotAndFuelCost d, which is nondecreasing in d: StartUpCost is
+  * fixedCost and the tiers are d = 1 , ... , tauMax periods (at least 1),
+  * the last one standing for all the longer ones; none if both costs are
+  * 0. */
  void generate_startup_cost( void ) {
-  if( ( coolAndFuelCost != 0 ) || ( hotAndFuelCost != 0 ) ) {
-   throw( std::invalid_argument(
-    "Time-dependent start up costs are not allowed" ) );
-  }
-
   StartUpCost = fixedCost;
-  // double coolCost = coolAndFuelCost * ( 1 - exp( -MinDownTime / tau ) ) +
-  //                   fixedCost;
-  // double hotCost = hotAndFuelCost * MinDownTime + fixedCost;
-  // double cost = coolCost < hotCost ? coolCost : hotCost;
+  StartUpTierDelay.clear();
+  StartUpTierCost.clear();
+  if( ( coolAndFuelCost == 0 ) && ( hotAndFuelCost == 0 ) )
+   return;
+
+  const unsigned int D = std::max( 1 , int( tauMax ) );
+  for( unsigned int d = 1 ; d <= D ; ++d ) {
+   const double cool = coolAndFuelCost *
+                       ( tau > 0 ? 1 - std::exp( - double( d ) / tau ) : 1 );
+   StartUpTierDelay.push_back( d );
+   StartUpTierCost.push_back( std::min( cool , hotAndFuelCost * d ) );
+   }
  }
 
  friend std::ostream &
@@ -483,6 +497,13 @@ void serialize_thermalunit( netCDF::NcGroup & g , const ThermalUnit & unit ) {
  serialize( g , "DeltaRampDown" , netCDF::NcDouble() , unit.DeltaRampDown );
  serialize( g , "QuadTerm" , netCDF::NcDouble() , unit.QuadTerm );
  serialize( g , "StartUpCost" , netCDF::NcDouble() , unit.StartUpCost );
+ if( ! unit.StartUpTierDelay.empty() ) {
+  auto nt = g.addDim( "NumberStartUpTiers" , unit.StartUpTierDelay.size() );
+  serialize( g , "StartUpTierDelay" , netCDF::NcUint() , nt ,
+             unit.StartUpTierDelay );
+  serialize( g , "StartUpTierCost" , netCDF::NcDouble() , nt ,
+             unit.StartUpTierCost );
+  }
 
  if( type == ftDat ) {
   auto NumberIntervals = g.getDim( "NumberIntervals" );
