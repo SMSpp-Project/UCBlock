@@ -28,7 +28,9 @@
 
   All quantities are assumed to be ALREADY discretised to the instance
   time-step: minimum up/down times in PERIODS, ramps in MW/period, costs per
-  period. The converter copies them verbatim.
+  period. The converter copies them verbatim, but for the ramps and the
+  start-up and shut-down limits, which by default it takes from the
+  literature, see `unit_ramps`; with --ramps tight those of the data.
 
   Author: Fabrizio Lacalandra / Antonio Frangioni
   Date:   2026
@@ -50,6 +52,8 @@ With `nuclear` every unit is a NuclearUnitBlock, and the remaining keywords
 the start-up cost of every unit, whose real value is worth thousands of
 periods of production and therefore keeps the whole fleet on: with it the
 commitment of the marginal units becomes a decision, and they cycle.
+`ramps` chooses the ramps, see `unit_ramps`; but for "tight" the secondary
+demand follows them, see `secondary_for_ramps`.
 
 With `nuclear_share` < 1 only part of the fleet is nuclear: the units are
 taken by decreasing MaxPower (the first one in the file first on a tie), and
@@ -67,7 +71,8 @@ function convert_json_to_nc4(json_path::String, nc_path::String;
                              nuclear::Bool = false, mod_time::Int = 8,
                              mod_frac::Float64 = 0.25,
                              su_frac::Float64 = 1.0,
-                             nuclear_share::Float64 = 0.0, rules...)
+                             nuclear_share::Float64 = 0.0,
+                             ramps::String = "literature", rules...)
 
     data = JSON.parsefile(json_path)
 
@@ -91,10 +96,7 @@ function convert_json_to_nc4(json_path::String, nc_path::String;
     startup_cost  = Float64.(th["startup_cost"])
     min_up_time   = Int.(th["min_up_time"])
     min_down_time = Int.(th["min_down_time"])
-    ramp_up       = Float64.(th["ramp_up"])
-    ramp_down     = Float64.(th["ramp_down"])
-    ramp_up_str   = Float64.(th["ramp_up_str"])
-    ramp_down_str = Float64.(th["ramp_down_str"])
+    ramp_up, ramp_down, ramp_up_str, ramp_down_str = unit_ramps(data, ramps)
     pt0           = Float64.(th["pt0"])
     storia0       = Int.(th["storia0"])
 
@@ -123,6 +125,9 @@ function convert_json_to_nc4(json_path::String, nc_path::String;
     has_secondary   = has_reserve && haskey(data["reserve"], "secondary_demand")
     primary_demand   = has_primary   ? Float64.(data["reserve"]["primary_demand"])   : Float64[]
     secondary_demand = has_secondary ? Float64.(data["reserve"]["secondary_demand"]) : Float64[]
+    has_secondary && ramps != "tight" &&
+        (secondary_demand = secondary_for_ramps(data, demand, ramp_up,
+                                                  ramp_down))
 
     # --- reactive power (optional) ---------------------------------------
     # A "reactive" block carries the system reactive demand; each thermal unit
@@ -278,11 +283,92 @@ end
 
 
 # =========================================================================
+#  Ramps
+# =========================================================================
+
+# the ramp rate of a type, in % of MaxPower per minute: the lower end of the
+# ranges of DIW Data Documentation 68 (2013), Table 26
+const LITERATURE_RAMPS = Dict("CCGT_efficient" => 2.0, "CCGT_large" => 2.0,
+                              "CCGT_medium" => 2.0, "CCGT_small" => 2.0,
+                              "OCGT_peaker" => 6.7, "Oil_peaker" => 4.0,
+                              "Coal_old" => 1.5, "Lignite" => 1.0)
+
+"""
+    unit_ramps(data, ramps) -> (ramp_up, ramp_down, su, sd)
+
+The ramps (MW per period) and the start-up and shut-down limits (MW) of the
+thermal units of `data`. With `ramps` = "tight" they are those of the data,
+i.e., of the catalogue of the generator, 5 to 11 times slower than the
+lower end of the literature. With "literature" a unit of a type of
+`LITERATURE_RAMPS`, whose rate is R MW/min, ramps up by E = R D in a period
+of D minutes, at most MaxPower - MinPower, and down by as much times the
+ratio of its two ramps in the data. The variables are the average powers of
+the periods, so the start-up limit is the largest average power of a period
+that the unit begins at MinPower ramping up at the rate R,
+
+    MinPower + E / 2                            if E <= MaxPower - MinPower,
+    MaxPower - (MaxPower - MinPower)^2 / (2 E)  otherwise,
+
+and the shut-down limit the same with the ramp down, the unit ending the
+period at MinPower. The units of the other types (Nuclear) keep the values
+of the data.
+"""
+function unit_ramps(data, ramps::String)
+    th = data["generators"]["thermal"]
+    up = Float64.(th["ramp_up"])
+    dn = Float64.(th["ramp_down"])
+    su = Float64.(th["ramp_up_str"])
+    sd = Float64.(th["ramp_down_str"])
+    ramps == "tight" && return (up, dn, su, sd)
+    ramps == "literature" ||
+        error("unit_ramps: ramps \"$ramps\" is neither literature nor tight")
+    haskey(th, "type") || return (up, dn, su, sd)
+    p_min = Float64.(th["p_min"])
+    p_max = Float64.(th["p_max"])
+    D = 60 * Float64(get(data["metadata"], "dt_hours", 1.0))
+    for g in eachindex(up)
+        rate = get(LITERATURE_RAMPS, th["type"][g], 0.0)
+        rate > 0 || continue
+        r = p_max[g] - p_min[g]
+        Eu = rate / 100 * p_max[g] * D
+        Ed = up[g] > 0 ? Eu * dn[g] / up[g] : Eu
+        su[g] = Eu <= r ? p_min[g] + Eu / 2 : p_max[g] - r^2 / (2 * Eu)
+        sd[g] = Ed <= r ? p_min[g] + Ed / 2 : p_max[g] - r^2 / (2 * Ed)
+        up[g] = min(Eu, r)
+        dn[g] = min(Ed, r)
+    end
+    return (up, dn, su, sd)
+end
+
+"""
+    secondary_for_ramps(data, demand, ramp_up, ramp_down; kappa)
+
+The secondary demand of the generator for the ramps `ramp_up`, `ramp_down`:
+that of the ENTSO-E formula, sqrt(a L + b^2) - b on the demand L of the
+period, capped so that it, the primary demand and the change of the demand
+since the previous period fit within `kappa` times the ramp
+min(ramp_up, ramp_down) of the fleet.
+"""
+function secondary_for_ramps(data, demand, ramp_up, ramp_down;
+                             kappa::Float64 = 0.7)
+    meta = data["metadata"]
+    a = Float64(meta["afrr_a"])
+    b = Float64(meta["afrr_b"])
+    rsv = data["reserve"]
+    primary = haskey(rsv, "primary_demand") ?
+              Float64.(rsv["primary_demand"]) : zeros(length(demand))
+    m_fleet = sum(min.(ramp_up, ramp_down))
+    dD = [0.0; abs.(diff(demand))]
+    return min.(sqrt.(a .* demand .+ b^2) .- b,
+                max.(0.0, kappa * m_fleet .- primary .- dD))
+end
+
+# =========================================================================
 #  Standalone single-unit ThermalUnitBlock instances (for testing TUDPS)
 # =========================================================================
 
 """
-    emit_thermal_single_tubs(json_path, outdir; n_units)
+    emit_thermal_single_tubs(json_path, outdir; n_units, ramps)
 
 For the first `n_units` thermal generators of the JSON instance, write a
 *standalone* ThermalUnitBlock netCDF file (one per unit) directly testable by
@@ -302,7 +388,8 @@ load-following target swinging between `MinPower` and `MaxPower` with the
 Returns the list of written file paths.
 """
 function emit_thermal_single_tubs(json_path::String, outdir::String;
-                                  n_units::Int = 5)
+                                  n_units::Int = 5,
+                                  ramps::String = "literature")
     data = JSON.parsefile(json_path)
     meta = data["metadata"]
     th   = data["generators"]["thermal"]
@@ -315,10 +402,7 @@ function emit_thermal_single_tubs(json_path::String, outdir::String;
     startup_cost  = Float64.(th["startup_cost"])
     min_up_time   = Int.(th["min_up_time"])
     min_down_time = Int.(th["min_down_time"])
-    ramp_up       = Float64.(th["ramp_up"])
-    ramp_down     = Float64.(th["ramp_down"])
-    ramp_up_str   = Float64.(th["ramp_up_str"])
-    ramp_down_str = Float64.(th["ramp_down_str"])
+    ramp_up, ramp_down, ramp_up_str, ramp_down_str = unit_ramps(data, ramps)
     # a standalone unit enters the horizon on at its minimum power, with a
     # day of history beyond its minimum up time, whatever the initial state
     # of the fleet it is taken from
@@ -629,6 +713,7 @@ the default output is unchanged:
   each file is a unit of the fleet of `--nuclear --nuclear-share` (the file
   name carries its index in the fleet); if 0 and the data have units of
   type "Nuclear", the units are those, in the same way;
+- `ramps`: the ramps, see `unit_ramps`;
 - `suffix`: appended to the name of each file.
 
 Returns the list of written file paths.
@@ -657,6 +742,7 @@ function emit_nuclear_single_tubs(json_path::String, outdir::String;
                                   reserve::Bool = false,
                                   reactive::Bool = false,
                                   nuclear_share::Float64 = 0.0,
+                                  ramps::String = "literature",
                                   suffix::String = "")
     data = JSON.parsefile(json_path)
     meta = data["metadata"]
@@ -672,10 +758,7 @@ function emit_nuclear_single_tubs(json_path::String, outdir::String;
     startup_cost  = Float64.(th["startup_cost"])
     min_up_time   = Int.(th["min_up_time"])
     min_down_time = Int.(th["min_down_time"])
-    ramp_up       = Float64.(th["ramp_up"])
-    ramp_down     = Float64.(th["ramp_down"])
-    ramp_up_str   = Float64.(th["ramp_up_str"])
-    ramp_down_str = Float64.(th["ramp_down_str"])
+    ramp_up, ramp_down, ramp_up_str, ramp_down_str = unit_ramps(data, ramps)
     # a standalone unit enters the horizon on at its minimum power, with a
     # day of history beyond its minimum up time, whatever the initial state
     # of the fleet it is taken from
@@ -817,6 +900,11 @@ Usage:
                                                          # files, one per unit
   julia json2nc4.jl <input.json> --thermal-single <dir>  # standalone ThermalUnitBlock
                                                          # files, one per unit
+Options (all modes):
+  --ramps P       the ramps and the start-up and shut-down limits: literature
+                  (default), the lower end of the literature for the type of
+                  the unit, or tight, those of the data (the instances made
+                  before the literature ramps)
 Options (nuclear modes):
   --mod-time N    modulation interval tau^M (>=2), default 8
   --mod-frac F    modulation ramp = F * thermal ramp (0..1), default 0.25
@@ -899,6 +987,7 @@ function main()
     mod_frac = nothing
     edf = false
     n_units = 5
+    ramps = "literature"
     rules = Dict{Symbol,Any}()
     i = 1
     while i <= length(ARGS)
@@ -915,6 +1004,8 @@ function main()
             mod_frac = parse(Float64, ARGS[i += 1])
         elseif a == "--n-units"
             n_units = parse(Int, ARGS[i += 1])
+        elseif a == "--ramps"
+            ramps = ARGS[i += 1]
         elseif a == "--periods"
             rules[:periods] = parse(Int, ARGS[i += 1])
         elseif a == "--mod-length"
@@ -1005,7 +1096,7 @@ function main()
     # mode 1a: standalone single-unit ThermalUnitBlock files
     if !isempty(thermal_single_dir)
         emit_thermal_single_tubs(json_path, thermal_single_dir;
-                                 n_units = n_units)
+                                 n_units = n_units, ramps = ramps)
         return
     end
 
@@ -1013,7 +1104,8 @@ function main()
     if !isempty(single_dir)
         emit_nuclear_single_tubs(json_path, single_dir;
                                  mod_time = mod_time, mod_frac = mod_frac,
-                                 n_units = n_units, rules...)
+                                 n_units = n_units, ramps = ramps,
+                                 rules...)
         return
     end
 
@@ -1037,7 +1129,8 @@ function main()
     convert_json_to_nc4(json_path, nc_path;
                         nuclear = nuclear, mod_time = mod_time,
                         mod_frac = mod_frac, su_frac = su_frac,
-                        nuclear_share = nuclear_share, rules...)
+                        nuclear_share = nuclear_share, ramps = ramps,
+                        rules...)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__

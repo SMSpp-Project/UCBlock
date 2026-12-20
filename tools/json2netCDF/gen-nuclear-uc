@@ -34,7 +34,7 @@
 #
 # The instances are quarter-hourly, so a day is 96 periods.
 # Like gen-all-nc4 this only runs the (deterministic) JSON -> netCDF
-# conversion of json2nc4.jl.
+# conversion of json2nc4.jl, with the ramps of the data (--ramps tight).
 #
 # Usage:
 #     ./gen-nuclear-uc [instances_dir] [out_dir] ["sizes"] ["seeds"]
@@ -72,9 +72,10 @@ for z in $SIZES; do
           exit 1
         fi
         julia --project="$HERE" "$HERE/json2nc4.jl" "$j" \
-              "$OUTDIR/$n/sb_${z}_${h}_${a}_seed$s.nc4" "${rules[@]}"
+              "$OUTDIR/$n/sb_${z}_${h}_${a}_seed$s.nc4" --ramps tight \
+              "${rules[@]}"
         julia --project="$HERE" "$HERE/json2nc4.jl" "$j" \
-              "$OUTDIR/$n/sb_${z}_${h}_${a}_seed${s}_cyc.nc4" \
+              "$OUTDIR/$n/sb_${z}_${h}_${a}_seed${s}_cyc.nc4" --ramps tight \
               "${rules[@]}" "${cyc[@]}"
       done
     done

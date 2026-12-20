@@ -14,6 +14,9 @@
 # tests and tools expect), NOT next to their JSON source: only the JSON are
 # kept in instances_singlebus/, the .nc4 are generated artifacts.
 #
+# The suite keeps the ramps of the data (json2nc4.jl --ramps tight), with
+# which it was built.
+#
 # Usage:
 #     ./gen-all-nc4 [instances_dir] [out_dir]
 #       instances_dir  default: instances_singlebus
@@ -35,7 +38,7 @@ fi
 mkdir -p "$OUTDIR"
 for j in "${jsons[@]}"; do
   nc="$OUTDIR/$(basename "${j%.json}").nc4"
-  julia --project="$HERE" "$HERE/json2nc4.jl" "$j" "$nc"
+  julia --project="$HERE" "$HERE/json2nc4.jl" "$j" "$nc" --ramps tight
 done
 
 echo "gen-all-nc4: converted ${#jsons[@]} instance(s) from $DIR into $OUTDIR"

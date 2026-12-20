@@ -293,6 +293,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `json2nc4.jl` takes by default the ramps of the thermal units from the
+  literature, the lower end of the ranges of DIW Data Documentation 68
+  (2013), Table 26, in % of `MaxPower` per minute (CCGT 2, OCGT 6.7, oil
+  4, old coal 1.5, lignite 1), times the length of a period, while those
+  of the catalogue of the generator were 5 to 11 times slower; the
+  start-up and shut-down limits are the largest average power of a period
+  that the unit begins or ends at `MinPower` at that rate, `MinPower` plus
+  half a ramp if it is within the range, and the secondary demand of the
+  generator follows the new ramps. `--ramps tight` keeps the values of the
+  data, with which `gen-all-nc4`, `gen-nuclear`, `gen-nuclear-scaling` and
+  `gen-nuclear-uc` still build the data byte for byte; the nuclear units
+  keep their ramps.
 - In the default formulation of the operating rules of `NuclearUnitBlock`
   the rows (14') of the starts of the downward modulations also have
   d_t <= sum_{h=t-L^M+1}^t s^-_h and s^-_t <= s^M_t, which tighten the

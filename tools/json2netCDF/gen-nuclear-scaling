@@ -19,7 +19,7 @@
 #   w2    cyc with at most 2 start-ups a week instead of 1
 #
 # Like gen-all-nc4 this only runs the (deterministic) JSON -> netCDF
-# conversion of json2nc4.jl.
+# conversion of json2nc4.jl, with the ramps of the data (--ramps tight).
 #
 # Usage:
 #     ./gen-nuclear-scaling [instances_dir] [out_dir] ["seeds"]
@@ -50,8 +50,8 @@ for spec in "96 week 96" "192 week 192" "672 week 0" "2976 month 0"; do
       exit 1
     fi
     conv() { julia --project="$HERE" "$HERE/json2nc4.jl" "$j" \
-                   --nuclear-single "$OUTDIR/$n" "${rules[@]}" "${per[@]}" \
-                   "$@"; }
+                   --nuclear-single "$OUTDIR/$n" --ramps tight "${rules[@]}" \
+                   "${per[@]}" "$@"; }
     conv --suffix _base
     conv "${cyc[@]}" --suffix _cyc
     conv "${cyc[@]}" --starts-per-week 2 --suffix _w2

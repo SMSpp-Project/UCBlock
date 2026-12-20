@@ -49,7 +49,7 @@
 # from MinPower and from MaxPower (see off_ramp in json2nc4.jl).
 #
 # Like gen-all-nc4 this only runs the (deterministic) JSON -> netCDF
-# conversion of json2nc4.jl.
+# conversion of json2nc4.jl, with the ramps of the data (--ramps tight).
 #
 # Usage:
 #     ./gen-nuclear [instances_dir] [out_dir] [nuclear_dir] [x1_dir]
@@ -85,7 +85,8 @@ for s in 1 2 3 4 5; do
     exit 1
   fi
   conv() { julia --project="$HERE" "$HERE/json2nc4.jl" "$j" \
-                 --nuclear-single "$OUTDIR" "${common[@]}" "$@"; }
+                 --nuclear-single "$OUTDIR" --ramps tight "${common[@]}" \
+                 "$@"; }
   conv --suffix _l0
   conv "${rules[@]}" --suffix _e1
   conv "${rules[@]}" "${daily[@]}" --suffix _e2
@@ -112,5 +113,5 @@ for s in 1 2 3 4 5 6 7 8 9 10; do
     exit 1
   fi
   julia --project="$HERE" "$HERE/json2nc4.jl" "$j" --nuclear-single "$X1DIR" \
-        --reserve --reactive --edf --suffix _x1
+        --ramps tight --reserve --reactive --edf --suffix _x1
 done

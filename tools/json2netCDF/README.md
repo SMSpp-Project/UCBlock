@@ -60,13 +60,43 @@ the fleets with units of type `Nuclear`) and writes an `UCBlock` `netCDF` with:
 
 All quantities are assumed already discretised to the instance time-step
 (min up/down times in periods, ramps in MW/period, costs per period) and are
-copied verbatim.
+copied verbatim, but for the ramps.
+
+### Ramps
+
+The ramps of the catalogue of the generator, which the JSON carry, are 5 to
+11 times slower than the lower end of the literature. By default
+(`--ramps literature`) the converter replaces them by that lower end, the
+ranges of DIW Data Documentation 68 (2013), Table 26:
+
+| type                 | % of `MaxPower` per minute |
+|----------------------|----------------------------|
+| `CCGT_*`             | 2                          |
+| `OCGT_peaker`        | 6.7                        |
+| `Oil_peaker`         | 4                          |
+| `Coal_old`           | 1.5                        |
+| `Lignite`            | 1                          |
+
+times the length of a period, at most `MaxPower - MinPower`, the ramp down
+keeping its ratio to the ramp up in the data. The variables are the average
+powers of the periods, so the start-up limit is the largest average power
+of a period that the unit begins at `MinPower` ramping at that rate,
+`MinPower` plus half a ramp if it is within the range, and likewise the
+shut-down limit; the secondary demand of the generator, capped by the ramp
+of the fleet, follows. The nuclear units keep the ramps of the data.
+
+`--ramps tight` keeps the ramps and the limits of the data, with which the
+instances of `instances_singlebus/` and `instances_singlebus_nuclear/` were
+built, and `gen-all-nc4`, `gen-nuclear`, `gen-nuclear-scaling` and
+`gen-nuclear-uc` pass it.
 
 ### Usage
 
 ```bash
 # convert one instance to an explicit output
 julia --project=. json2nc4.jl in.json out.nc4
+# the same with the ramps of the data
+julia --project=. json2nc4.jl in.json out.nc4 --ramps tight
 # (re)convert the whole suite: every instances_singlebus/*.json -> data/nc4/UC_singlebus
 ./gen-all-nc4
 ```
