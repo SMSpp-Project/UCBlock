@@ -3250,11 +3250,12 @@ class ThermalUnitBlock : public UnitBlock
   * of the Objective reaches the Variable appended by a derived class [see
   * objective_tail()], [ \p first , \p last ) being the positions, among
   * them, of the changed ones (a Subset change may not change all of those
-  * in between). The default throws, as the ThermalUnitBlock has no such
-  * Variable. */
+  * in between), and \p par the ModParam of the physical Modification, on
+  * the channel of the change. The default throws, as the ThermalUnitBlock
+  * has no such Variable. */
 
  virtual void objective_tail_change( const DQuadFunction * qf , Index first ,
-                                     Index last ) {
+                                     Index last , ModParam par ) {
   throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: the "
    "coefficients of the Variable appended to the Objective cannot change" ) );
   }
@@ -3290,10 +3291,17 @@ class ThermalUnitBlock : public UnitBlock
   };
 
 /*--------------------------------------------------------------------------*/
+ /// the tier (from 0) whose cost \p tt pays
+
+ Index tier_of( const TierTerm & tt ) const;
+
+/*--------------------------------------------------------------------------*/
  /// the coefficient of \p tt in the Objective with the tier costs \p kappa
 
  double tier_coef( const TierTerm & tt ,
-                   const std::vector< double > & kappa ) const;
+                   const std::vector< double > & kappa ) const {
+  return( kappa[ tier_of( tt ) ] - su_fold( kappa ) );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// the cost of the last tier with the costs \p kappa if the start-up

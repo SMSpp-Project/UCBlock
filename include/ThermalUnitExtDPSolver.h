@@ -43,12 +43,17 @@
  * at \f$ h \f$ and off at \f$ h + 1 \f$ with off-label \f$ o \f$. A unit
  * with start-up tiers [see ThermalUnitBlock], whose start-up costs
  * \f$ \kappa_{s(d)} \f$ more after \f$ d \f$ instants off, has
- * \f$ L_r = \max\{ 1 , L_S - \tau^- + 1 \} \f$ off layers instead of one:
+ * \f$ L_r = \max\{ 1 , L - \tau^- + 1 \} \f$ off layers instead of one,
+ * with \f$ L = \min\{ L_S , T - 1 + \max\{ - \tau_0 , 0 \} \} \f$ (no
+ * start-up within the horizon is longer off) and \f$ \tau^- \geq 1 \f$
+ * (ThermalUnitBlock takes a minimum down time 0 as 1):
  * \f$ c^{rdy}_t( o ) \f$ is then \f$ c^{rdy}_t( o , l ) \f$, the schedule
  * being off since exactly \f$ \tau^- + l \f$ instants for
- * \f$ l < L_r - 1 \f$ and since at least \f$ L_S \f$ for
+ * \f$ l < L_r - 1 \f$ and since at least \f$ L \f$ for
  * \f$ l = L_r - 1 \f$, which suffices since every longer run is in the cold
- * tier.
+ * tier, or ends no start-up. A layer whose value is not less than that of
+ * a younger one with the same off-label is not carried to \f$ t + 1 \f$:
+ * it ages as the younger one does, and its tiers cost no less.
  *
  * <b>Moves.</b> An on-state with label \f$ \ell \f$ at \f$ t - 1 \f$
  * continues at \f$ t \f$ by the moves \f$ j \in J_t( \ell ) \f$ of

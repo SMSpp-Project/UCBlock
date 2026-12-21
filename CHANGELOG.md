@@ -318,6 +318,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The stability after a start-up of `NuclearUnitBlock` longer than the
+  minimum up time is written, in F0, F2, F3a, F4, F2A and JZ, by the
+  turn-on row (39) on the start-ups of the last `min{ tau^v , tau^+ }`
+  instants and by cliques on the start-ups of windows of `tau^+ + tau^-`
+  instants, which hold at most one; these imply the rows of single
+  instants, which are now written only with `StartUpStabSingle`, and they
+  are stronger (the unit test has a fractional point that only the cliques
+  cut). With `CoupledStab` the row (62) is written for every `B`, the
+  window of the ends of the modulations being cut to `min{ B , tau^- }`,
+  while before it was written only if `B <= tau^-`. In the split of the
+  downward cases of F2, F3a, F4 and F2A only `g^h_t` is binary, `phi^d_t`
+  and `g^d_t` being integer with it and with the deep decrease, two
+  binaries less per instant of the split. The rows that other rows imply
+  are not written: `s^±_t <= m^±_t` but in F3a, `m_t <= ~u_t` where (39)
+  is, `d_t <= m_t` in F0, F2, F2A and JZ.
+- `ThermalUnitExtDPSolver` keeps the off states of a unit with start-up
+  tiers only up to the longest off run of a start-up within the horizon,
+  does not carry to the next instant an off layer whose value is not less
+  than that of a younger one with the same label, and bounds the states by
+  a completion bound that keeps the duration of the off run, each start-up
+  paying the tier of its layer instead of the least one; on the units of
+  `gen_startup_tiers.py` the values are the same and the states built are
+  2% fewer. The label after one more instant off is computed once per
+  label, not once per layer.
+- The unit test reads the `BlockConfig` of the balance rows in `UCBlock`
+  from `UCBCfg-balance.txt` instead of building it, and has the start-up
+  tiers of a unit shut down at the beginning of the horizon with
+  `MinDownTime` 0, of a cold delay beyond the horizon, of one and of four
+  tiers, of a tier below the minimum down time with `SUTypes` and of a
+  nuclear unit, in every formulation.
+
 - breaking: the number of copies of a `UnitBlock` [see
   `UnitBlock::replicate()`] is its constraints weight, the new name of the
   weight of the Variable [see `Block::set_constraints_weight()`], with no
@@ -825,6 +856,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ThermalUnitExtDPSolver`, which wrote on `std::cerr`
 
 ### Fixed
+
+- `ThermalUnitDPSolverBase::process_modifications()` releases the spinlock
+  of the queue of the `Modification` also when the processing throws, and
+  keeps the queue, which the next call processes again: before, every
+  later `Modification` of the `Block` waited for the spinlock forever.
+- A change of the costs of the operating rules of `NuclearUnitBlock`
+  through the `Objective` on a channel issues the `NuclearUnitBlockMod` of
+  the costs on that channel (`objective_tail_change()` gets the `ModParam`
+  of the change), while before it was issued at once, outside the
+  `GroupModification` of the channel.
+- In 3bin and T, a change through the `Objective` of the coefficient of the
+  matching variable of a unit off before the horizon whose off run is in
+  the last tier is refused, as `start_up_tier_objective()` does: it moved
+  the cost of the last tier for the dynamic programs only, the start-up
+  variables keeping the old one.
+- The documentation of `NuclearUnitBlock` says that F2A, too, needs
+  `ModulationDeltaRampDown` not larger than `DeepDecreaseGradient`, as its
+  message does, and that with `TightCuts` F2, F3a and F3b need a
+  `:MILPSolver` that separates the dynamic constraints.
 
 - `NuclearUnitBlock::generate_abstract_variables()` checks the bits of the
   formulation of the rules (`check_form_bits()`) before generating anything,

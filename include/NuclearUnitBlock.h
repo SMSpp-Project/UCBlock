@@ -301,7 +301,7 @@ namespace SMSpp_di_unipi_it
  *   coefficients of the rows via the abstract representation is not
  *   supported (an exception is thrown);
  *
- * - the formulations F2, F3a and F4 need \f$ \Delta^{M-}_t \leq
+ * - the formulations F2, F3a, F4 and F2A need \f$ \Delta^{M-}_t \leq
  *   \tilde\Delta_t \f$ at every instant when the deep decreases exist (a
  *   stable instant is then never a deep decrease), unless the deep decreases
  *   are written by the rows of F1 [see DeepByF1Rows], and they
@@ -369,7 +369,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * ("ModulationLength_Nuclear"), which are \f$ O( n B ) \f$ and \f$ O( n
   * L^M ) \f$; these are needed to describe the schedules, hence the
   * :MILPSolver has to separate them also at its integer solutions, as lazy
-  * constraints, and the continuous relaxation does not have them. */
+  * constraints, and the continuous relaxation does not have them. A
+  * :MILPSolver that does not separate the dynamic constraints (e.g.,
+  * intCutSepPar 0) then solves a model in which the schedules may break the
+  * stability and the longest modulation; F2A does not need them, its flow
+  * implying both. */
 
  static constexpr unsigned char TightCuts = 128;
 
@@ -414,7 +418,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
   }
 
  /// bit 12: the stability after a start-up by the rows of single instants
- /// also where the aggregated row would do (F0, F2, F3a, F4, F2A, JZ)
+ /// instead of the turn-on row and the cliques (F0, F2, F3a, F4, F2A, JZ)
  static constexpr int StartUpStabSingle = 1 << 12;
 
  /// bit 13: the deep decreases by the rows of the default formulation
@@ -795,9 +799,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   \f$ and before a shut-down \f$ \pi^{sd}_t \f$
  *   ("start_up_power_nuclear", "shut_down_power_nuclear"), and, at the
  *   instants \f$ t \in \mathcal{S} \f$ in which a downward step may be a
- *   deep decrease, the binaries \f$ \phi^d_t \f$, \f$ g^d_t \f$, \f$
- *   g^h_t \f$, the \f$ \phi^n_t , g^s_t \in [ 0 , 1 ] \f$, which (43)
- *   makes integer with them, and the continuous \f$ \xi^d_t \f$, \f$
+ *   deep decrease, the binary \f$ g^h_t \f$, the \f$ \phi^d_t , \phi^n_t ,
+ *   g^d_t , g^s_t \in [ 0 , 1 ] \f$, which (43) makes integer with it and
+ *   with \f$ \delta_t \f$ (where a modulation counted once has had its
+ *   deep decrease, \f$ h_t = 1 \f$ in (69), every point of (43)-(45) is a
+ *   move of the step), and the continuous \f$ \xi^d_t \f$, \f$
  *   \xi^h_t \f$, \f$ \xi^s_t \f$ of the split of the
  *   downward cases (groups "full_deep_nuclear", "full_not_deep_nuclear",
  *   "last_deep_nuclear", "last_high_nuclear", "last_small_nuclear",
@@ -1271,13 +1277,26 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * If \f$ \tau^v \geq 2 \f$, the stability after a start-up is, for
  * \f$ t \geq t_0 \f$ ("StartUpTurnOn_Nuclear"),
  * \f[
- *   \sum_{ h = \max\{ t_0 , t - \tau^v + 1 \} }^{ t } v_h + m_t \leq u_t
- *   \tag{39}
+ *   \sum_{ h = \max\{ t_0 , t - \min\{ \tau^v , \tau^+ \} + 1 \} }^{ t }
+ *   v_h + m_t \leq u_t \tag{39}
  * \f]
- * if \f$ \tau^v \leq \tau^+ \f$ (the unit is then on throughout the
- * stability), and otherwise, or with the bit StartUpStabSingle, the rows
+ * (the unit is on throughout the last \f$ \tau^+ \f$ instants after a
+ * start-up), and, if \f$ \tau^v > \tau^+ \f$, the cliques
+ * \f$ m_t + \sum_{ h \in W } v_h \leq 1 \f$ on the windows
+ * \f$ W = [ b - \tau^+ - \tau^- + 1 , b ] \f$ for
+ * \f$ b = t , t - \tau^+ - \tau^- , \ldots \f$, cut to
+ * \f$ [ \max\{ t_0 , t - \tau^v + 1 \} , t ] \f$: a window holds at most
+ * one start-up, two start-ups being at least \f$ \tau^+ + \tau^- \f$
+ * instants apart, and a start-up in it forbids the step at \f$ t \f$.
+ * With the bit StartUpStabSingle the rows are instead
  * \f$ m_t + v_h \leq 1 \f$ for \f$ \max\{ t_0 , t - \tau^v + 1 \} \leq h < t
- * \f$. The daily limits are those of (28) on the starts
+ * \f$, which the cliques imply. The rows of (35) and (38) that other rows
+ * imply are not written: \f$ s^\pm_t \leq m^\pm_t \f$ but in F3a (by (34)
+ * and the end at \f$ t \f$), \f$ m_t \leq \tilde u_t \f$ where (39) is
+ * written without StartUpStabSingle (its term \f$ h = t \f$), and
+ * \f$ d_t \leq m_t \f$ in F0, F2, F2A and JZ (by (34) and (35), which keep
+ * \f$ m^+_t \geq s^+_t \geq 0 \f$). The daily limits are those of (28) on
+ * the starts
  * \f$ s^+_t + s^-_t \f$ and on the start-ups. The move is exact
  * ("ModulationMove_Nuclear"), each case having its own variable, whose
  * window bounds it ("ModulationCases_Nuclear"):
@@ -1584,11 +1603,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   & \sum_{ h = \max\{ 1 , t - B + 1 \} }^{ t } ( f^+_h + f^-_h ) + m_t
  *     \leq u_{t-1} + \sum_{ h = \max\{ 0 , t - B + 1 \} }^{ t - 1 } w_h ,
  *     \tag{61} \\
- *   & \sum_{ h = \max\{ 1 , t - B + 1 \} }^{ t } ( f^+_h + f^-_h ) + m_t
+ *   & \sum_{ h = \max\{ 1 , t - B' + 1 \} }^{ t } ( f^+_h + f^-_h ) + m_t
  *     + \sum_{ h = \max\{ t_0 , t - \beta + 1 \} }^{ t } v_h \leq 1 ,
  *     \tag{62}
  * \f}
- * the second only if \f$ B \leq \max\{ \tau^- , 1 \} \f$, with \f$ \beta =
+ * with \f$ B' = \min\{ B , \tau^- \} \f$ and \f$ \beta =
  * \min\{ \max\{ \tau^v , 1 \} , \tau^+ + \tau^- \} \f$ (the minimum times
  * taken at least 1), a window that holds at most one start-up. At an
  * integer point at most one term of the left-hand side of (61) is 1 by
@@ -1599,11 +1618,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * step at \f$ h - 1 \geq h' + \max\{ \tau^v , 1 \} \f$, i.e., \f$ h > t
  * \f$ (also if the unit shut down in between), and one
  * after it a shut-down at \f$ k \geq h \f$ and \f$ h' \geq k + \tau^-
- * \geq t - B + 1 + \tau^- > t \f$; without \f$ B \leq \tau^- \f$ the
- * row is not valid. Neither row is implied by F2, and (61) cuts the
- * fractional point with \f$ u = ( 1/2 , 1/2 , 1 ) \f$ and \f$ f_2 = m_2
- * = 1/2 \f$ on three instants; at a fixed integer commitment (61) is
- * implied by F2.
+ * \geq t - B' + 1 + \tau^- > t \f$; with the window of the ends of
+ * \f$ B > \tau^- \f$ instants the row is not valid. Neither row is
+ * implied by F2, and (61) cuts the fractional point with
+ * \f$ u = ( 1/2 , 1/2 , 1 ) \f$ and \f$ f_2 = m_2 = 1/2 \f$ on three
+ * instants; at a fixed integer commitment (61) is implied by F2.
  *
  * F2A is F2 with the flow on the automaton of the modulations, the label
  * graph [see build_label_graph()] of the rules of automaton_rules(): its
@@ -2430,6 +2449,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// the weeks, as [ first , past-the-end ) intervals of instants
  std::vector< std::pair< Index , Index > > week_ranges( void ) const;
 
+ /// the periods of \p len instants (the whole horizon if \p len is 0), as
+ /// [ first , past-the-end ) intervals of instants
+ std::vector< std::pair< Index , Index > > periods( Index len ) const;
+
  /// the rows (68), (68') of the deep decrease done in a downward
  /// modulation [see deep_once()]
  void build_deep_once_rows( void );
@@ -2585,10 +2608,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  /// folds a change of the appended coefficients into the costs they come
  /// from [see set_down_modulation_costs()], whatever their sign [see
- /// check_rule_costs()]; a quadratic term is refused by
- /// std::invalid_argument
+ /// check_rule_costs()], issuing their Modification by \p par; a quadratic
+ /// term is refused by std::invalid_argument
  void objective_tail_change( const DQuadFunction * qf , Index first ,
-                             Index last ) override;
+                             Index last , ModParam par ) override;
 
 /*--------------------------------------------------------------------------*/
  /// changes one of the three costs of the operating rules

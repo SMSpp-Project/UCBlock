@@ -168,15 +168,7 @@ struct Move {
 std::vector< std::pair< Index , Index > > NuclearUnitBlock::day_ranges(
                                                                 void ) const
 {
- std::vector< std::pair< Index , Index > > days;
- for( Index d0 = 0 ; d0 < f_time_horizon ; ) {
-  const Index d1 = f_day_length ? std::min( d0 + f_day_length ,
-                                            f_time_horizon )
-                                : f_time_horizon;
-  days.emplace_back( d0 , d1 );
-  d0 = d1;
-  }
- return( days );
+ return( periods( f_day_length ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -184,15 +176,22 @@ std::vector< std::pair< Index , Index > > NuclearUnitBlock::day_ranges(
 std::vector< std::pair< Index , Index > > NuclearUnitBlock::week_ranges(
                                                                 void ) const
 {
- const Index wl = get_week_length();
- std::vector< std::pair< Index , Index > > weeks;
- for( Index w0 = 0 ; w0 < f_time_horizon ; ) {
-  const Index w1 = wl ? std::min( w0 + wl , f_time_horizon )
-                      : f_time_horizon;
-  weeks.emplace_back( w0 , w1 );
-  w0 = w1;
+ return( periods( get_week_length() ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+std::vector< std::pair< Index , Index > > NuclearUnitBlock::periods(
+                                                          Index len ) const
+{
+ std::vector< std::pair< Index , Index > > r;
+ for( Index p0 = 0 ; p0 < f_time_horizon ; ) {
+  const Index p1 = len ? std::min( p0 + len , f_time_horizon )
+                       : f_time_horizon;
+  r.emplace_back( p0 , p1 );
+  p0 = p1;
   }
- return( weeks );
+ return( r );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -399,12 +398,14 @@ void NuclearUnitBlock::generate_form_variables( void )
     if( v_deep_gradient[ t ] + NuclearRules::Eps < v_DeltaRampDown[ t ] )
      v_split_t.push_back( t );
    const Index ns = v_split_t.size();
-   // the full steps that are not deep and the small last steps are in
-   // [ 0 , 1 ], the rows (43) making them integer with the others
-   make( v_full_deep , ns , ColVariable::kBinary , "full_deep_nuclear" );
+   // only the large last steps above the threshold are binary: the rows
+   // (43) make the others integer with them and with the deep decrease,
+   // save where a modulation counted once has had its deep decrease, in
+   // which every point of (43)-(45) is a move of the step
+   make( v_full_deep , ns , ColVariable::kPosUnitary , "full_deep_nuclear" );
    make( v_full_nodeep , ns , ColVariable::kPosUnitary ,
          "full_not_deep_nuclear" );
-   make( v_last_deep , ns , ColVariable::kBinary , "last_deep_nuclear" );
+   make( v_last_deep , ns , ColVariable::kPosUnitary , "last_deep_nuclear" );
    make( v_last_high , ns , ColVariable::kBinary , "last_high_nuclear" );
    make( v_last_small , ns , ColVariable::kPosUnitary ,
          "last_small_nuclear" );
@@ -455,9 +456,9 @@ void NuclearUnitBlock::build_compact_rows( void )
  if( ( ! f0 ) && has_deep_decrease() && ( ! f_deep_f1 ) )
   for( Index t = 0 ; t < T ; ++t )
    if( v_modulation_ramp_down[ t ] > v_deep_gradient[ t ] )
-    throw( std::logic_error( fn + ": the formulations F2, F3a and F4 need "
-     "ModulationDeltaRampDown not larger than DeepDecreaseGradient, which "
-     "is not the case at time " + std::to_string( t ) ) );
+    throw( std::logic_error( fn + ": the formulations F2, F3a, F4 and F2A "
+     "need ModulationDeltaRampDown not larger than DeepDecreaseGradient, "
+     "which is not the case at time " + std::to_string( t ) ) );
 
  // append the row lhs <= e <= rhs, the constant of e moved to the sides
  auto row = [ & ]( StagedRows & g , Ex e ,
@@ -604,12 +605,14 @@ void NuclearUnitBlock::build_compact_rows( void )
    add_form_rows( std::move( g ) , "ModulationFlow_Nuclear" );
    }
 
-  // the starts and the ends are steps; in F3a an end is nonnegative
+  // the starts and the ends are steps; in F3a an end is nonnegative. A
+  // start is a step by the flow and the end at t - 1 save in F3a, which
+  // has no flow
   StagedRows g;
   for( int d = 0 ; d < 2 ; ++d )
    for( int t = 0 ; t < iT ; ++t ) {
-    row( g , s( d , t ) - md( d , t ) , -INF , 0 );
     if( f3a ) {
+     row( g , s( d , t ) - md( d , t ) , -INF , 0 );
      if( t + 1 < iT )
       row( g , f( d , t + 1 ) , 0 , INF );
      else
@@ -644,8 +647,9 @@ void NuclearUnitBlock::build_compact_rows( void )
 
   // the coupled rows of the stability [see CoupledStab]: an end in the
   // last B instants, or a step, needs the unit on at t - 1 unless it shut
-  // down in between, and, if B <= tau^-, excludes a start-up in the last
-  // min{ tau^v , tau^+ + tau^- } instants, which hold at most one
+  // down in between, and an end in the last min{ B , tau^- } instants, or
+  // a step, excludes a start-up in the last min{ tau^v , tau^+ + tau^- }
+  // instants, which hold at most one
   if( f_coupled_stab ) {
    const int tm = int( std::max( f_MinDownTime , Index( 1 ) ) );
    const int tp = int( std::max( f_MinUpTime , Index( 1 ) ) );
@@ -658,14 +662,12 @@ void NuclearUnitBlock::build_compact_rows( void )
     for( int h = std::max( 0 , t - B + 1 ) ; h < t ; ++h )
      e.add( w( h ) , -1 );
     row( gc , std::move( e ) , -INF , 0 );
-    if( B <= tm ) {
-     Ex e2 = m( t );
-     for( int h = std::max( 1 , t - B + 1 ) ; h <= t ; ++h )
-      e2.add( f( 0 , h ) ).add( f( 1 , h ) );
-     for( int h = std::max( it0 , t - bw + 1 ) ; h <= t ; ++h )
-      e2.add( v( h ) );
-     row( gc , std::move( e2 ) , -INF , 1 );
-     }
+    Ex e2 = m( t );
+    for( int h = std::max( 1 , t - std::min( B , tm ) + 1 ) ; h <= t ; ++h )
+     e2.add( f( 0 , h ) ).add( f( 1 , h ) );
+    for( int h = std::max( it0 , t - bw + 1 ) ; h <= t ; ++h )
+     e2.add( v( h ) );
+    row( gc , std::move( e2 ) , -INF , 1 );
     }
    add_form_rows( std::move( gc ) , "ModulationCoupled_Nuclear" );
    }
@@ -746,32 +748,50 @@ void NuclearUnitBlock::build_compact_rows( void )
   }
 
  // the steps only when the unit stays on, upwards or downwards - - - - - -
+ // the first row is implied by the turn-on row (39) at t, the second by
+ // the flow, whose upward steps are nonnegative (F0, F2, F2A and JZ)
  {
+  const bool on39 = ( Bv >= 2 ) && ( ! f_stab_single );
+  const bool flow = ( ! f4 ) && ( ! f3a );
   StagedRows g;
   for( int t = 0 ; t < iT ; ++t ) {
-   row( g , m( t ) - ut( t ) , -INF , 0 );
-   row( g , dn( t ) - m( t ) , -INF , 0 );
+   if( ( ! on39 ) || ( t < it0 ) )
+    row( g , m( t ) - ut( t ) , -INF , 0 );
+   if( ! flow )
+    row( g , dn( t ) - m( t ) , -INF , 0 );
    }
   add_form_rows( std::move( g ) , "ModulationOn_Nuclear" );
   }
 
  // the stability after a start-up- - - - - - - - - - - - - - - - - - - - -
- // a turn-on row if the stability is not longer than the minimum up time
- // (the unit is then on throughout it), else the rows of single instants
+ // a turn-on row on the start-ups of the last min{ tau^v , tau^+ } instants
+ // (the unit is on throughout them), and, if tau^v > tau^+, cliques on
+ // the start-ups of windows of tau^+ + tau^- instants, which hold at most
+ // one, back to t - tau^v + 1; with StartUpStabSingle, the rows of single
+ // instants
  if( Bv >= 2 ) {
-  const bool agg = ( ! f_stab_single ) &&
-                   ( Bv <= int( std::max( f_MinUpTime , Index( 1 ) ) ) );
+  const int tp = int( std::max( f_MinUpTime , Index( 1 ) ) );
+  const int tm = int( std::max( f_MinDownTime , Index( 1 ) ) );
   StagedRows g;
-  for( int t = it0 ; t < iT ; ++t )
-   if( agg ) {
-    Ex e = m( t ) - u( t );
-    for( int h = std::max( it0 , t - Bv + 1 ) ; h <= t ; ++h )
-     e.add( v( h ) );
-    row( g , std::move( e ) , -INF , 0 );
-    }
-   else
-    for( int h = std::max( it0 , t - Bv + 1 ) ; h < t ; ++h )
+  for( int t = it0 ; t < iT ; ++t ) {
+   const int h0 = std::max( it0 , t - Bv + 1 );
+   if( f_stab_single ) {
+    for( int h = h0 ; h < t ; ++h )
      row( g , m( t ) + v( h ) , -INF , 1 );
+    continue;
+    }
+   Ex e = m( t ) - u( t );
+   const int h1 = std::max( h0 , t - std::min( Bv , tp ) + 1 );
+   for( int h = h1 ; h <= t ; ++h )
+    e.add( v( h ) );
+   row( g , std::move( e ) , -INF , 0 );
+   for( int b = t ; ( Bv > tp ) && ( b >= h0 ) ; b -= tp + tm ) {
+    Ex c = m( t );
+    for( int h = std::max( h0 , b - tp - tm + 1 ) ; h <= b ; ++h )
+     c.add( v( h ) );
+    row( g , std::move( c ) , -INF , 1 );
+    }
+   }
   add_form_rows( std::move( g ) , "StartUpTurnOn_Nuclear" );
   }
 

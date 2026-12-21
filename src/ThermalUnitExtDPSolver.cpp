@@ -188,8 +188,9 @@ void ThermalUnitExtDPSolver::invalidate( change_kind what )
 // there (the reward of the reserves on the whole band included) and an
 // instant off 0. R[ k ] is the least cost of the instants after k of a
 // schedule on at k that may shut down after k, O[ k ] that of a schedule off
-// at k that may start up at k + 1; both are computed backwards, R[ k ] and
-// O[ k ] needing only the values at the instants after k.
+// at k that may start up at k + 1, by the duration of its off run, whose
+// start-up pays the tier; both are computed backwards, R[ k ] and O[ k ]
+// needing only the values at the instants after k.
 
 void ThermalUnitExtDPSolver::prepare_completion_bound(
  const std::vector< PQFun > & disc , const std::vector< double > & qd )
@@ -225,14 +226,16 @@ void ThermalUnitExtDPSolver::prepare_completion_bound(
   }
  f_ctg_ps.assign( n + 1 , 0.0 );
  f_ctg_blk.assign( n + 1 , n );
- // the start-up costs the least tier, which keeps O[ k ] a lower bound
- const double sut = least_su_tier();
+ // the largest tier in magnitude, the costs being nondecreasing
+ const double sut = su_layer_cost.empty() ? 0.0
+                    : std::max( std::abs( su_layer_cost.front() ) ,
+                                std::abs( su_layer_cost.back() ) );
  for( Index s = 0 ; s < n ; ++s ) {
   const bool can = on[ s ] < TUEDPINF;
   f_ctg_ps[ s + 1 ] = f_ctg_ps[ s ] + ( can ? on[ s ] : 0.0 );
   mag += ( can ? onmag[ s ] : 0.0 ) +
          ( startup_costs.empty() ? 0.0 : std::abs( startup_costs[ s ] ) ) +
-         std::abs( sut ) +
+         sut +
          ( shutdown_costs.empty() ? 0.0 : std::abs( shutdown_costs[ s ] ) );
   }
  for( Index s = n ; s-- > 0 ; )
@@ -251,23 +254,34 @@ void ThermalUnitExtDPSolver::prepare_completion_bound(
   return( f_ctg_ps[ b + 1 ] - f_ctg_ps[ a + 1 ] );
   };
 
+ // O[ k ] is kept by the off layers [see su_layer_cost], the layer l being
+ // off since mdt + l instants at k, which a start-up at k + 1 pays with its
+ // tier: Ol holds the layers of k + 1 and then of k, O0[ k ] the layer 0,
+ // that of a schedule that has just reached mdt instants off
+ const Index Lr = std::max( Index( su_layer_cost.size() ) , Index( 1 ) );
  f_ctg_R.assign( n , 0.0 );
- std::vector< double > O( n , 0.0 );
+ std::vector< double > O0( n , 0.0 );
+ std::vector< double > Ol( Lr , 0.0 ) , On( Lr );
  for( Index k = n - 1 ; k-- > 0 ; ) {
   // on at k: stay on at k + 1, or shut down, off at k + 1 , ... , k + mdt
   const Index ko = std::min( k + mdt , n - 1 );
   double sd = TUEDPINF;
   if( free_off( k + 1 , ko ) )
    sd = ( shutdown_costs.empty() ? 0.0 : shutdown_costs[ k + 1 ] ) +
-        ( k + mdt <= n - 1 ? O[ k + mdt ] : 0.0 );
+        ( k + mdt <= n - 1 ? O0[ k + mdt ] : 0.0 );
   f_ctg_R[ k ] = std::min( on[ k + 1 ] + f_ctg_R[ k + 1 ] , sd );
   // off at k: stay off at k + 1, or start up at k + 1 and stay on until
   // e = k + mut, the end of the minimum up time (or of the horizon)
   const Index e = std::min( k + mut , n - 1 );
   const double su = on[ k + 1 ] + run( k + 1 , e ) + f_ctg_R[ e ] +
-                    ( startup_costs.empty() ? 0.0 : startup_costs[ k + 1 ] ) +
-                    sut;
-  O[ k ] = std::min( fixed_on( k + 1 ) ? TUEDPINF : O[ k + 1 ] , su );
+                    ( startup_costs.empty() ? 0.0 : startup_costs[ k + 1 ] );
+  for( Index l = 0 ; l < Lr ; ++l )
+   On[ l ] = std::min( fixed_on( k + 1 ) ? TUEDPINF
+                                         : Ol[ std::min( l + 1 , Lr - 1 ) ] ,
+                       su + ( su_layer_cost.empty() ? 0.0
+                                                    : su_layer_cost[ l ] ) );
+  std::swap( Ol , On );
+  O0[ k ] = Ol[ 0 ];
   }
  }
 
@@ -1184,13 +1198,26 @@ void ThermalUnitExtDPSolver::run_DP( void )
      relax_ready( 0 , idle_label( h + 1 , e , mdt ) ,
                   v_shutdown[ h * E + e ] , int( h ) , e );
    }
-  for( Index l = 0 ; l < Lr ; ++l )
-   for( Index e = 0 ; e < E ; ++e ) {
+  // the label after one more instant off does not depend on the layer; a
+  // layer not cheaper than a younger one is dominated by it, since both
+  // age alike and the tiers do not decrease with the duration
+  for( Index e = 0 ; e < E ; ++e ) {
+   Index ie = 0;
+   bool has_ie = false;
+   double young = TUEDPINF;
+   for( Index l = 0 ; l < Lr ; ++l ) {
     const Index k = ( t - 1 ) * RE + l * E + e;
-    if( c_off_ready[ k ] < TUEDPINF )
-     relax_ready( std::min( l + 1 , Lr - 1 ) , idle_label( t , e , 1 ) ,
-                  c_off_ready[ k ] , f_ready_pred[ k ] , f_ready_lab[ k ] );
+    if( c_off_ready[ k ] >= young )
+     continue;
+    young = c_off_ready[ k ];
+    if( ! has_ie ) {
+     ie = idle_label( t , e , 1 );
+     has_ie = true;
+     }
+    relax_ready( std::min( l + 1 , Lr - 1 ) , ie , c_off_ready[ k ] ,
+                 f_ready_pred[ k ] , f_ready_lab[ k ] );
     }
+   }
 
   if( fixed_on( t ) ) {   // the unit cannot be off at t: kill all the OFF
    c_off_any [ t ] = TUEDPINF;   // states (the "stay off" paths through t

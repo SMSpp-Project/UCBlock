@@ -192,9 +192,14 @@ void ThermalUnitDPSolverBase::load_start_up_tiers( void )
   return;
 
  // the durations min_down_time , ... , L_S, the last one standing for all
- // the longer ones, which are in the cold tier
+ // the longer ones, which are in the cold tier; a start-up within the
+ // horizon is at most T - 1 - tau_0 instants after the shut-down before it
+ // ( T - 1 if that is in the horizon), and no longer duration is needed
  const Index mdt = std::max( min_down_time , Index( 1 ) );
- const Index Lr = delay.back() > mdt ? delay.back() - mdt + 1 : 1;
+ const Index dmax = time_horizon - 1 + Index( std::max( - init_up_down_time ,
+                                                        0 ) );
+ const Index LS = std::min( Index( delay.back() ) , dmax );
+ const Index Lr = LS > mdt ? LS - mdt + 1 : 1;
  su_layer_cost.resize( Lr );
  for( Index l = 0 ; l < Lr ; ++l )
   su_layer_cost[ l ] = b->start_up_tier_cost( mdt + l );
@@ -3011,22 +3016,25 @@ void ThermalUnitDPSolverBase::process_modifications( void )
                              "Block." ) );
  ReadUnlock unlock{ lb };
 
- // note: since processing the Modification is fast, we don't bother with
- // being nice to other processes and do it all with v_mod under lock
-  // try to acquire lock, spin on failure
- while( f_mod_lock.test_and_set( std::memory_order_acquire ) )
-  ;
+ // processing the Modification is fast, so it is all done with v_mod under
+ // the spinlock, which is released however the processing ends; if it
+ // throws, v_mod is left as it is, and the next call processes it again
+ {
+  while( f_mod_lock.test_and_set( std::memory_order_acquire ) )
+   ;
+  struct ModUnlock {
+   std::atomic_flag & f;
+   ~ModUnlock() { f.clear( std::memory_order_release ); }
+   } mod_unlock{ f_mod_lock };
 
- // process all the Modifications
- for( auto mod : v_mod )
-  if( guts_of_process_modifications( mod.get() ) ) {
-   reload = true;  // a reset must be done
-   break;          // ignore all the remaining Modifications
-   }
+  for( auto mod : v_mod )
+   if( guts_of_process_modifications( mod.get() ) ) {
+    reload = true;  // a reset must be done
+    break;          // ignore all the remaining Modifications
+    }
 
- v_mod.clear();  // all Modifications tackled, clear the list
-
- f_mod_lock.clear( std::memory_order_release );  // release lock
+  v_mod.clear();  // all Modifications tackled, clear the list
+  }
 
  if( reload )
   load_parameters();

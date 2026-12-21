@@ -2379,7 +2379,8 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
 /*--------------------------------------------------------------------------*/
 
 void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
-                                             Index first , Index last )
+                                             Index first , Index last ,
+                                             ModParam par )
 {
  // the appended coefficients are the costs of the downward modulation
  // steps, of the deep decreases and of the downward modulations, in this
@@ -2412,7 +2413,7 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
 
   // the abstract representation has been changed already, the physical one
   // has not
-  ( this->*setter )( MF_dbl_sp( nv ) , Range( l - pos , r - pos ) , eNoBlck ,
+  ( this->*setter )( MF_dbl_sp( nv ) , Range( l - pos , r - pos ) , par ,
                      eDryRun );
   };
 

@@ -17567,6 +17567,73 @@ static void test_nuclear_forms_DP( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* The stability after a start-up longer than the minimum up time,
+ * tau^v = 3 with tau^+ = tau^- = 1, of a unit off before the horizon: the
+ * point u = ( 0 , 1/2 , 1 , 0 ), v_1 = v_2 = 1/2, m_2 = 1/2 satisfies the
+ * rows m_t + v_h <= 1 of single instants, and violates the clique
+ * m_2 + v_1 + v_2 <= 1 of the default rows (two start-ups being at least
+ * tau^+ + tau^- = 2 instants apart) [see NuclearUnitBlock]. Then the
+ * coupled rows of the stability after a modulation with B = 2 > tau^- = 1
+ * [see CoupledStab], whose window of the ends is cut to tau^-: a unit that
+ * steps up at 0 (a modulation that ends there), shuts down at 1 and starts
+ * up again at 2 is optimal, -1400, in every formulation. */
+
+static void test_nuclear_startup_stability_rows( void )
+{
+ NURules d;
+ d.T = 4;
+ d.initUD = -1;
+ d.Bv = 3;
+ for( const std::string form : { "NUBCfg-T-F2.txt" ,
+                                 "NUBCfg-T-F2-SS.txt" } ) {
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , form );
+  nub->for_each_variable_group( [ & ]( const BaseGroup & g ) {
+   g.for_each( [ & ]( Variable & v ) {
+    if( auto cv = dynamic_cast< ColVariable * >( & v ) )
+     cv->set_value( 0 );
+    } );
+   } );
+  auto u = nub->get_commitment( 0 );
+  u[ 1 ].set_value( 0.5 );
+  u[ 2 ].set_value( 1 );
+  auto v = nub->get_start_up();
+  v[ 1 ].set_value( 0.5 );
+  v[ 2 ].set_value( 0.5 );
+  nub->get_modulation()[ 2 ].set_value( 0.5 );
+  Index viol = 0;
+  nub->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
+   if( g.get_name() != "StartUpTurnOn_Nuclear" )
+    return;
+   g.for_each( [ & ]( Constraint & c ) {
+    if( auto rc = dynamic_cast< RowConstraint * >( & c ) ) {
+     rc->compute();
+     if( rc->abs_viol() > 1e-9 )
+      ++viol;
+     }
+    } );
+   } );
+  const bool single = ( form == "NUBCfg-T-F2-SS.txt" );
+  check( ( viol > 0 ) != single , "stability after a start-up, " + form +
+         ": " + std::to_string( viol ) + " rows violated by the fractional "
+         "point" );
+  delete nub;
+  }
+
+ NURules c;
+ c.T = 3;
+ c.initP = 30;
+ c.initUD = 5;
+ c.modT = 3;
+ c.initMod = 3;
+ c.mru = c.mrd = 0;
+ c.su = c.sd = 50;
+ c.lin = { -10 , 0 , 0 };
+ c.cnst = { 0 , 1000 , -1000 };
+ check_rules_value( c , -1400 , "coupled stability, B > tau^-" );
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The chain of the continuous relaxations of the formulations, under the
  * basic rules (no band, no deep decrease) and for random linear costs: the
  * relaxation of F2 is at least as tight as those of F1 and F1T, those of
@@ -18824,6 +18891,127 @@ static void test_nuclear_DP_throw_releases_lock( void )
   nub->unregister_Solver( slv , true );
   delete nub;
   }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a ThermalUnitDPSolver whose processing of the Modification throws once,
+/// and which tells whether the spinlock of its queue is taken
+
+class ThrowOnceDPSolver : public ThermalUnitDPSolver {
+ public:
+ bool f_throw = true;
+
+ bool mod_locked( void ) { return( f_mod_lock.test() ); }
+
+ void unlock_mod( void ) { f_mod_lock.clear(); }
+
+ protected:
+ bool guts_of_process_modifications( const p_Mod mod ) override {
+  if( f_throw ) {
+   f_throw = false;
+   throw( std::runtime_error( "ThrowOnceDPSolver: thrown on purpose" ) );
+   }
+  return( ThermalUnitDPSolver::guts_of_process_modifications( mod ) );
+  }
+ };
+
+/*--------------------------------------------------------------------------*/
+/* A ThermalUnitDPSolver whose processing of a Modification throws releases
+ * the spinlock of its queue of Modification, which a later Modification of
+ * the Block would otherwise wait for forever, and keeps the queue: the
+ * next compute() processes it and gives the value of a fresh Solver. */
+
+static void test_DP_throw_releases_mod_lock( void )
+{
+ TUData d;
+ d.T = 4;
+ d.lin = { -10 , 5 , 5 , -10 };
+ auto tub = new_TU( d );
+ auto slv = new ThrowOnceDPSolver();
+ tub->register_Solver( slv );
+ slv->compute();
+ const std::vector< double > lin = { -20 , 5 , 5 , -10 };
+ tub->set_linear_term( Block::MF_dbl_sp( lin ) , Range( 0 , d.T ) );
+
+ bool thrown = false;
+ try {
+  slv->compute();
+  }
+ catch( std::exception & ) {
+  thrown = true;
+  }
+ check( thrown , "DP throw in the Modification: nothing thrown" );
+ const bool locked = slv->mod_locked();
+ check( ! locked , "DP throw in the Modification: the spinlock of the "
+        "queue is still taken" );
+ if( locked )
+  slv->unlock_mod();
+
+ d.lin = lin;
+ auto ref = new_TU( d );
+ auto rs = new_DP( "ThermalUnitDPSolver" );
+ ref->register_Solver( rs );
+ const double v0 = ( rs->compute() == Solver::kOK ) ? rs->get_ub() : INF;
+ const double v = ( slv->compute() == Solver::kOK ) ? slv->get_ub() : INF;
+ check( close( v , v0 ) , "DP throw in the Modification: the next "
+        "compute() gives " + str( v ) + " instead of " + str( v0 ) );
+ ref->unregister_Solver( rs , true );
+ delete ref;
+ tub->unregister_Solver( slv , true );
+ delete tub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* A change of the cost of a downward modulation through the Objective of a
+ * NuclearUnitBlock on a channel: the Modification of the cost that the
+ * unit issues for its Solver goes in the GroupModification of the channel
+ * with the change of the Objective, not on its own before it. */
+
+static void test_nuclear_tail_change_channel( void )
+{
+ NURules d;
+ d.T = 4;
+ d.L = 2;
+ d.modT = 2;
+ d.mru = d.mrd = 2;
+ d.downc = 1;
+ d.lin = { 3 , -2 , 4 , -3 };
+ auto nub = new_rules_NU( d );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ auto fs = new FakeSolver();
+ nub->register_Solver( fs );
+
+ auto of = static_cast< DQuadFunction * >(
+           static_cast< FRealObjective * >( nub->get_objective() )->
+                                                           get_function() );
+ const auto chnl = nub->open_channel();
+ DQuadFunction::Vec_FunctionValue val( 1 , 2.0 );
+ Subset nms( 1 , of->is_active( nub->get_modulation_down() ) );
+ of->modify_linear_coefficients( std::move( val ) , std::move( nms ) , true ,
+                                 Observer::make_par( eModBlck , chnl ) );
+ nub->close_channel( chnl );
+
+ Index loose = 0;
+ Index grouped = 0;
+ fs->lock_Modification_list();
+ for( const auto & mod : fs->get_Modification_list() )
+  if( std::dynamic_pointer_cast< NuclearUnitBlockMod >( mod ) )
+   ++loose;
+  else
+   if( auto gm = std::dynamic_pointer_cast< GroupModification >( mod ) )
+    for( const auto & sm : gm->sub_Modifications() )
+     if( std::dynamic_pointer_cast< NuclearUnitBlockMod >( sm ) )
+      ++grouped;
+ fs->unlock_Modification_list();
+ check( ( loose == 0 ) && ( grouped == 1 ) , "nuclear cost through the "
+        "Objective on a channel: " + std::to_string( loose ) +
+        " Modification of the cost outside the group and " +
+        std::to_string( grouped ) + " in it, instead of 0 and 1" );
+ check( nub->get_down_modulation_cost()[ 0 ] == 2 , "nuclear cost through "
+        "the Objective on a channel: the cost is not changed" );
+
+ nub->unregister_Solver( fs , true );
+ delete nub;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -22285,17 +22473,24 @@ static void test_balance_in_father_networks( void )
  * different costs at the nodes and a free intermittent unit, is solved as
  * an LP with the DCNetworkBlock in the KIRCHHOFF formulation, first with
  * its own node balances and then with the bit 0 of the
- * SimpleConfiguration< int > of UCBlock, which puts them in the rows (1) of
- * UCBlock. Then the network has no node injection and no node balance,
- * and the value, the duals of the rows (1) (the prices of the nodes) and
- * the node injections of the Solution of the network are the same, also
- * after a change of the demand of a node set on the network. */
+ * SimpleConfiguration< int > of UCBlock [see UCBCfg-balance.txt], which
+ * puts them in the rows (1) of UCBlock. Then the network has no node
+ * injection and no node balance, and the value, the duals of the rows (1)
+ * (the prices of the nodes) and the node injections of the Solution of the
+ * network are the same, also after a change of the demand of a node set on
+ * the network. */
 
 static void test_balance_in_father( void )
 {
  const auto sname = milp_solver();
  if( sname.empty() ) {
   std::cout << "balance in UCBlock: no :MILPSolver, skipped" << std::endl;
+  return;
+  }
+ std::unique_ptr< BlockConfig > bc( dynamic_cast< BlockConfig * >(
+                                 read_test_cfg( "UCBCfg-balance.txt" ) ) );
+ if( ! bc ) {
+  check( false , "balance in UCBlock: UCBCfg-balance.txt is not read" );
   return;
   }
 
@@ -22335,8 +22530,8 @@ static void test_balance_in_father( void )
 						 Block::new_Block( g ) ) );
   if( ! uc )
    return( std::string( "not read" ) );
-  SimpleConfiguration< int > father( 1 );
-  uc->generate_abstract_variables( in_father ? & father : nullptr );
+  uc->generate_abstract_variables(
+            in_father ? bc->f_static_variables_Configuration : nullptr );
   uc->generate_abstract_constraints();
   uc->generate_objective();
 
@@ -22424,9 +22619,7 @@ static void test_balance_in_father( void )
  {
   std::unique_ptr< UCBlock > uc( dynamic_cast< UCBlock * >(
 						 Block::new_Block( g ) ) );
-  BlockConfig bc;
-  bc.f_static_variables_Configuration = new SimpleConfiguration< int >( 1 );
-  bc.apply( uc.get() );
+  bc->apply( uc.get() );
   auto net = uc->get_network_block( 0 );
   net->generate_abstract_variables();
   uc->generate_abstract_variables();
@@ -22451,7 +22644,12 @@ static void test_balance_in_father( void )
  * unit cold before the horizon, a minimum down time 2 and a unit on before
  * the horizon, in every formulation (3bin and T with the matching variables
  * and with the indicators of SUTypes) and with every DP Solver, against the
- * brute force. Then, with the Solver attached, the initial state and the
+ * brute force; so are a unit shut down at the beginning of 0 with
+ * MinDownTime 0, a cold delay beyond the horizon, one and four tiers, a
+ * tier below the minimum down time and a nuclear unit with the tiers. A
+ * change of a single coefficient of a tier through the Objective is either
+ * refused or followed by every Solver. Then, with the Solver attached, the
+ * initial state and the
  * costs of the tiers change by the setters and through the Objective, and
  * finally the data checks of deserialize() and of the setter. */
 
@@ -22505,6 +22703,123 @@ static void test_startup_tiers( void )
  run( -193 , "start-up tiers, on before the horizon" );
  d.initUD = -1;
  d.initP = 0;
+
+ // shut down at the beginning of 0 with MinDownTime 0, which is taken as
+ // 1: no start-up at 0, and the best is to restart hot at 1 or 2 and to
+ // restart hot again at 4
+ d.initUD = 0;
+ d.minDown = 0;
+ run( -91 , "start-up tiers, InitUpDownTime 0 and MinDownTime 0" );
+ d.initUD = -1;
+ d.minDown = 1;
+
+ // the cold delay beyond the horizon: every start-up is hot
+ d.tierL = { 1 , 9 };
+ run( -196 , "start-up tiers, the cold delay beyond the horizon" );
+
+ // a single tier, i.e., every start-up costs 7 more
+ d.tierL = { 1 };
+ d.tierK = { 7 };
+ run( -186 , "start-up tiers, a single tier" );
+
+ // four tiers: hot at 0 after 1 instant off, then after 3 instants off
+ d.tierL = { 1 , 2 , 3 , 4 };
+ d.tierK = { 1 , 2 , 4 , 8 };
+ run( -195 , "start-up tiers, four tiers" );
+
+ // the minimum down time 3 skips the first tier, and the off runs of 3
+ // and 4 instants are in the second one
+ {
+  auto e = d;
+  e.T = 6;
+  e.lin = { -10 , 5 , 5 , 5 , 5 , -10 };
+  e.minDown = 3;
+  e.initUD = -3;
+  e.tierL = { 1 , 2 , 5 };
+  e.tierK = { 1 , 3 , 9 };
+  const std::vector< int > free6( e.T , -1 );
+  check( close( brute_force( e , free6 ) , -194 ) ,
+         "start-up tiers, a tier below the minimum down time: the brute "
+         "force gives " + str( brute_force( e , free6 ) ) +
+         " instead of -194" );
+  check_all_forms( [ & ]() { return( new_TU( e ) ); } , -194 ,
+                   "start-up tiers, a tier below the minimum down time" ,
+                   forms );
+  }
+ d.tierL = { 1 , 3 };
+ d.tierK = { 2 , 20 };
+
+ // a nuclear unit, whose modulations are bound by the ramps 3, with the
+ // tiers, in every formulation, against the brute force
+ {
+  auto e = d;
+  e.nuclear = true;
+  e.mru = e.mrd = 3;
+  e.lin = { -10 , 5 , -5 , 5 , -10 };
+  const std::vector< int > free5( e.T , -1 );
+  const double bf = brute_force( e , free5 );
+  check_all_forms( [ & ]() { return( new_TU( e ) ); } , bf ,
+                   "start-up tiers, a nuclear unit" , forms );
+  }
+
+ // a change through the Objective of the coefficient of a single
+ // Variable of the tiers, on a unit off since 2 instants, whose start-up
+ // at 1 would be in the last tier: either it is refused, or every Solver
+ // gives the same value after it (in 3bin and T the last tier is on the
+ // start-up variables, and changing it there moved the tier for the
+ // dynamic programs only)
+ if( ! milp_solver().empty() ) {
+  auto e = d;
+  e.initUD = -2;
+  e.lin = { -10 , 50 , 50 , 50 , -10 };
+  for( int wf : forms ) {
+   std::size_t n = 0;
+   for( std::size_t i = 0 ; ( i == 0 ) || ( i < n ) ; ++i ) {
+    auto tub = new_TU( e );
+    generate_all_wf( tub , wf );
+    const auto terms = tub->start_up_tier_objective( e.tierK );
+    n = terms.size();
+    if( i >= n ) {
+     delete tub;
+     break;
+     }
+    std::vector< Solver * > slv;
+    slv.push_back( attach_cfg( tub , milp_solver() ) );
+    for( const auto & sn : THERMAL_DP ) {
+     slv.push_back( new_DP( sn ) );
+     tub->register_Solver( slv.back() );
+     }
+    auto of = static_cast< DQuadFunction * >(
+     static_cast< FRealObjective * >( tub->get_objective() )->
+                                                         get_function() );
+    DQuadFunction::Vec_FunctionValue val( 1 , terms[ i ].second + 5 );
+    Subset idx( 1 , of->is_active( terms[ i ].first ) );
+    bool refused = false;
+    try {
+     of->modify_linear_coefficients( std::move( val ) , std::move( idx ) ,
+                                     true );
+     }
+    catch( std::invalid_argument & ) {
+     refused = true;
+     }
+    if( ! refused ) {
+     std::vector< double > v;
+     for( auto s : slv )
+      v.push_back( s->compute() == Solver::kOK ? s->get_ub() : INF );
+     for( std::size_t k = 1 ; k < v.size() ; ++k )
+      check( close( v[ k ] , v[ 0 ] ) ,
+             "start-up tiers, one coefficient of a tier through the "
+             "Objective, wf " + std::to_string( wf ) + ", Variable " +
+             std::to_string( i ) + ": " + slv[ k ]->classname() +
+             " gives " + str( v[ k ] ) + " and " + slv[ 0 ]->classname() +
+             " " + str( v[ 0 ] ) );
+     }
+    for( auto s : slv )
+     tub->unregister_Solver( s , true );
+    delete tub;
+    }
+   }
+  }
 
  // the changes with the Solver attached: InitUpDownTime -5 (cold start at
  // 0), back to -1, the tiers ( 2 , 3 ) by the setter, the cold restart
@@ -22854,12 +23169,15 @@ int main( int argc , char ** argv )
   test_design_infinite_refused();
 
   test_nuclear_forms_DP();
+  test_nuclear_startup_stability_rows();
   test_nuclear_forms_LP_chain();
   test_nuclear_forms_local_hull();
   test_nuclear_band_persp();
   test_nuclear_case_persp();
   test_nuclear_forms_setters();
   test_nuclear_DP_throw_releases_lock();
+  test_DP_throw_releases_mod_lock();
+  test_nuclear_tail_change_channel();
   test_nuclear_DP_initial_power_reload();
   test_nuclear_no_start_up_modulation();
   test_nuclear_is_feasible_tolerance();

@@ -504,11 +504,10 @@ class ThermalUnitDPSolverBase : public Solver
                                    Index( su_layer_cost.size() - 1 ) ) ] );
   }
 
- /// the least cost of the tier of a start-up, 0 without tiers
+ /// the least cost of the tier of a start-up, 0 without tiers; that of the
+ /// first layer, since ThermalUnitBlock has nondecreasing costs
  double least_su_tier( void ) const {
-  return( su_layer_cost.empty() ? 0.0
-                                : *std::min_element( su_layer_cost.begin() ,
-                                                     su_layer_cost.end() ) );
+  return( su_layer_cost.empty() ? 0.0 : su_layer_cost.front() );
   }
 
  /// adds the instants at which "FixToMaximum" keeps the unit on
@@ -1725,8 +1724,10 @@ class ThermalUnitDPSolverBase : public Solver
  /** Entry \f$ l \f$ is \f$ \kappa_{s(\tau^- + l)} \f$ [see
   * ThermalUnitBlock], the last one that of any longer run too, i.e., of the
   * cold start \f$ L_S \f$, with \f$ \tau^- \f$ the minimum down time
-  * (at least 1); empty if the unit has no tiers. Its size \f$ L_r \f$ is
-  * the number of off layers of ThermalUnitExtDPSolver. */
+  * (at least 1), or that of the longest off run of a start-up within the
+  * horizon, \f$ T - 1 + \max\{ - \tau_0 , 0 \} \f$, if this is shorter;
+  * empty if the unit has no tiers. Its size \f$ L_r \f$ is the number of
+  * off layers of ThermalUnitExtDPSolver. */
  std::vector< double > su_layer_cost;
  std::vector< double > delta_ramp_up;
  std::vector< double > delta_ramp_down;

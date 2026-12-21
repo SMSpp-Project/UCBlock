@@ -5560,19 +5560,17 @@ void ThermalUnitBlock::check_tier_costs( const std::vector< double > & kappa ,
 
 /*--------------------------------------------------------------------------*/
 
-double ThermalUnitBlock::tier_coef( const TierTerm & tt ,
-                                    const std::vector< double > & kappa )
+ThermalUnitBlock::Index ThermalUnitBlock::tier_of( const TierTerm & tt )
  const
 {
  if( f_su_sti )
-  return( kappa[ tt.off ] - su_fold( kappa ) );
+  return( Index( tt.off ) );
 
  const long d = long( tt.on ) - ( tt.pre ? long( f_InitUpDownTime )
                                          : long( tt.off ) );
- return( kappa[ start_up_tier( v_StartUpTierDelay , Index( d ) ) ] -
-         su_fold( kappa ) );
+ return( start_up_tier( v_StartUpTierDelay , Index( d ) ) );
 
- }  // end( ThermalUnitBlock::tier_coef )
+ }  // end( ThermalUnitBlock::tier_of )
 
 /*--------------------------------------------------------------------------*/
 
@@ -5702,30 +5700,28 @@ void ThermalUnitBlock::tier_objective_change( const DQuadFunction * qf ,
                                               Index first , Index last ,
                                               ModParam par )
 {
- // the tier of each Variable of v_tier_terms
- auto tier = [ & ]( const TierTerm & tt ) -> Index {
-  if( f_su_sti )
-   return( Index( tt.off ) );
-  const long d = long( tt.on ) - ( tt.pre ? long( f_InitUpDownTime )
-                                          : long( tt.off ) );
-  return( start_up_tier( v_StartUpTierDelay , Index( d ) ) );
-  };
-
- // the new cost of the tier of each changed coefficient; the last tier is
- // on the start-up variables too in 3bin and T, where no Variable of
- // v_tier_terms pays it, so that it does not change
+ // the new cost of the tier of each changed coefficient; in 3bin and T the
+ // last tier is on the start-up variables, and a Variable of v_tier_terms
+ // in it has coefficient 0, which cannot change [see
+ // start_up_tier_objective()]
  const Index start = tier_objective_start( qf );
  const double fold = su_fold( v_StartUpTierCost );
  auto kappa = v_StartUpTierCost;
  std::vector< bool > seen( kappa.size() , false );
  for( Index i = first ; i < last ; ++i ) {
-  const Index s = tier( v_tier_terms[ i ] );
+  const Index s = tier_of( v_tier_terms[ i ] );
   kappa[ s ] = qf->get_linear_coefficient( start + i ) + fold;
   seen[ s ] = true;
   }
+ if( f_su_fold && seen.back() &&
+     ( kappa.back() != v_StartUpTierCost.back() ) )
+  throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: in "
+                                "3bin and T the cost of the last start-up "
+                                "tier is on the start-up variables, and it "
+                                "changes only by set_startup_tier_costs()" ) );
 
  for( Index i = 0 ; i < v_tier_terms.size() ; ++i ) {
-  const Index s = tier( v_tier_terms[ i ] );
+  const Index s = tier_of( v_tier_terms[ i ] );
   if( seen[ s ] &&
       ( qf->get_linear_coefficient( start + i ) != kappa[ s ] - fold ) )
    throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: the "
@@ -7613,7 +7609,8 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
   const Index ntail = objective_tail();
   const Index ntub = qf->get_num_active_var() - ntail;
   if( ntail && ( r > ntub ) ) {
-   objective_tail_change( qf , std::max( l , ntub ) - ntub , r - ntub );
+   objective_tail_change( qf , std::max( l , ntub ) - ntub , r - ntub ,
+                          par );
    r = ntub;
    if( r <= l )
     return;  // only the appended coefficients changed
@@ -7908,7 +7905,8 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
   const Index ntub = qf->get_num_active_var() - ntail;
   if( ntail && ( ! sbs->empty() ) && ( sbs->back() >= ntub ) ) {
    auto it = std::lower_bound( sbs->begin() , sbs->end() , ntub );
-   objective_tail_change( qf , *it - ntub , sbs->back() + 1 - ntub );
+   objective_tail_change( qf , *it - ntub , sbs->back() + 1 - ntub ,
+                          par );
    tail_reduced.assign( sbs->begin() , it );
    sbs = & tail_reduced;
    if( sbs->empty() )
