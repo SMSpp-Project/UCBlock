@@ -1152,7 +1152,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * decrease exactly equal to the gradient, or to an output exactly equal to
  * the threshold, may be counted or not (with "DeepDecreaseCount" 0,
  * \f$ \delta_t \f$, which costs and is counted, is 0 there in an optimal
- * solution, as it is in the dynamic programming Solver). With the bit
+ * solution when its cost is positive; in general, the MILP and the dynamic
+ * programming Solver both optimize over the closure). With the bit
  * TightRules (29) is replaced by
  * \f$ p^{ac}_t \geq \tilde p_t u_t - ( \tilde p_t - P^{mn}_t )^+
  * \delta''_t \f$, with the operational \f$ P^{mn}_t \f$, which an on unit
