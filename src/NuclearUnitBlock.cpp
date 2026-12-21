@@ -1410,8 +1410,9 @@ void NuclearUnitBlock::build_band_rows( bool end_link , bool keep_move )
                     coeff_pair( band( 0 , t - 1 ) , 1.0 ) } , -INF , 1 );
   // ... in the direction the modulation has: the unit ends a step that
   // does not decrease its output no lower than it began it, and a step
-  // that does not increase it no higher
-  for( Index k = 0 ; k + 1 < 3 ; ++k ) {
+  // that does not increase it no higher (with the ends, the stronger rows
+  // of the formulations by the direction of the last step)
+  for( Index k = 0 ; end_link && ( k + 1 < 3 ) ; ++k ) {
    row( BandMove[ t ] , { coeff_pair( band( k , t ) , 1.0 ) ,
                      coeff_pair( band( k + 1 , t - 1 ) , 1.0 ) ,
                      coeff_pair( & v_modulation_down[ t ] , -1.0 ) } ,
@@ -1925,7 +1926,8 @@ void NuclearUnitBlock::set_solution( void )
       ( v_modulation[ t + 1 ].get_value() < 0.5 ) ) ? 1 : 0 );
 
   // whether e_{T-1} is only guessed from the size of the step: a last step
-  // may also be a full ramp, and the band sweep below decides then
+  // may also be a full ramp, and a step of a MILP solver may miss the full
+  // ramp by its tolerance, hence the band sweep below decides then
   bool guessed = false;
   if( T ) {
    const Index t = T - 1;
@@ -1946,8 +1948,8 @@ void NuclearUnitBlock::set_solution( void )
     const double mv = down ? pp - Pi[ t ].get_value()
                            : Pi[ t ].get_value() - pp;
     const double D = down ? v_DeltaRampDown[ t ] : v_DeltaRampUp[ t ];
-    ended = forced || ( mv < D - 1e-6 * std::max( 1.0 , D ) );
-    guessed = ! ended;
+    ended = forced || ( mv < D - 1e-5 * std::max( 1.0 , D ) );
+    guessed = ! forced;
     }
    v_modulation_end[ t ].set_value( ended ? 1 : 0 );
    }
@@ -1960,13 +1962,16 @@ void NuclearUnitBlock::set_solution( void )
   // unit is off and has no band; a solution whose bands cannot be made
   // consistent is left with the one that fits each instant, so that the
   // rows it breaks are the ones that say why
+  // a band fits p_t up to the default integrality tolerance of a MILP
+  // solver, 1e-5 relative to its bounds: an on instant of its schedule may
+  // have u_t = 1 - 1e-5, and p_t below the minimum power by as much
   auto fits = [ & ]( Index k , Index t ) -> bool {
    const double lo = k ? ( ( k > 1 ) ? B2 : B1 ) :
                          get_operational_min_power( t );
    const double hi = ( k > 1 ) ? get_operational_max_power( t ) :
                                  ( k ? B2 : B1 );
    const double p = Pi[ t ].get_value();
-   const double tol = 1e-6 * std::max( 1.0 , std::max( std::abs( lo ) ,
+   const double tol = 1e-5 * std::max( 1.0 , std::max( std::abs( lo ) ,
                                                        std::abs( hi ) ) );
    return( ( p >= lo - tol ) && ( p <= hi + tol ) );
    };
@@ -2027,11 +2032,13 @@ void NuclearUnitBlock::set_solution( void )
   std::vector< Index > b( T , none );
   Index last = sweep();
   // a full-ramp step at T - 1 that leaves the band of origin can only be
-  // the last step of a modulation, landing in the adjacent band
+  // the last step of a modulation, landing in the adjacent band, and one
+  // that keeps it a step of a modulation that the horizon cuts
   if( ( last > 3 ) && guessed ) {
-   v_modulation_end[ T - 1 ].set_value( 1 );
+   const double e = v_modulation_end[ T - 1 ].get_value();
+   v_modulation_end[ T - 1 ].set_value( 1 - e );
    if( ( last = sweep() ) > 3 )
-    v_modulation_end[ T - 1 ].set_value( 0 );
+    v_modulation_end[ T - 1 ].set_value( e );
    }
   if( last < 4 )
    for( Index t = T ; t-- ; ) {
@@ -2244,6 +2251,18 @@ void NuclearUnitBlock::check_rule_costs( MF_dbl_sp values , Index n ,
 
 /*--------------------------------------------------------------------------*/
 
+void NuclearUnitBlock::no_rule_cost( MF_dbl_sp values , Index n ,
+                                     const std::string & who ) const
+{
+ if( std::any_of( values.begin() , values.begin() + n ,
+                  []( double c ) { return( c != 0 ); } ) )
+  throw( std::logic_error( who + ": the unit has no such cost, which can "
+                           "only stay 0" ) );
+
+ }  // end( NuclearUnitBlock::no_rule_cost )
+
+/*--------------------------------------------------------------------------*/
+
 void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
                                                std::vector< double > & cost ,
                                                Index pos , int type ,
@@ -2252,7 +2271,7 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
                                                const std::string & who )
 {
  rng.second = std::min( rng.second , f_time_horizon );
- if( ( rng.second <= rng.first ) || cost.empty() )
+ if( rng.second <= rng.first )
   return;
 
  if( values.size() < rng.second - rng.first )
@@ -2260,6 +2279,10 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
                                 "Range" ) );
 
  c_Index sz = rng.second - rng.first;
+ if( cost.empty() ) {
+  no_rule_cost( values , sz , who );
+  return;
+  }
  // a value of the data is nonnegative, while one folded in from the
  // Objective [see objective_tail_change()] is taken as it is
  if( not_dry_run( issueAMod ) )
@@ -2312,12 +2335,17 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
                                                ModParam issueAMod ,
                                                const std::string & who )
 {
- if( subset.empty() || cost.empty() )
+ if( subset.empty() )
   return;
 
  if( values.size() < subset.size() )
   throw( std::invalid_argument( who + ": the span is shorter than the "
                                 "Subset" ) );
+
+ if( cost.empty() ) {
+  no_rule_cost( values , subset.size() , who );
+  return;
+  }
 
  if( not_dry_run( issueAMod ) )   // as in the Range version
   check_rule_costs( values , subset.size() , who );
@@ -2399,8 +2427,7 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
  // inside a decomposition gets the prices of the linking rows, and the
  // dynamic programs pay it at the moves [see check_rule_costs()]
 
- auto section = [ & ]( Index pos , std::vector< double > & cost ,
-                       void ( NuclearUnitBlock::*setter )
+ auto section = [ & ]( Index pos , void ( NuclearUnitBlock::*setter )
                         ( MF_dbl_sp , Range , ModParam , ModParam ) ) {
   const Index l = std::max( first , pos );
   const Index r = std::min( last , pos + f_time_horizon );
@@ -2419,13 +2446,11 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
 
  // the three sections [see start_cost_pos()]
  if( mod_cost_pos() < v_obj_tail.size() )
-  section( mod_cost_pos() , v_down_modulation_cost ,
-           & NuclearUnitBlock::set_down_modulation_costs );
+  section( mod_cost_pos() , & NuclearUnitBlock::set_down_modulation_costs );
  if( deep_cost_pos() < v_obj_tail.size() )
-  section( deep_cost_pos() , v_deep_cost ,
-           & NuclearUnitBlock::set_deep_decrease_costs );
+  section( deep_cost_pos() , & NuclearUnitBlock::set_deep_decrease_costs );
  if( start_cost_pos() < v_obj_tail.size() )
-  section( start_cost_pos() , v_down_mod_start_cost ,
+  section( start_cost_pos() ,
            & NuclearUnitBlock::set_down_modulation_start_costs );
 
  }  // end( NuclearUnitBlock::objective_tail_change )

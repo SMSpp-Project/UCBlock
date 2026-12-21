@@ -1287,8 +1287,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * \f$ b = t , t - \tau^+ - \tau^- , \ldots \f$, cut to
  * \f$ [ \max\{ t_0 , t - \tau^v + 1 \} , t ] \f$: a window holds at most
  * one start-up, two start-ups being at least \f$ \tau^+ + \tau^- \f$
- * instants apart, and a start-up in it forbids the step at \f$ t \f$.
- * With the bit StartUpStabSingle the rows are instead
+ * instants apart, and a start-up in it forbids the step at \f$ t \f$
+ * (with CoupledStab the clique of \f$ b = t \geq 1 \f$ is (62) without the
+ * ends, and it is not written). With the bit StartUpStabSingle the rows are
+ * instead
  * \f$ m_t + v_h \leq 1 \f$ for \f$ \max\{ t_0 , t - \tau^v + 1 \} \leq h < t
  * \f$, which the cliques imply. The rows of (35) and (38) that other rows
  * imply are not written: \f$ s^\pm_t \leq m^\pm_t \f$ but in F3a (by (34)
@@ -1337,7 +1339,16 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * \tilde\Delta_t \f$, i.e., a stable instant is never a deep decrease, and
  * std::logic_error is thrown otherwise. With the bands, the end of a
  * modulation is \f$ e_t = f^+_{t+1} + f^-_{t+1} \f$
- * ("ModulationEndDef_Nuclear"), and the rows (20), (21), (23)-(26) follow.
+ * ("ModulationEndDef_Nuclear"), and the rows (20), (21), (23), (24), (26)
+ * follow, with (25) by the direction of the last step
+ * ("BandDirection_Nuclear")
+ * \f[
+ *   b^k_t + b^{k+1}_{t-1} \leq 1 + f^-_{t+1} , \quad
+ *   b^{k+1}_t + b^k_{t-1} \leq 1 + f^+_{t+1} , \qquad k = 1 , 2 ,
+ * \f]
+ * which imply (25), since \f$ f^-_{t+1} \leq d_t \f$ and \f$ f^+_{t+1}
+ * \leq m_t - d_t \f$, the band moving down only at a last downward step
+ * and up only at a last upward one.
  * F3a is F2 with \f$ f^\pm_h = m^\pm_{h-1} - m^\pm_h + s^\pm_h \f$ for
  * \f$ h < T \f$, which makes (34) an identity and turns (35) into
  * \f$ s^\pm_t \leq m^\pm_t \f$, \f$ m^\pm_{t-1} - m^\pm_t + s^\pm_t \geq 0
@@ -2250,7 +2261,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * instant of \p rng. Only a unit loaded with a nonzero DownModulationCost
   * has this cost, and the Objective the corresponding term [see
   * generate_objective()]: for a unit that pays nothing (DownModulationCost
-  * absent or all 0) the call does nothing. Each new value has to be
+  * absent or all 0) the cost can only stay 0, as for set_shutdown_costs(),
+  * hence a nonzero value throws std::logic_error and changes nothing, while
+  * values all 0 change nothing. Each new value has to be
   * nonnegative, otherwise std::invalid_argument (a std::logic_error) is
   * thrown and nothing changes [see check_rule_costs()]; a change of the
   * coefficient through the Objective [see objective_tail_change()] is
@@ -2428,9 +2441,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * if \p end_link, the rows (22) that define the ends \f$ e_t \f$ of the
   * modulations from \f$ m_t \f$; the formulations of the rules other than
   * the default one define \f$ e_t \f$ by the ends of their modulations
-  * instead. If not \p keep_move only the rows (20) and (21) are written,
-  * the band being kept and moved by the configurations of F3b [see
-  * BandConfig]. */
+  * instead, and write (25) by the direction of the last step [see
+  * build_compact_rows()]. If not \p keep_move only the rows (20) and (21)
+  * are written, the band being kept and moved by the configurations of F3b
+  * [see BandConfig]. */
 
  void build_band_rows( bool end_link , bool keep_move = true );
 
@@ -2672,6 +2686,13 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  static void check_rule_costs( MF_dbl_sp values , Index n ,
                                const std::string & who );
+
+ /// throws std::logic_error, beginning with \p who, if one of the first
+ /// \p n \p values is not 0: a cost of the rules that the unit does not
+ /// have can only stay 0
+
+ void no_rule_cost( MF_dbl_sp values , Index n ,
+                    const std::string & who ) const;
 
  /// the position of the costs of the downward steps in the tail of the
  /// Objective, v_obj_tail.size() if the unit has no such term

@@ -785,7 +785,11 @@ void NuclearUnitBlock::build_compact_rows( void )
    for( int h = h1 ; h <= t ; ++h )
     e.add( v( h ) );
    row( g , std::move( e ) , -INF , 0 );
-   for( int b = t ; ( Bv > tp ) && ( b >= h0 ) ; b -= tp + tm ) {
+   // the clique of b = t is (62) without the ends, hence not written with
+   // CoupledStab
+   const bool c62 = f_coupled_stab && ( ! f4 ) && ( t >= 1 );
+   for( int b = c62 ? t - tp - tm : t ; ( Bv > tp ) && ( b >= h0 ) ;
+        b -= tp + tm ) {
     Ex c = m( t );
     for( int h = std::max( h0 , b - tp - tm + 1 ) ; h <= b ; ++h )
      c.add( v( h ) );
@@ -1051,6 +1055,19 @@ void NuclearUnitBlock::build_compact_rows( void )
         0 , 0 );
   add_form_rows( std::move( g ) , "ModulationEndDef_Nuclear" );
   build_band_rows( false , ! f_band_config );
+
+  // the band moves down only at a last downward step, and up only at a
+  // last upward one, in place of (25)
+  if( ! f_band_config ) {
+   auto b = [ & ]( int k , int t ) { return( Ex( & v_band[ k * T + t ] ) ); };
+   StagedRows gd;
+   for( int t = 1 ; t < iT ; ++t )
+    for( int k = 0 ; k < 2 ; ++k ) {
+     row( gd , b( k , t ) + b( k + 1 , t - 1 ) - f( 1 , t + 1 ) , -INF , 1 );
+     row( gd , b( k + 1 , t ) + b( k , t - 1 ) - f( 0 , t + 1 ) , -INF , 1 );
+     }
+   add_form_rows( std::move( gd ) , "BandDirection_Nuclear" );
+   }
   }
 
  // the bands by the configurations of F3b - - - - - - - - - - - - - - - - -

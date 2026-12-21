@@ -75,15 +75,12 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
 
  if( auto tmod = memo_cast< NuclearUnitBlockMod * >( mod ) ) {
   // the modulation ramps only change the windows of the stable moves, not
-  // the labels nor their dominations: ThermalUnitExtDPSolver is run again
-  // from scratch, the schedule of the previous run being no incumbent any
-  // more, while ThermalUnitDPSolver, which builds its graph again anyway,
-  // is reloaded
+  // the labels nor their dominations, which on_moves() reads while the
+  // solver runs: both solvers run again from scratch, the schedule of the
+  // previous run being no incumbent any more
   auto b = static_cast< NuclearUnitBlock * >( f_Block );
   if( ( tmod->type() == NuclearUnitBlockMod::eSetModDP ) ||
       ( tmod->type() == NuclearUnitBlockMod::eSetModDM ) ) {
-   if constexpr( ! std::is_same_v< Algo , ThermalUnitExtDPSolver > )
-    return( true );
    f_rules.set_mod_ramps( b->get_modulation_ramp_up() ,
                           b->get_modulation_ramp_down() );
    this->invalidate( Algo::eHistory );

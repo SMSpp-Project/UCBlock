@@ -610,11 +610,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
    }
   if( ( ! w_ready ) && ( f_wctg_mode > 0 ) &&
       ( v_F.size() > std::size_t( std::max( f_wctg_min , 0 ) ) ) ) {
-   // from t on only, where it is read
-   build_ramp_ctg( 0 , false , t );
+   // from t on only, where it is read, each start-up paying the tier of
+   // its off layer
+   build_ramp_ctg( 0 , false , t , true );
    // and the one per label, which keeps the rules [see intWCtg]
    if( has_labels() && ( f_wctg_mode > 1 ) )
-    build_ramp_ctg( 0 , true , t );
+    build_ramp_ctg( 0 , true , t , true );
    w_ready = true;
    }
   const bool wb = ( ! f_wctg.empty() ) && ( t + 1 < n );

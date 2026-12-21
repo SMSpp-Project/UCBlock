@@ -228,10 +228,12 @@
  * \f[
  *   \underline{c}_s = \min\{ \, 0 \, , \, \min_{ P^{mn}_s \leq p \leq
  *     P^{mx}_s } \bigl( f_s( p ) + g_s( p , \min\{ p - P^{mn}_s , P^{mx}_s
- *     - p \} ) \bigr) + \min\{ 0 , c^{su}_s \} +
+ *     - p \} ) \bigr) + \min\{ 0 , c^{su}_s + \kappa_{s(\tau^-)} \} +
  *     \min\{ 0 , \underline{c}^{mv}_s \} \, \} + \min\{ 0 , c^{sd}_s \} \, ,
  * \f]
- * where \f$ \underline{c}^{mv}_s \f$ is min_move_cost(); it is a lower bound
+ * where \f$ \kappa_{s(\tau^-)} \f$, the cost of the tier of the shortest
+ * off run, is the least one of the tiers, which do not decrease, and
+ * \f$ \underline{c}^{mv}_s \f$ is min_move_cost(); it is a lower bound
  * on the cost of the instant \f$ s \f$ in any schedule, since the reward of
  * the reserves is not positive and not increasing in the band, and hence
  * \f$ L_t = \sum_{ s > t } \underline{c}_s \f$ is a lower bound on the cost of

@@ -2137,7 +2137,12 @@ class ThermalUnitBlock : public UnitBlock
   * In 3bin and T the cost of the last tier is on the start-up variables,
   * whose coefficients a change through the Objective gives to StartUpCost:
   * there std::invalid_argument is thrown if the last cost in \p kappa is
-  * not the current one, which only set_startup_tier_costs() can change. */
+  * not the current one, which only set_startup_tier_costs() can change.
+  * A change through the Objective that set_startup_tier_costs() would
+  * refuse (costs decreasing with the delay, a tier whose Variable get
+  * different costs, the last tier in 3bin and T) is refused before
+  * anything changes, and the Objective is given back the coefficients of
+  * the current costs. */
 
  std::vector< std::pair< ColVariable * , double > > start_up_tier_objective(
                                   const std::vector< double > & kappa ) const;
@@ -3340,12 +3345,16 @@ class ThermalUnitBlock : public UnitBlock
  /// maps a change of the coefficients of v_tier_terms back to the tiers
  /** [ \p first , \p last ) are the positions of the changed coefficients
   * among those of v_tier_terms: each gives the cost of its tier, which all
-  * the Variable of the tier must then have (std::invalid_argument is thrown
-  * otherwise), and set_startup_tier_costs() is called with \p par and
-  * eDryRun. */
+  * the Variable of the tier must then have, and the costs are returned.
+  * Called before anything else of the change is processed: if the costs
+  * would decrease with the delay, if a Variable of a tier has a cost
+  * different from the others, or if in 3bin and T the cost of the last
+  * tier changes, the Objective is given back the coefficients of the
+  * current costs (with no Modification) and std::invalid_argument is
+  * thrown. */
 
- void tier_objective_change( const DQuadFunction * qf , Index first ,
-                             Index last , ModParam par );
+ std::vector< double > tier_objective_costs( const DQuadFunction * qf ,
+                                             Index first , Index last );
 
 /*--------------------------------------------------------------------------*/
  /// writes the start-up tiers of the schedule in their Variable

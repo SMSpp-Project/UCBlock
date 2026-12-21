@@ -5696,9 +5696,9 @@ void ThermalUnitBlock::set_startup_tier_costs( MF_dbl_sp values ,
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitBlock::tier_objective_change( const DQuadFunction * qf ,
-                                              Index first , Index last ,
-                                              ModParam par )
+std::vector< double > ThermalUnitBlock::tier_objective_costs(
+                                               const DQuadFunction * qf ,
+                                               Index first , Index last )
 {
  // the new cost of the tier of each changed coefficient; in 3bin and T the
  // last tier is on the start-up variables, and a Variable of v_tier_terms
@@ -5713,28 +5713,39 @@ void ThermalUnitBlock::tier_objective_change( const DQuadFunction * qf ,
   kappa[ s ] = qf->get_linear_coefficient( start + i ) + fold;
   seen[ s ] = true;
   }
+
+ // a refused change gives the Objective back the coefficients of the
+ // current costs, so that it stays in step with them
+ auto refuse = [ & ]( const std::string & why ) {
+  update_objective_tiers( v_StartUpTierCost , eNoMod );
+  throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: " +
+                                why ) );
+  };
+
  if( f_su_fold && seen.back() &&
      ( kappa.back() != v_StartUpTierCost.back() ) )
-  throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: in "
-                                "3bin and T the cost of the last start-up "
-                                "tier is on the start-up variables, and it "
-                                "changes only by set_startup_tier_costs()" ) );
+  refuse( "in 3bin and T the cost of the last start-up tier is on the "
+          "start-up variables, and it changes only by "
+          "set_startup_tier_costs()" );
 
  for( Index i = 0 ; i < v_tier_terms.size() ; ++i ) {
   const Index s = tier_of( v_tier_terms[ i ] );
   if( seen[ s ] &&
       ( qf->get_linear_coefficient( start + i ) != kappa[ s ] - fold ) )
-   throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: the "
-                                 "cost of a start-up tier is the same for "
-                                 "all its Variable, and a change of the "
-                                 "Objective has to give it to all of "
-                                 "them" ) );
+   refuse( "the cost of a start-up tier is the same for all its Variable, "
+           "and a change of the Objective has to give it to all of them" );
   }
 
- set_startup_tier_costs( MF_dbl_sp( kappa ) ,
-                         Range( 0 , kappa.size() ) , par , eDryRun );
+ try {
+  check_tier_costs( kappa , "ThermalUnitBlock::add_Modification" );
+  }
+ catch( std::invalid_argument & e ) {
+  refuse( e.what() );
+  }
 
- }  // end( ThermalUnitBlock::tier_objective_change )
+ return( kappa );
+
+ }  // end( ThermalUnitBlock::tier_objective_costs )
 
 /*--------------------------------------------------------------------------*/
 
@@ -7608,6 +7619,19 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
   // class; afterwards work with the count of the ThermalUnitBlock ones
   const Index ntail = objective_tail();
   const Index ntub = qf->get_num_active_var() - ntail;
+
+  // the design (investment) variable, if present, is the trailing
+  // single-var block at index ntub - 1, and the Variable that pay the
+  // start-up tiers come right before it [see tier_objective_costs()]: a
+  // change to the latter is checked before anything changes
+  const Index has_design = ( f_InvestmentCost != 0 ) ? Index( 1 ) : Index( 0 );
+  const Index nav = ntub - has_design;
+  const Index ntv = nav - v_tier_terms.size();
+  std::vector< double > kappa;
+  if( ( r > ntv ) && ( l < nav ) )
+   kappa = tier_objective_costs( qf , std::max( l , ntv ) - ntv ,
+                                 std::min( r , nav ) - ntv );
+
   if( ntail && ( r > ntub ) ) {
    objective_tail_change( qf , std::max( l , ntub ) - ntub , r - ntub ,
                           par );
@@ -7616,14 +7640,11 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
     return;  // only the appended coefficients changed
    }
 
-  // the design (investment) variable, if present, is the trailing single-var
-  // block at index num_active_var - 1: peel off a change to it and route it to
+  // peel off a change to the design variable and route it to
   // update_objective_investment(), which (re)issues a eSetInvCost
   // ThermalUnitBlockMod for the DP Solvers (the abstract Objective has been
   // changed already, hence eDryRun). Afterwards work with the design-free
   // count nav, which makes the time-indexed sections below start at index 0.
-  const Index has_design = ( f_InvestmentCost != 0 ) ? Index( 1 ) : Index( 0 );
-  const Index nav = ntub - has_design;
   if( has_design && ( r > nav ) ) {
    update_objective_investment( par , eDryRun );
    r = nav;
@@ -7631,11 +7652,10 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
     return;  // only the design coefficient changed
    }
 
-  // the Variable that pay the start-up tiers come right before the design
-  // variable: peel off a change to them [see tier_objective_change()]
-  const Index ntv = nav - v_tier_terms.size();
+  // peel off a change to the Variable of the tiers, whose costs are kappa
   if( r > ntv ) {
-   tier_objective_change( qf , std::max( l , ntv ) - ntv , r - ntv , par );
+   set_startup_tier_costs( MF_dbl_sp( kappa ) , Range( 0 , kappa.size() ) ,
+                           par , eDryRun );
    r = ntv;
    if( r <= l )
     return;  // only the coefficients of the tiers changed
@@ -7900,9 +7920,21 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: "
 				 "invalid Subset" ) );
 
-  // the Variable appended by a derived class (see the ranged case)
+  // the Variable appended by a derived class, the design variable and the
+  // Variable of the tiers, the latter checked first (see the ranged case)
   const Index ntail = objective_tail();
   const Index ntub = qf->get_num_active_var() - ntail;
+  const Index has_design = ( f_InvestmentCost != 0 ) ? Index( 1 ) : Index( 0 );
+  const Index nav = ntub - has_design;
+  const Index ntv = nav - v_tier_terms.size();
+  std::vector< double > kappa;
+  {
+   auto tb = std::lower_bound( sbs->begin() , sbs->end() , ntv );
+   auto te = std::lower_bound( tb , sbs->end() , nav );
+   if( tb != te )
+    kappa = tier_objective_costs( qf , *tb - ntv , *( te - 1 ) + 1 - ntv );
+   }
+
   if( ntail && ( ! sbs->empty() ) && ( sbs->back() >= ntub ) ) {
    auto it = std::lower_bound( sbs->begin() , sbs->end() , ntub );
    objective_tail_change( qf , *it - ntub , sbs->back() + 1 - ntub ,
@@ -7913,12 +7945,9 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
     return;  // only the appended coefficients changed
    }
 
-  // the design (investment) variable, if present, is the trailing single-var
-  // block at index num_active_var - 1 (i.e., nav): peel a change to it off the
-  // (sorted) Subset and route it to update_objective_investment() (see the
-  // ranged case). Afterwards work with the design-free count nav.
-  const Index has_design = ( f_InvestmentCost != 0 ) ? Index( 1 ) : Index( 0 );
-  const Index nav = ntub - has_design;
+  // peel a change to the design variable, at index nav, off the (sorted)
+  // Subset and route it to update_objective_investment() (see the ranged
+  // case). Afterwards work with the design-free count nav.
   if( has_design && ( ! sbs->empty() ) && ( sbs->back() >= nav ) ) {
    update_objective_investment( par , eDryRun );
    des_reduced.assign( sbs->begin() , sbs->end() - 1 );
@@ -7927,11 +7956,11 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
     return;  // only the design coefficient changed
    }
 
-  // the Variable that pay the start-up tiers (see the ranged case)
-  const Index ntv = nav - v_tier_terms.size();
+  // the Variable that pay the start-up tiers, whose costs are kappa
   auto tit = std::lower_bound( sbs->begin() , sbs->end() , ntv );
   if( tit != sbs->end() ) {
-   tier_objective_change( qf , *tit - ntv , sbs->back() + 1 - ntv , par );
+   set_startup_tier_costs( MF_dbl_sp( kappa ) , Range( 0 , kappa.size() ) ,
+                           par , eDryRun );
    tier_reduced.assign( sbs->begin() , tit );
    sbs = & tier_reduced;
    if( sbs->empty() )

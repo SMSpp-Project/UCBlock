@@ -1232,7 +1232,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
                                                const Cost & cost ,
                                                const Sum & sum ,
                                                const Tent & tent_step ,
-                                               Index t0 )
+                                               Index t0 , bool layers )
 {
  const Index n = time_horizon;
  const Index NL = std::max( on_labels() , Index( 1 ) );
@@ -1284,6 +1284,13 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
 
  std::vector< PQFun > Won( std::size_t( n ) * NL );
  std::vector< double > Woff( std::size_t( n ) * E , TUEDPINF );
+ // W^off_t( e , l ) of the off layers [see su_layer_cost], entry l * E + e,
+ // at t and at s, Woff[ t E + e ] being that of the layer 0; without
+ // layers, one paying the least tier
+ const Index Lr = layers ? std::max( Index( su_layer_cost.size() ) ,
+                                     Index( 1 ) ) : 1;
+ std::vector< double > WoffL( std::size_t( Lr ) * E , TUEDPINF ) ,
+                       WoffLs( std::size_t( Lr ) * E , TUEDPINF );
  double mag = 0;   // a bound on the absolute values of all the terms
  for( Index l = 0 ; l < NL ; ++l )
   if( onr[ std::size_t( n - 1 ) * NL + l ] && can_on( n - 1 ) )
@@ -1291,8 +1298,11 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     min_power[ n - 1 ] , std::max( min_power[ n - 1 ] ,
                                    max_power[ n - 1 ] ) } );
  for( Index e = 0 ; e < E ; ++e )
-  if( offr[ std::size_t( n - 1 ) * E + e ] && can_off( n - 1 ) )
+  if( offr[ std::size_t( n - 1 ) * E + e ] && can_off( n - 1 ) ) {
    Woff[ std::size_t( n - 1 ) * E + e ] = 0;
+   for( Index l = 0 ; l < Lr ; ++l )
+    WoffLs[ std::size_t( l ) * E + e ] = 0;
+   }
 
  PQFun V , A , Am , H;
  // F restricted to [ lo , hi ], kept as a single point where the two meet
@@ -1319,22 +1329,22 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
  std::vector< std::pair< double , double > > pts , hull;
  for( Index t = n - 1 ; t-- > t0 ; ) {
   const Index s = t + 1;
-  // the least start-up cost over the durations of the off run, a lower
-  // bound of the actual one
-  const double su = ( startup_costs.empty() ? 0.0 : startup_costs[ s ] ) +
-                    least_su_tier();
+  // the start-up cost at s without the tier, which that of the layer adds
+  const double su = startup_costs.empty() ? 0.0 : startup_costs[ s ];
   const double sd = shutdown_costs.empty() ? 0.0 : shutdown_costs[ s ];
   const std::size_t o = std::size_t( t ) * NL , os = o + NL;
   const std::size_t f = std::size_t( t ) * E , fs = f + E;
 
-  // off at t with the label e entering t: stay off, or start up at s in
-  // one of the labels and ranges of start_labels()
+  // off at t with the label e entering t, in the layer l: stay off, in the
+  // next layer, or start up at s in one of the labels and ranges of
+  // start_labels(), paying the tier of l
+  std::fill( WoffL.begin() , WoffL.end() , TUEDPINF );
   if( can_off( t ) )
    for( Index e = 0 ; e < E ; ++e ) {
     if( ! offr[ f + e ] )
      continue;
     const Index e1 = idle_label( t , e , 1 );
-    double v = can_off( s ) ? Woff[ fs + e1 ] : TUEDPINF;
+    double v = TUEDPINF;
     const double phs = std::min( double( max_power[ s ] ) ,
                                  double( bound_on[ s ] ) );
     if( can_on( s ) ) {
@@ -1359,8 +1369,21 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
        }
       }
      }
-    Woff[ f + e ] = v;
+    for( Index l = 0 ; l < Lr ; ++l ) {
+     double vl = can_off( s ) ? WoffLs[ std::size_t( std::min( l + 1 ,
+                                                       Lr - 1 ) ) * E + e1 ]
+                              : TUEDPINF;
+     if( v < TUEDPINF ) {
+      const double k = ( layers && ( ! su_layer_cost.empty() ) )
+                      ? su_layer_cost[ l ] : least_su_tier();
+      vl = std::min( vl , v + k );
+      mag += std::abs( k );
+      }
+     WoffL[ std::size_t( l ) * E + e ] = vl;
+     }
+    Woff[ f + e ] = WoffL[ e ];
     }
+  std::swap( WoffL , WoffLs );
 
   if( ! can_on( t ) )
    continue;
@@ -1488,7 +1511,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
 // W^on_t = + INF, as is Woff[ t ] = TUEDPINF.
 
 void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels ,
-                                              Index t0 )
+                                              Index t0 , bool layers )
 {
  const Index n = time_horizon;
  if( labels ) {
@@ -1678,26 +1701,32 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels ,
 
  if( labels ) {
   build_label_ctg( intervals , can_on , can_off , rewarded , cost , sum ,
-                   tent_step , t0 );
+                   tent_step , t0 , layers );
   return;
   }
 
  std::vector< PQFun > Won( n );
  std::vector< double > Woff( n , TUEDPINF );
+ // W^off_t( l ) of the off layers [see su_layer_cost] at t and at s,
+ // Woff[ t ] being that of the layer 0; without layers, one paying the
+ // least tier
+ const Index Lr = layers ? std::max( Index( su_layer_cost.size() ) ,
+                                     Index( 1 ) ) : 1;
+ std::vector< double > WoffL( Lr , TUEDPINF ) , WoffLs( Lr , TUEDPINF );
  double mag = 0;   // a bound on the absolute values of all the terms
  if( can_on( n - 1 ) )
   Won[ n - 1 ].assign( 1 , { 0 , 0 , 0 , min_power[ n - 1 ] ,
                              std::max( min_power[ n - 1 ] ,
                                        max_power[ n - 1 ] ) } );
- if( can_off( n - 1 ) )
+ if( can_off( n - 1 ) ) {
   Woff[ n - 1 ] = 0;
+  WoffLs.assign( Lr , 0 );
+  }
  PQFun V , A , C;
  for( Index t = n - 1 ; t-- > t0 ; ) {
   const Index s = t + 1;
-  // the least start-up cost over the durations of the off run, a lower
-  // bound of the actual one
-  const double su = ( startup_costs.empty() ? 0.0 : startup_costs[ s ] ) +
-                    least_su_tier();
+  // the start-up cost at s without the tier, which that of the layer adds
+  const double su = startup_costs.empty() ? 0.0 : startup_costs[ s ];
   const double sd = shutdown_costs.empty() ? 0.0 : shutdown_costs[ s ];
   // off at t: stay off, or start up at s
   double vsu = TUEDPINF;
@@ -1713,11 +1742,23 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels ,
     mag += std::abs( su ) + coef_mag( C ) + coef_mag( Won[ s ] );
     }
    }
+  // off at t in the layer l: stay off, in the next layer, or start up at s
+  // paying the tier of l
+  WoffL.assign( Lr , TUEDPINF );
   if( can_off( t ) ) {
-   if( can_off( s ) )
-    Woff[ t ] = Woff[ s ];
-   Woff[ t ] = std::min( Woff[ t ] , vsu );
+   for( Index l = 0 ; l < Lr ; ++l ) {
+    if( can_off( s ) )
+     WoffL[ l ] = WoffLs[ std::min( l + 1 , Lr - 1 ) ];
+    if( vsu < TUEDPINF ) {
+     const double k = ( layers && ( ! su_layer_cost.empty() ) )
+                      ? su_layer_cost[ l ] : least_su_tier();
+     WoffL[ l ] = std::min( WoffL[ l ] , vsu + k );
+     mag += std::abs( k );
+     }
+    }
+   Woff[ t ] = WoffL[ 0 ];
    }
+  std::swap( WoffL , WoffLs );
   if( ! can_on( t ) )
    continue;
   // on at t: stay on at s, the move within the ramps

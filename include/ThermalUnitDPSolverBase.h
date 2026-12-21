@@ -1421,7 +1421,8 @@ class ThermalUnitDPSolverBase : public Solver
   * \f$ on \f$ [ P^{mn}_{T-1} , P^{mx}_{T-1} ] \f$ and \f$ W^{off}_{T-1} = 0
   * \f$, with \f$ s = t + 1 \f$,
   * \f{align*}{
-  *   W^{off}_t &= \min\Bigl\{ \, W^{off}_s \, , \; c^{su}_s + \min_q \bigl(
+  *   W^{off}_t( l ) &= \min\Bigl\{ \, W^{off}_s( \min\{ l + 1 , L_r - 1
+  *     \} ) \, , \; c^{su}_s + \kappa_{s(\tau^- + l)} + \min_q \bigl(
   *     h^{su}_s( q ) + W^{on}_s( q ) \bigr) \, \Bigr\} \, , \\
   *   A_t( p ) &= \min\bigl\{ \, h^{in}_s( q ) + W^{on}_s( q ) \, : \,
   *     p - \Delta^-_s \leq q \leq p + \Delta^+_s \, \bigr\} \, , \\
@@ -1438,13 +1439,14 @@ class ThermalUnitDPSolverBase : public Solver
   * if the unit cannot be on at \f$ t \f$). By induction on \f$ t \f$,
   * \f$ W^{on}_t( p ) \f$ is not larger than the cost of the instants after
   * \f$ t \f$ of any schedule that is on at \f$ t \f$ with power \f$ p \f$,
-  * and \f$ W^{off}_t \f$ than that of any schedule that is off at
-  * \f$ t \f$: the minima cover all the steps out of \f$ t \f$ but for the
-  * minimum up time and the minimum down time of a unit off at \f$ t \f$,
-  * and the envelope is not larger than the minimum. Each \f$ W^{on}_t \f$
-  * is convex, \f$ A_t \f$ being the sliding minimum of a convex function
-  * [see sliding_min()], and the recursion costs one sliding minimum per
-  * instant.
+  * and \f$ W^{off}_t( l ) \f$ than that of any schedule that is off at
+  * \f$ t \f$ since \f$ \tau^- + l \f$ instants (and since fewer, for
+  * \f$ L_r = 1 \f$, see below): the minima cover all the steps out of
+  * \f$ t \f$ but for the minimum up time and the minimum down time of a
+  * unit off at \f$ t \f$, and the envelope is not larger than the minimum.
+  * Each \f$ W^{on}_t \f$ is convex, \f$ A_t \f$ being the sliding minimum
+  * of a convex function [see sliding_min()], and the recursion costs one
+  * sliding minimum per instant.
   *
   * If \p intervals is positive, \f$ A_t \f$ is replaced at each \f$ s \f$
   * at which a reserve is rewarded by a function that keeps the ramp terms of
@@ -1518,8 +1520,18 @@ class ThermalUnitDPSolverBase : public Solver
   * The recursion stops at the instant \p t0, i.e., \f$ W_t \f$ is computed
   * for \f$ t \geq t_0 \f$ only (with the same values, those of an instant
   * depending only on the instants after it), the others being left empty:
-  * it is for a caller that reads it from \p t0 on. */
- void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 );
+  * it is for a caller that reads it from \p t0 on.
+  *
+  * Without \p layers every start-up pays the least tier,
+  * \f$ \kappa_{s(\tau^-)} \f$ in place of \f$ \kappa_{s(\tau^- + l)} \f$,
+  * i.e., \f$ L_r = 1 \f$: then \f$ W^{off}_t \f$ also bounds an off run
+  * that began at \f$ t \f$, as the off nodes of ThermalUnitDPSolver need,
+  * and its search by the bounds stays exact. With \p layers
+  * \f$ W^{on}_t \f$ is larger, while \f$ W^{off}_t \f$ bounds only the off
+  * runs of at least \f$ \tau^- \f$ instants, which is what
+  * ThermalUnitExtDPSolver needs. */
+ void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 ,
+                      bool layers = false );
 
  /// the last instant of the minimum down time of a shut-down at t + 1
  /** The instant \f$ k = \min\{ t + \tau^- , T - 1 \} \f$ (with
@@ -1544,7 +1556,7 @@ class ThermalUnitDPSolverBase : public Solver
  void build_label_ctg( int intervals , const CanOn & can_on ,
                        const CanOff & can_off , const Rew & rewarded ,
                        const Cost & cost , const Sum & sum ,
-                       const Tent & tent_step , Index t0 );
+                       const Tent & tent_step , Index t0 , bool layers );
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- THE LABELS OF THE STATES -----------------------*/

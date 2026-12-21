@@ -8902,6 +8902,29 @@ static bool banded_feasible( NuclearUnitBlock * nub ,
  }
 
 /*--------------------------------------------------------------------------*/
+/* The band of an output that a MILP solver leaves below the minimum power
+ * within its integrality tolerance, u_t = 1 - 3e-6 and p_t = 10 u_t, is the
+ * lowest one: NuclearUnitBlock::set_solution() gives every on instant its
+ * band. */
+
+static void test_nuclear_band_tolerance( void )
+{
+ auto nub = new_banded_NU( 10 , { 0 , 0 , 0 } );
+ generate_all( nub );
+ banded_feasible( nub , { 10 , 10 * ( 1 - 3e-6 ) , 10 } , { 0 , 0 , 0 } ,
+                  { 0 , 0 , 0 } );
+ auto b = nub->get_band();
+ const Index T = nub->get_time_horizon();
+ bool one = b;
+ for( Index t = 0 ; one && ( t < T ) ; ++t )
+  one = ( b[ t ].get_value() + b[ T + t ].get_value() +
+          b[ 2 * T + t ].get_value() == 1 ) && ( b[ t ].get_value() == 1 );
+ check( one , "nuclear bands: an output below the minimum power within the "
+        "integrality tolerance gets no band" );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
 
 static void test_nuclear_band_horizon( void )
 {
@@ -17059,6 +17082,9 @@ static const std::vector< std::pair< std::string , std::string > >
               { "F1-pt-RC" , "NUBCfg-pt-RC.txt" } ,
               { "F2-BP" , "NUBCfg-T-PC-F2-BP.txt" } ,
               { "F2-CS" , "NUBCfg-T-F2-CS.txt" } ,
+              { "F0-CS" , "NUBCfg-T-F0-CS.txt" } ,
+              { "F3a-CS" , "NUBCfg-T-F3a-CS.txt" } ,
+              { "F2A-CS" , "NUBCfg-T-F2A-CS.txt" } ,
               { "F2-CB" , "NUBCfg-T-F2-CB.txt" } ,
               { "F2-CP" , "NUBCfg-T-PC-F2-CP.txt" } ,
               { "F2A" , "NUBCfg-T-F2A.txt" } ,
@@ -17266,7 +17292,7 @@ static void check_rules_forms( const NURules & d , const std::string & what ,
   const bool f2 = ( f.first.compare( 0 , 2 , "F2" ) == 0 ) &&
                   ( f.first != "F2-DF1" );
   const bool refuse = ( d.thr >= 0 ) && ( d.mrd > d.grad ) &&
-                      ( f2 || ( f.first == "F3a" ) || ( f.first == "F3b" ) ||
+                      ( f2 || ( f.first.compare( 0 , 2 , "F3" ) == 0 ) ||
                         ( f.first == "F4" ) );
   const bool done = check_rules_form( d , f.second , dpv ,
                                       what + ", " + f.first );
@@ -18073,7 +18099,9 @@ static void test_nuclear_forms_local_hull( void )
  * (Range and Subset), with std::logic_error and nothing changed, as in the
  * data that are loaded, while a negative coefficient of the Objective, as
  * the prices of a decomposition make it, is folded into the cost [see
- * NuclearUnitBlock::check_rule_costs()]. */
+ * NuclearUnitBlock::check_rule_costs()]. A unit loaded without one of the
+ * costs refuses a nonzero value of it in the same way, and takes values all
+ * 0 without changing anything. */
 
 static void test_nuclear_rule_costs_negative( void )
 {
@@ -18129,6 +18157,37 @@ static void test_nuclear_rule_costs_negative( void )
          "negative rule costs: " + name + " on a Subset" );
   check( *cost == before , "negative rule costs: " + name +
          " changes the costs" );
+  }
+
+ // a unit with no cost of the deep decreases
+ {
+  auto e = d;
+  e.dcost = 0;
+  auto nu0 = new_rules_NU( e );
+  generate_from_file( nu0 , "TUBCfg-T.txt" );
+  bool thrown = false;
+  try {
+   nu0->set_deep_decrease_costs( Block::MF_dbl_sp(
+                                  std::vector< double >{ 2 } ) ,
+                                 Range( 1 , 2 ) );
+   }
+  catch( std::logic_error & ) {
+   thrown = true;
+   }
+  bool zero = true;
+  try {
+   nu0->set_deep_decrease_costs( Block::MF_dbl_sp(
+                                  std::vector< double >{ 0 , 0 } ) ,
+                                 Subset{ 0 , 3 } , true );
+   }
+  catch( std::exception & ) {
+   zero = false;
+   }
+  check( thrown && zero && nu0->get_deep_decrease_cost().empty() ,
+         "rule costs: a unit without the cost of the deep decreases " +
+         std::string( thrown ? "" : "takes a nonzero one" ) +
+         ( zero ? "" : "refuses zero ones" ) );
+  delete nu0;
   }
 
  // through the Objective, whose coefficient a decomposition may make
@@ -18661,8 +18720,9 @@ static void test_nuclear_min_up_down_rules( void )
  * generated from the changed data, coefficient by coefficient, and the
  * :MILPSolver attached before the changes, as one attached afresh and the
  * dynamic program, has to find the optimum of the new data. F7, whose
- * outputs depend on the data, refuses a change of the maximum power,
- * leaving the data and the rows as they were. */
+ * outputs depend on the data, refuses a change of the maximum power and
+ * one of the modulation ramp, leaving the data, the rows and the value of
+ * the dynamic program as they were. */
 
 static void test_nuclear_forms_setters( void )
 {
@@ -18820,6 +18880,27 @@ static void test_nuclear_forms_setters( void )
   check( thrown && ( nub->get_max_power()[ 2 ] == d.maxP ) ,
          "setters, F7: the change of the maximum power accepted, or the "
          "datum changed" );
+
+  // and a change of the modulation ramp, which moves its outputs, leaving
+  // the data, the rows and the value of the DP as they were
+  auto ref = new_rules_NU( d );
+  generate_from_file( ref , "NUBCfg-T-F7.txt" );
+  const double v0 = rules_DP_value( ref );
+  thrown = false;
+  try {
+   nub->set_modulation_ramp_up( Block::MF_dbl_sp( mru ) , Range( 1 , 2 ) );
+   }
+  catch( std::logic_error & ) {
+   thrown = true;
+   }
+  const auto diff = rows_differ( nub , ref );
+  check( thrown && ( nub->get_modulation_ramp_up()[ 1 ] == d.mru ) &&
+         diff.empty() && close( rules_DP_value( nub ) , v0 ) ,
+         "setters, F7: the change of the modulation ramp " +
+         std::string( thrown ? "refused, but the datum, the rows or the "
+                               "value of the DP changed " + diff
+                             : "accepted" ) );
+  delete ref;
   }
  delete nub;
  }
@@ -22648,10 +22729,11 @@ static void test_balance_in_father( void )
  * MinDownTime 0, a cold delay beyond the horizon, one and four tiers, a
  * tier below the minimum down time and a nuclear unit with the tiers. A
  * change of a single coefficient of a tier through the Objective is either
- * refused or followed by every Solver. Then, with the Solver attached, the
- * initial state and the
- * costs of the tiers change by the setters and through the Objective, and
- * finally the data checks of deserialize() and of the setter. */
+ * refused, leaving the Objective and the costs as they were, or followed by
+ * every Solver. Then, with the Solver attached, the initial state and the
+ * costs of the tiers change by the setters and through the Objective, where
+ * decreasing costs are refused in the same way, and finally the data checks
+ * of deserialize() and of the setter. */
 
 static void test_startup_tiers( void )
 {
@@ -22802,7 +22884,15 @@ static void test_startup_tiers( void )
     catch( std::invalid_argument & ) {
      refused = true;
      }
-    if( ! refused ) {
+    if( refused )
+     check( ( of->get_linear_coefficient( of->is_active( terms[ i ].first ) )
+              == terms[ i ].second ) &&
+            ( tub->get_start_up_tier_cost() == e.tierK ) ,
+            "start-up tiers, one coefficient of a tier through the "
+            "Objective, wf " + std::to_string( wf ) + ", Variable " +
+            std::to_string( i ) + ": refused, but the Objective or the "
+            "costs changed" );
+    else {
      std::vector< double > v;
      for( auto s : slv )
       v.push_back( s->compute() == Solver::kOK ? s->get_ub() : INF );
@@ -22887,6 +22977,32 @@ static void test_startup_tiers( void )
          what + ": the costs ( 1 , 3 ) through the Objective are not those "
          "of the unit" );
   solve( -196 , "tiers ( 1 , 3 ) through the Objective" );
+
+  // ( 5 , 3 ) through the Objective decreases: refused before anything
+  // changes, the Objective back to ( 1 , 3 )
+  const std::vector< double > k4 = { 5 , 3 };
+  idx.clear();
+  val.clear();
+  for( const auto & [ var , coef ] : tub->start_up_tier_objective( k4 ) ) {
+   idx.push_back( of->is_active( var ) );
+   val.push_back( coef );
+   }
+  refused = false;
+  try {
+   of->modify_linear_coefficients( std::move( val ) , std::move( idx ) ,
+                                   false );
+   }
+  catch( std::invalid_argument & ) {
+   refused = true;
+   }
+  bool same = tub->get_start_up_tier_cost() == k2;
+  for( const auto & [ var , coef ] : tub->start_up_tier_objective( k2 ) )
+   same = same && ( of->get_linear_coefficient( of->is_active( var ) ) ==
+                    coef );
+  check( refused && same , what + ": the decreasing costs ( 5 , 3 ) through "
+         "the Objective " + ( refused ? "refused, but the Objective or the "
+                              "costs changed" : "accepted" ) );
+  solve( -196 , "decreasing tiers through the Objective refused" );
 
   for( auto s : slv )
    tub->unregister_Solver( s , true );
@@ -23000,6 +23116,7 @@ int main( int argc , char ** argv )
   test_thermal_DP_one_instant_run();
   test_thermal_initial_power_change();
   test_nuclear_band_horizon();
+  test_nuclear_band_tolerance();
   test_nuclear_band_initial_power();
   test_nuclear_band_rule();
   test_thermal_reserve_cost();

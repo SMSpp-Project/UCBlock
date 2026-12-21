@@ -318,6 +318,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- In the formulations of the rules of `NuclearUnitBlock` with the ends of
+  the modulations (F0, F2, F3a, F4, F2A, JZ) the rows (25) of the
+  direction of the band are written on the ends,
+  `b^k_t + b^{k+1}_{t-1} <= 1 + f^-_{t+1}` and
+  `b^{k+1}_t + b^k_{t-1} <= 1 + f^+_{t+1}` ("BandDirection_Nuclear"),
+  which imply them: as many rows, and a continuous relaxation higher on
+  about 2% of random units (5% of the gap of F2 closed), the same on the
+  units of the batteries. With `CoupledStab` the clique of the stability
+  after a start-up on the window that ends at `t`, which (62) implies, is
+  not written.
+- The setters of the costs of the operating rules of `NuclearUnitBlock`
+  throw `std::logic_error`, changing nothing, for a nonzero cost of a kind
+  that the unit was loaded without, as `set_shutdown_costs()` does; before
+  the call did nothing.
+- The cost-to-go `W` of `ThermalUnitExtDPSolver` (`intWCtg`) prices each
+  start-up at the tier of its off layer instead of the least tier
+  (`build_ramp_ctg()` with `layers`): on the units of
+  `gen_startup_tiers.py` (48, 96 and 672 instants) the values are the
+  same and the states built 2.2% fewer, the instructions up to 7% fewer
+  (2.7% on six units of 96 and 672 instants); without tiers nothing
+  changes. `ThermalUnitDPSolver` keeps the least tier, since
+  its off nodes need a bound of the off runs shorter than the minimum down
+  time.
+- `NuclearUnitDPSolver` takes a change of the modulation ramps by
+  restarting its search, as `NuclearUnitExtDPSolver` does, instead of
+  reloading the unit: the values are the same.
 - The stability after a start-up of `NuclearUnitBlock` longer than the
   minimum up time is written, in F0, F2, F3a, F4, F2A and JZ, by the
   turn-on row (39) on the start-ups of the last `min{ tau^v , tau^+ }`
@@ -348,6 +374,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MinDownTime` 0, of a cold delay beyond the horizon, of one and of four
   tiers, of a tier below the minimum down time with `SUTypes` and of a
   nuclear unit, in every formulation.
+- The unit test compares also F0, F3a and F2A with `CoupledStab`
+  (`NUBCfg-T-F0-CS.txt`, `-F3a-CS`, `-F2A-CS`) with the dynamic program,
+  and has the cases of decreasing tier costs through the `Objective`, of
+  the band of an output below the minimum power within the integrality
+  tolerance, of a nonzero cost of the rules for a unit without it, and of a
+  change of the modulation ramp that F7 refuses, leaving the data, the
+  rows and the value of the dynamic program as they were.
 
 - breaking: the number of copies of a `UnitBlock` [see
   `UnitBlock::replicate()`] is its constraints weight, the new name of the
@@ -857,6 +890,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A change of the costs of the start-up tiers through the `Objective` that
+  `set_startup_tier_costs()` refuses (costs decreasing with the delay, a
+  tier whose `Variable` get different costs, the last tier in 3bin and T)
+  is refused before anything changes, and the `Objective` is given back
+  the coefficients of the current costs: before, it kept the change, which
+  the data and the `Solver` did not have.
+- `NuclearUnitBlock::set_solution()` takes the band of an output, and the
+  end of a modulation at the last instant, up to the integrality tolerance
+  of a `:MILPSolver` (1e-5, relative): a schedule whose output was below
+  the minimum power, or short of the full ramp, by that much got no band,
+  or a wrong one, in the derived solution.
+- The documentation of the bound of `ThermalUnitExtDPSolver` has the least
+  tier in the cost of a start-up, as the code.
 - `ThermalUnitDPSolverBase::process_modifications()` releases the spinlock
   of the queue of the `Modification` also when the processing throws, and
   keeps the queue, which the next call processes again: before, every
