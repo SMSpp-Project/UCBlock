@@ -230,7 +230,7 @@ static bool weighted_feasible( const UCBlock & ucb , FRowConstraint & row ,
   double weight = 1;
   for( const Block * b = var->get_Block() ; b && ( b != & ucb ) ;
        b = b->get_f_Block() )
-   weight *= b->get_variable_weight();
+   weight *= b->get_constraints_weight();
   value += coeff * var->get_value() * weight;
   }
 
@@ -2910,7 +2910,7 @@ double UCBlock::get_replicate_linearization( Index unit ) const
  const auto block = get_unit_block( unit );
 
  // with no copies the power of the unit is 0 whatever the duals are
- if( block->get_variable_weight() == 0 )
+ if( block->get_constraints_weight() == 0 )
   return( get_zero_copy_linearization( unit ) );
 
  // the rows above the unit, at the solution
@@ -2978,7 +2978,7 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
  auto copy = new AbstractBlock();
  try {
   copy->mirror( block );
-  copy->set_variable_weight( 1 , eNoMod );
+  copy->set_constraints_weight( 1 , eNoMod );
   copy->set_objective_weight( get_objective_weight( solved_root( this ) ) ,
                               eNoMod );
   }

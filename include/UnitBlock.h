@@ -241,7 +241,7 @@ class UnitBlock : public Block
   * - The optional scalar variable "Scale", of type netCDF::NcDouble, finite
   *   and not negative: the number of identical copies of the unit (see
   *   replicate()), which sets both the weights of the Block in place of the
-  *   attributes "ObjectiveWeight" and "VariableWeight" of
+  *   attributes "ObjectiveWeight" and "ConstraintsWeight" of
   *   Block::deserialize(); if it is not there, the weights are those of the
   *   attributes, 1 if they are not there either. The weights are written as
   *   the attributes [see Block::serialize()]. */
@@ -734,21 +734,21 @@ class UnitBlock : public Block
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
  /// returns the number of identical copies of this UnitBlock
- /** The number of copies is the weight of the Variable of the Block, that
-  * of its Objective being the same [see replicate()]. */
+ /** The number of copies is the constraints weight of the Block, the
+  * weight of its Objective being the same [see replicate()]. */
 
- double get_scale( void ) const { return( get_variable_weight() ); }
+ double get_scale( void ) const { return( get_constraints_weight() ); }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
  /// returns the number of copies of the given generator
- /** The weight of the Variable of the given generator in this UnitBlock,
-  * i.e., the product of the weights of the Variable from the Block the
-  * generator is in up to this UnitBlock, this one included [see
-  * Block::get_variable_weight()]: what the UCBlock multiplies the constants
-  * of the generator by, as the Solver multiplies its Variable. The default
-  * is get_scale(), for a UnitBlock whose generators are its own; a
-  * :UnitBlock whose generators are in its sub-Block multiplies it by the
-  * copies of the generator in the sub-Block. */
+ /** The constraints weight of the given generator in this UnitBlock, i.e.,
+  * the product of the constraints weights from the Block the generator is
+  * in up to this UnitBlock, this one included [see
+  * Block::get_constraints_weight()]: what the UCBlock multiplies the
+  * constants of the generator by, as the Solver multiplies its Variable.
+  * The default is get_scale(), for a UnitBlock whose generators are its
+  * own; a :UnitBlock whose generators are in its sub-Block multiplies it by
+  * the copies of the generator in the sub-Block. */
 
  virtual double get_copies( Index generator = 0 ) const {
   return( get_scale() );
@@ -1041,10 +1041,10 @@ class UnitBlock : public Block
   * get_active_power()), then the g-th generator of this UnitBlock is to be
   * interpreted as producing \f$ \sigma p^{ac}_{t,g} \f$ at time t: the
   * number of copies does not affect the values of the Variable, and it is
-  * the weight of the Variable that multiplies their coefficients in the
+  * the constraints weight that multiplies their coefficients in the
   * Constraint outside of the UnitBlock, which a Solver applies (see
-  * Block::set_variable_weight()), as in all the linking constraints of the
-  * UCBlock (see UCBlock::generate_abstract_constraints()), whose rows hold
+  * Block::set_constraints_weight()), as in all the linking constraints of
+  * the UCBlock (see UCBlock::generate_abstract_constraints()), whose rows hold
   * the coefficients of one copy. The same holds for the
   * reserves and the storage levels. The commitment variables keep their
   * values in \f$ \{ 0 , 1 \} \f$, since they indicate whether each
@@ -1108,15 +1108,15 @@ class UnitBlock : public Block
 
 /*--------------------------------------------------------------------------*/
  /// sets both the weights of this UnitBlock, i.e., its number of copies
- /** As Block::set_weight(), and then, if the weight of the Variable has
+ /** As Block::set_weight(), and then, if the constraints weight has
   * changed, it tells the UCBlock among the ancestors of this UnitBlock, if
   * any [see UCBlock::weight_changed()], whether or not a Modification is
   * issued, since the right-hand sides and the bounds that the UCBlock
   * derives from the number of copies have to follow it even if no Solver is
   * listening. The number of copies is to be changed by this method (or
-  * replicate()): changing the weight of the Variable alone [see
-  * Block::set_variable_weight()] is not a number of copies, and the UCBlock
-  * is not told of it. */
+  * replicate()): changing the constraints weight alone [see
+  * Block::set_constraints_weight()] is not a number of copies, and the
+  * UCBlock is not told of it. */
 
  void set_weight( double k , c_ModParam issueMod = eModBlck ) override;
 

@@ -230,7 +230,7 @@ class WeightFakeSolver : public FakeSolver {
   return( true );
   }
 
- [[nodiscard]] bool handles_variable_weight( void ) const override {
+ [[nodiscard]] bool handles_constraints_weight( void ) const override {
   return( true );
   }
  };
@@ -3906,7 +3906,7 @@ class BoundSolver : public Solver {
  void get_var_solution( Configuration * solc = nullptr ) override {}
 
  // it solves nothing, hence whatever weight a sub-Block has is no matter
- bool handles_variable_weight( void ) const override { return( true ); }
+ bool handles_constraints_weight( void ) const override { return( true ); }
 
  static double f_value;  ///< the value of the solution found
 
@@ -7424,7 +7424,7 @@ static void test_zones_UCBlock( void )
    // the copies are the weight of the unit, the row keeps one copy
    uc->get_unit_block( 0 )->replicate( 3 , eModBlck , eModBlck );
    check( close( coef_of( uc , rows[ 0 ][ 0 ] , 0 ) , 1 ) &&
-	  ( uc->get_unit_block( 0 )->get_variable_weight() == 3 ) ,
+	  ( uc->get_unit_block( 0 )->get_constraints_weight() == 3 ) ,
 	  "zones, node in no zone: 3 copies of unit 0 put " +
 	  str( coef_of( uc , rows[ 0 ][ 0 ] , 0 ) ) +
 	  " in its primary row, not 1, or are not its weight" );
@@ -8032,7 +8032,7 @@ static void test_carriers_UCBlock( void )
   uc->get_unit_block( 1 )->replicate( 2 );
   check( close( coefficient_of( heat[ 0 ][ 0 ] , p( 1 ) ) , heat_coef ) &&
 	 close( coefficient_of( gas[ 0 ][ 0 ] , p( 1 ) ) , gas_coef ) &&
-	 ( uc->get_unit_block( 1 )->get_variable_weight() == 2 ) ,
+	 ( uc->get_unit_block( 1 )->get_constraints_weight() == 2 ) ,
 	 what + ": the rows (1c) change with the copies" );
   check( close( solve( uc ) , 3143.75 ) , what + ": with 2 copies of the "
 	 "boiler the optimum is not 3143.75" );
@@ -10447,8 +10447,8 @@ static void test_zone_rows_two_nodes( void )
   us->get_unit_block( 0 )->replicate( 3 , eModBlck , eModBlck );
   check( close( coef_of( us , row , 0 ) , 1 ) &&
          close( coef_of( us , row , 1 ) , 1 ) &&
-         ( us->get_unit_block( 0 )->get_variable_weight() == 3 ) &&
-         ( us->get_unit_block( 1 )->get_variable_weight() == 0.5 ) ,
+         ( us->get_unit_block( 0 )->get_constraints_weight() == 3 ) &&
+         ( us->get_unit_block( 1 )->get_constraints_weight() == 0.5 ) ,
          "zone rows, secondary: coefficients " +
          str( coef_of( us , row , 0 ) ) + " and " +
          str( coef_of( us , row , 1 ) ) + " instead of 1 and 1 (one copy), "
@@ -14940,7 +14940,7 @@ static void test_thermal_replicate_objective( void )
 	  std::to_string( i ) + " of the " + std::to_string( one.size() ) +
 	  " of the Objective is not the one of a copy" );
    check( ( tub->get_objective_weight() == k ) &&
-	  ( tub->get_variable_weight() == k ) ,
+	  ( tub->get_constraints_weight() == k ) ,
 	  tag + ", " + str( k ) + " copies: the weights are not the copies" );
    }
   }

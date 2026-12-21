@@ -293,6 +293,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the number of copies of a `UnitBlock` [see `UnitBlock::replicate()`] is
+  its constraints weight, the new name of the weight of the Variable [see
+  `Block::set_constraints_weight()`], which `serialize()` writes as the
+  attribute `ConstraintsWeight`; a file with the old `VariableWeight` is
+  still read
+
 - `json2nc4.jl` takes by default the ramps of the thermal units from the
   literature, the lower end of the ranges of DIW Data Documentation 68
   (2013), Table 26, in % of `MaxPower` per minute (CCGT 2, OCGT 6.7, oil

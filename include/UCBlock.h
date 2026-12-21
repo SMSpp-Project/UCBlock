@@ -745,8 +745,8 @@ class UCBlock : public Block
   * UnitBlock::replicate()), which multiplies every term of the generator
   * below, since the Variable of a replicated unit are those of one copy of
   * it. The rows hold the coefficients of one copy, \f$ \sigma_g \f$ being
-  * the weight of the Variable of the unit, which the Solver applies (see
-  * Block::set_variable_weight()); the constants that a unit brings, i.e.,
+  * the constraints weight of the unit, which the Solver applies (see
+  * Block::set_constraints_weight()); the constants that a unit brings, i.e.,
   * the fixed consumption in (1), are multiplied by it here.
   *
   * The UCBlock does not have any Variable of its own, but it defines
@@ -1851,15 +1851,15 @@ class UCBlock : public Block
  void add_Modification( sp_Mod mod , ChnlName chnl = 0 ) override;
 
 /*--------------------------------------------------------------------------*/
- /// tells this UCBlock that the weight of the Variable of a unit changed
+ /// tells this UCBlock that the constraints weight of a unit changed
  /** Called by UnitBlock::set_weight() on the UCBlock among the ancestors of
   * the \p unit, whether or not a Modification is issued, since the data
   * derived from the weight have to follow it even if no Solver is
   * listening. The coefficients of the Variable of a unit in the rows of
   * this UCBlock are those of one copy, the Solver applying the weight [see
-  * Block::set_variable_weight()]; the weight multiplies the constants that
-  * the unit brings, i.e., the fixed consumption in the right-hand sides of
-  * (1) of generate_abstract_constraints() and the bounds on the node
+  * Block::set_constraints_weight()]; the weight multiplies the constants
+  * that the unit brings, i.e., the fixed consumption in the right-hand
+  * sides of (1) of generate_abstract_constraints() and the bounds on the node
   * injections given to the NetworkBlock [see set_node_injection_bounds()],
   * which are computed again. std::invalid_argument is thrown if \p unit is
   * not a unit of this UCBlock. */

@@ -417,7 +417,7 @@ class HydroSystemUnitBlock : public UnitBlock
 
 /*--------------------------------------------------------------------------*/
  /// returns the copies of the generator, those of its HydroUnitBlock too
- /** The weight of the Variable of this HydroSystemUnitBlock times the
+ /** The constraints weight of this HydroSystemUnitBlock times the
   * copies of the generator in its HydroUnitBlock [see
   * UnitBlock::get_copies()]. */
 

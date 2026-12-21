@@ -274,7 +274,7 @@ void UnitBlock::deserialize( const netCDF::NcGroup & group )
   if( ( ! std::isfinite( copies ) ) || ( copies < 0 ) )
    throw( std::invalid_argument( classname() + "::deserialize: Scale must "
                                  "be finite and not negative" ) );
-  f_objective_weight = f_variable_weight = copies;
+  f_objective_weight = f_constraints_weight = copies;
   }
 
  deserialize_time_horizon( group );
@@ -321,9 +321,9 @@ void UnitBlock::generate_abstract_variables( Configuration * stvv )
 
 void UnitBlock::set_weight( double k , c_ModParam issueMod )
 {
- const auto copies = get_variable_weight();
+ const auto copies = get_constraints_weight();
  Block::set_weight( k , issueMod );
- if( get_variable_weight() == copies )
+ if( get_constraints_weight() == copies )
   return;
 
  /* The UCBlock may not be the father: while a LagrangianDualSolver is
