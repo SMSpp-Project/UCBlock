@@ -890,6 +890,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `UCBlock::get_replicate_linearization()` takes the minimum over one copy
+  of the unit also with fewer copies than `UCBlock::kMinReadCopies` (1e-6),
+  as with 0, if the `BlockConfig` gives a `Solver` for the copy: before, it
+  read the sum off the solution, where the `Solver` may have zeroed the
+  terms of the unit (HiGHS 1.16.1 zeroes those below 1e-9), and the
+  derivative was 0. A Bundle on an `InvestmentBlock` whose first trial
+  point had 1e-10 copies of a unit stopped there, with no investment.
 - A change of the costs of the start-up tiers through the `Objective` that
   `set_startup_tier_costs()` refuses (costs decreasing with the delay, a
   tier whose `Variable` get different costs, the last tier in 3bin and T)

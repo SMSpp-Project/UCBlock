@@ -2225,8 +2225,22 @@ class UCBlock : public Block
   * not a BlockSolverConfig with a Solver, or the lower bound is not finite,
   * the method throws.
   *
+  * That minimum is a subgradient for any number of copies w, the duals
+  * being those of the solve at w: the value is the maximum over the duals
+  * of affine functions of w, whose slope is the minimum above. The sum read
+  * off the solution is the same only if the operation of the unit is the
+  * one that its costs against the duals choose, and with few copies it need
+  * not be: the terms of the unit in the rows above, w times those of one
+  * copy, may be below the coefficients that the Solver keeps (HiGHS zeroes
+  * those below 1e-9), and its reduced costs within the optimality tolerance
+  * of the Solver. So the minimum is taken also when 0 < |w| <
+  * kMinReadCopies, if the extra part of the BlockConfig is a
+  * BlockSolverConfig with a Solver; otherwise the sum is read. Of course,
+  * a copy that the mirror relaxes may then give a cut above the value
+  * between 0 and w, by at most w times the gap between the two minima.
+  *
   * The mirror is one copy of the unit as it is, the weights of the mirror
-  * being set to 1 in place of the 0 of the unit: the unit is not changed.
+  * being set to 1 in place of those of the unit: the unit is not changed.
   *
   * @param unit the index of the UnitBlock, between 0 and
   *        get_number_units() - 1
@@ -2806,6 +2820,14 @@ class UCBlock : public Block
   * copies [see get_replicate_linearization()]. */
 
  double get_zero_copy_linearization( Index unit ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the copies below which the derivative is not read off the solution
+ /** With fewer copies of a unit than this, get_replicate_linearization()
+  * takes the minimum over one copy, as with 0 copies, if the BlockConfig
+  * gives a Solver for the copy [see get_replicate_linearization()]. */
+
+ static constexpr double kMinReadCopies = 1e-6;
 
 /*--------------------------------------------------------------------------*/
  /// updates a node injection constraint for the given demand

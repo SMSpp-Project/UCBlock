@@ -2909,9 +2909,20 @@ double UCBlock::get_replicate_linearization( Index unit ) const
 
  const auto block = get_unit_block( unit );
 
- // with no copies the power of the unit is 0 whatever the duals are
- if( block->get_constraints_weight() == 0 )
+ // with no copies the power of the unit is 0 whatever the duals are, and
+ // with fewer than kMinReadCopies the solution of the unit need not be the
+ // one that its costs against the duals choose: the minimum over one copy
+ // is taken there too, if a Solver for the copy is given
+ const auto copies = block->get_constraints_weight();
+ if( copies == 0 )
   return( get_zero_copy_linearization( unit ) );
+ if( std::abs( copies ) < kMinReadCopies ) {
+  const auto bsc = f_BlockConfig ? dynamic_cast< BlockSolverConfig * >(
+				    f_BlockConfig->f_extra_Configuration )
+				 : nullptr;
+  if( bsc && ( ! bsc->get_SolverNames().empty() ) )
+   return( get_zero_copy_linearization( unit ) );
+  }
 
  // the rows above the unit, at the solution
  double linearization = 0;

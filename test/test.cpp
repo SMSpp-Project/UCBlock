@@ -4069,6 +4069,53 @@ static void test_zero_copy_lower_bound( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* With fewer copies than UCBlock::kMinReadCopies, but more than 0, the
+ * derivative is the minimum over one copy as with 0 copies, if the
+ * BlockConfig gives a Solver for the copy, and the sum read off the
+ * solution otherwise, without throwing: a Solver may have zeroed the terms
+ * of the unit, and with them the subgradient (the first trial point of a
+ * Bundle at 1e-10 copies of a unit gave 0). */
+
+static void test_few_copies_minimum( void )
+{
+ auto b = thermal_UC( 1e-10 );
+ auto bc = dynamic_cast< BlockConfig * >(
+				    read_test_cfg( "UCBCfg-copy-bound.txt" ) );
+ if( ! ( b && bc ) ) {
+  check( false , "UCBlock, 1e-10 copies: the UCBlock or "
+	 "UCBCfg-copy-bound.txt is not read" );
+  delete b;
+  delete bc;
+  return;
+  }
+ generate_all( b );
+
+ double lin = 0;
+ try {
+  lin = replicate_linearization( b );
+  }
+ catch( std::exception & e ) {
+  check( false , std::string( "UCBlock, 1e-10 copies: with no Solver for "
+			      "the copy the derivative throws " ) + e.what() );
+  }
+
+ bc->apply( b );
+ delete bc;
+ BoundSolver::f_value = 5;
+ BoundSolver::f_lb = 3;
+ try {
+  lin = replicate_linearization( b );
+  }
+ catch( std::exception & e ) {
+  check( false , std::string( "UCBlock, 1e-10 copies: throws " ) + e.what() );
+  }
+ check( close( lin , 3 ) , "UCBlock, 1e-10 copies: the derivative is " +
+	str( lin ) + ", not the lower bound 3 of the copy" );
+
+ delete b;
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The derivative with respect to the copies of a unit that has none scales
  * the unit to 1 and back to 0, and leaves the UCBlock as it was found: a
  * FakeSolver registered with the UCBlock receives no Modification, the rows
@@ -23178,6 +23225,7 @@ int main( int argc , char ** argv )
   test_setters_UCBlock();
   test_mod_changes();
   test_zero_copy_lower_bound();
+  test_few_copies_minimum();
   test_zero_copy_no_modification();
   test_replicate_without_objective();
   test_zero_copy_unknown_solver();
