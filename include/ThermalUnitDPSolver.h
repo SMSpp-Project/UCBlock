@@ -638,7 +638,9 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
                       ///< classes
   };
 
- using Solver::set_par;  // keep the other set_par() overloads visible
+ using ThermalUnitDPSolverBase::set_par;  // keep the others visible
+ using ThermalUnitDPSolverBase::get_int_par;
+ using ThermalUnitDPSolverBase::get_str_par;
 
  /// honored parameters: intMaxThread (workers), intParMinN (threshold),
  /// intBoundPrune (the search by bounds) and intMaxSol [see

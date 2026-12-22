@@ -528,7 +528,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
                        ///< classes
   };
 
- using Solver::set_par;  // keep the other set_par() overloads visible
+ using ThermalUnitDPSolverBase::set_par;  // keep the others visible
+ using ThermalUnitDPSolverBase::get_int_par;
 
  void set_par( idx_type par , int value ) override {
   switch( par ) {
