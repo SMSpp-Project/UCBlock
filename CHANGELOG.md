@@ -160,6 +160,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output (`edf_<case>.nc4`, with `edf_mindown_p2.nc4` the unit of mindown on
   the prices of mindown2); the files of 2026-12-02b are unchanged
 
+- `ThermalUnitDPSolver` gives, after the optimal schedule, a pool of at most
+  `intMaxSol` schedules by `new_var_solution()`: for each arc of the graph,
+  by increasing reduced cost (how much worse than the optimal schedule the
+  best one through the arc is, from a backward pass on the graph), the best
+  schedule through it if no schedule of the pool uses the arc already and
+  its value is within `dblAAccSol` and `dblRAccSol` of the optimal one; a
+  master problem built on the arcs, as the restricted DP formulation of
+  `ThermalUnitBlock`, thus gets the arcs of the eps-optimal schedules. The
+  pool is empty with `intBoundPrune` nonzero, with labels and with a design
+  decision, and `intMaxSol` 1, the default, keeps the Solver as it was
+
+- `ThermalUnitBlock` has the restricted DP formulation, the bit `DPRestr`
+  (16777216, the first one above `SUTypes`) of the formulation int on top
+  of the DP formulation (3), for a unit without start-up tiers (and a
+  `NuclearUnitBlock` without `RunReach`, `RunRules`, `BandPersp` and
+  `CasePersp`, whose rows of the runs need all the arcs): it
+  begins with the arcs of the path of the minimum commitment and
+  of that of the unit always on (and, if no run out of the source of these
+  is feasible, of the path by the first one that is, so that it is feasible
+  whenever the DP formulation is), as dynamic Variable with their powers and
+  their rows of minimum and maximum power and of ramp in dynamic groups,
+  and `generate_dynamic_variables()` adds those of the path of the current
+  schedule (the `SimpleConfiguration< int >` 0, the only value so far),
+  with the coefficients of the new arcs at the end of the static rows, so
+  that a bundle that grows its easy components (`intDoEasy` 32) gets the
+  DP formulation as the S2DW master; `get_Y_minus()`, `get_dp_y()`,
+  `get_dp_ym()` and `is_dp_restricted()` give its arcs, and the unit test
+  checks that with all the arcs the optimum and the continuous relaxation
+  are those of the DP formulation; with PCuts the quadratic cost is
+  charged on the z_t of the unit, as in the formulations by time, and each
+  new arc brings its z^{hk}_t, its term in the row that sums them into z_t
+  and its initial perspective cuts, so that the S2DW master of a unit with
+  quadratic cost is exact once the master solves its continuous relaxation
+  with the separation loop (`intRelaxIntVars` 2 of `MILPSolver`)
+
 - `ThermalUnitExtDPSolver` (hence `NuclearUnitExtDPSolver`) has the int
   parameters `intWCtg` (the cost-to-go that bounds the states: 0 none, 1,
   the default, that of the relaxation with the ramps, 2 also the one per
@@ -1026,6 +1061,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - the DP solvers of a `ThermalUnitBlock` read the data that the
   `Modification`s change under the read lock of the `Block`
+
+- in the DP formulation (3) of `ThermalUnitBlock` with reserves, every run
+  has its own primary and secondary reserves (`pr_h_k_thermal`,
+  `sc_h_k_thermal`, summed into those of the unit by
+  `Eq_Reserve_Const_Thermal`), bound by the fractions of its power
+  (`PrimaryRho_DP_Thermal`, `SecondaryRho_DP_Thermal`) and written in its
+  rows of minimum and maximum power and of ramp, also in the restricted
+  formulation: the rows of the reserves on the commitment and the output
+  of the unit alone left a continuous relaxation weaker than the convex
+  hull of the schedules (below the optimum on 166 of 300 random units with
+  priced reserves, while now on none), so that the S2DW master went below
+  the value of `ThermalUnitDPSolver` and the bundle stopped at an inexact
+  oracle; the optimum is unchanged, as are the formulation without
+  reserves and the other formulations
 
 - `NuclearUnitDPSolver` (and the `NuclearUnitExtDPSolver` that uses the
   same bound) no longer prunes the optimal schedule with `intBoundPrune` 1

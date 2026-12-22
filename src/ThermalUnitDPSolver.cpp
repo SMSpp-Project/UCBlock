@@ -49,6 +49,10 @@
 
 #include "ThermalUnitBlock.h"
 
+#include <algorithm>
+
+#include <cmath>
+
 #include <cstdint>
 
 #include <limits>
@@ -327,6 +331,18 @@ int ThermalUnitDPSolver::compute( bool changedvars )
  std::lock_guard< Solver > guard( *this );
 
  process_modifications();
+
+ // back to the optimal schedule if the pool has moved away from it, with a
+ // new pool [see new_var_solution()]; a graph that is built again has new
+ // nodes, whose predecessors are set by the shortest path
+ if( stage >= path_OK )
+  pool_restore();
+ else
+  v_pool_pred.clear();
+ if( ( f_pool_sols > 1 ) && ( stage == sol_OK ) )
+  stage = path_OK;
+ f_pool_sols = 1;
+ f_pool_built = false;
 
  // the stages that are not done yet, in their order: with intBoundPrune, or
  // with labels, the economic dispatches and the path are done at once
@@ -1989,6 +2005,138 @@ void ThermalUnitDPSolver::close_path( void )
   f_end.pred = nullptr;
 
  }  // end( ThermalUnitDPSolver::close_path )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::pool_restore( void )
+{
+ for( auto it = v_pool_pred.rbegin() ; it != v_pool_pred.rend() ; ++it )
+  it->first->pred = it->second;
+ v_pool_pred.clear();
+
+ }  // end( ThermalUnitDPSolver::pool_restore )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::pool_build( void )
+{
+ // the least cost from each node to d, backward in the topological order,
+ // and the successor that gives it
+ const auto n = v_topo.size();
+ std::vector< double > back( n , TUDPINF );
+ v_pool_succ.assign( n , nullptr );
+ back[ n - 1 ] = 0;
+ for( std::size_t k = n - 1 ; k-- > 0 ; ) {
+  const node & nd = *v_topo[ k ];
+  for( const auto & a : nd.v_arcs ) {
+   const auto b = back[ a.tail->topo ];
+   if( b >= TUDPINF )
+    continue;
+   const auto c = a.cost1 + a.cost2 + b;
+   if( c < back[ k ] ) {
+    back[ k ] = c;
+    v_pool_succ[ k ] = a.tail;
+    }
+   }
+  }
+
+ // the arcs whose reduced cost is within the tolerances, f_end.lab being
+ // the optimal value plus the reactive term, which is the same for all the
+ // schedules [see design_value()]
+ const double zs = back[ 0 ];
+ const double lb = f_end.lab;
+ v_pool_arcs.clear();
+ v_pool_used.resize( n );
+ for( std::size_t k = 0 ; k + 1 < n ; ++k ) {
+  const node & nd = *v_topo[ k ];
+  v_pool_used[ k ].assign( nd.v_arcs.size() , 0 );
+  if( nd.lab >= TUDPINF )
+   continue;
+  for( Index i = 0 ; i < nd.v_arcs.size() ; ++i ) {
+   const auto & a = nd.v_arcs[ i ];
+   const auto b = back[ a.tail->topo ];
+   if( b >= TUDPINF )
+    continue;
+   const double rc = std::max( nd.lab + a.cost1 + a.cost2 + b - zs ,
+                               double( 0 ) );
+   const double v = lb + rc;
+   if( ( rc <= f_aacc_sol ) &&
+       ( rc <= f_racc_sol * std::max( { std::abs( v ) , std::abs( lb ) ,
+                                        double( 1 ) } ) ) )
+    v_pool_arcs.emplace_back( rc , v_topo[ k ] , i );
+   }
+  }
+ std::stable_sort( v_pool_arcs.begin() , v_pool_arcs.end() ,
+                   []( const auto & a , const auto & b ) {
+                    return( std::get< 0 >( a ) < std::get< 0 >( b ) );
+                    } );
+
+ // the arcs of the optimal schedule are in the pool already
+ for( const node * m = &f_end ; m->pred ; m = m->pred ) {
+  const auto & fs = m->pred->v_arcs;
+  for( Index i = 0 ; i < fs.size() ; ++i )
+   if( fs[ i ].tail == m ) {
+    v_pool_used[ m->pred->topo ][ i ] = 1;
+    break;
+    }
+  }
+
+ f_pool_next = 0;
+ f_pool_built = true;
+
+ }  // end( ThermalUnitDPSolver::pool_build )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitDPSolver::new_var_solution( void )
+{
+ std::lock_guard< Solver > guard( *this );
+
+ if( ( stage != sol_OK ) || ( ! f_end.pred ) || f_bound_prune || f_lazy ||
+     f_labelled || has_design || ( f_pool_sols >= f_max_sol ) )
+  return( false );
+
+ if( ! f_pool_built )
+  pool_build();
+
+ while( f_pool_next < v_pool_arcs.size() ) {
+  const auto [ rc , u , i ] = v_pool_arcs[ f_pool_next++ ];
+  if( v_pool_used[ u->topo ][ i ] )
+   continue;
+
+  // the shortest path to u, the arc ( u , v ) and the least cost path from
+  // v to d, written in the predecessors that compute_solutions() follows
+  pool_restore();
+  node * v = u->v_arcs[ i ].tail;
+  v_pool_pred.emplace_back( v , v->pred );
+  v->pred = u;
+  for( node * w = v ; w != &f_end ; ) {
+   node * s = v_pool_succ[ w->topo ];
+   v_pool_pred.emplace_back( s , s->pred );
+   s->pred = w;
+   w = s;
+   }
+
+  // all its arcs are in the pool now
+  for( const node * m = &f_end ; m->pred ; m = m->pred ) {
+   const auto & fs = m->pred->v_arcs;
+   for( Index j = 0 ; j < fs.size() ; ++j )
+    if( fs[ j ].tail == m ) {
+     v_pool_used[ m->pred->topo ][ j ] = 1;
+     break;
+     }
+   }
+
+  f_pool_val = f_end.lab + rc;
+  ++f_pool_sols;
+  stage = path_OK;
+  compute_solutions();
+  return( true );
+  }
+
+ return( false );
+
+ }  // end( ThermalUnitDPSolver::new_var_solution )
 
 /*--------------------------------------------------------------------------*/
 

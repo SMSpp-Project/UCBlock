@@ -906,6 +906,72 @@ static void test_DP_random_quadratic( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the pool of the eps-optimal schedules of ThermalUnitDPSolver: each is
+/// feasible, its value is that of the Objective, the values do not
+/// decrease from the optimal one, the commitments are all different, none
+/// is worse than the tolerance, and compute() goes back to the optimum
+
+static void test_DP_pool( void )
+{
+ for( int i = 0 ; i < 60 ; ++i ) {
+  auto d = random_TU( i % 2 );
+  auto tub = new_TU( d );
+  generate_all( tub );
+  const auto what = "pool " + std::to_string( i ) + " (" + describe( d ) +
+                    ")";
+  auto slv = Solver::new_Solver( "ThermalUnitDPSolver" );
+  tub->register_Solver( slv );
+  slv->set_par( Solver::intMaxSol , 40 );
+  auto obj = static_cast< FRealObjective * >( tub->get_objective() );
+  SimpleConfiguration< double > tol( 1e-7 );
+  for( const double eps : { INF , 0.0 } ) {
+   slv->set_par( Solver::dblAAccSol , eps );
+   if( slv->compute() != Solver::kOK ) {
+    check( brute_force( d , std::vector< int >( d.T , -1 ) ) == INF ,
+	   what + ": no schedule" );
+    break;
+    }
+   const double opt = slv->get_ub();
+   std::vector< std::vector< bool > > seen;
+   double last = opt;
+   int n = 0;
+   do {
+    slv->get_var_solution();
+    const double v = slv->get_var_value();
+    check( tub->is_feasible( true , & tol ) ,
+	   what + ": schedule " + std::to_string( n ) + " not feasible" );
+    obj->compute();
+    check( close( obj->value() , v ) ,
+	   what + ": schedule " + std::to_string( n ) + " valued " +
+	   str( obj->value() ) + " instead of " + str( v ) );
+    check( v >= last - 1e-6 , what + ": the values decrease" );
+    check( v <= opt + eps + 1e-6 , what + ": a schedule beyond the "
+	   "tolerance" );
+    check( close( slv->get_lb() , opt ) , what + ": the lb has moved" );
+    std::vector< bool > u( d.T );
+    for( Index t = 0 ; t < d.T ; ++t )
+     u[ t ] = tub->get_commitment( 0 )[ t ].get_value() > 0.5;
+    check( std::find( seen.begin() , seen.end() , u ) == seen.end() ,
+	   what + ": schedule " + std::to_string( n ) + " given twice" );
+    seen.push_back( u );
+    last = v;
+    ++n;
+    } while( slv->new_var_solution() );
+   check( n <= 40 , what + ": more than intMaxSol schedules" );
+   check( slv->compute() == Solver::kOK , what + ": compute() again" );
+   check( close( slv->get_var_value() , opt ) ,
+	  what + ": compute() does not go back to the optimum" );
+   slv->get_var_solution();
+   obj->compute();
+   check( close( obj->value() , opt ) ,
+	  what + ": the schedule after compute() is not the optimal one" );
+   }
+  tub->unregister_Solver( slv , true );
+  delete tub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the commitment fixed ON or OFF in some instants
 
 static void test_DP_fixed( void )
@@ -14342,6 +14408,297 @@ static double relaxation_value( ThermalUnitBlock * tub ,
  }
 
 /*--------------------------------------------------------------------------*/
+/* The restricted DP formulation [see ThermalUnitBlock::DPRestr], on a unit
+ * off before the horizon and on one on since long (which has the arc
+ * ( 0 , 0 ) of the shut-down at 0), six instants, ramps and minimum up and
+ * down times of 2. It begins with fewer arcs than the DP formulation, and
+ * generate_dynamic_variables() adds those of the path of the schedule in
+ * the Variable, issuing Modification, and writes the path in them; called
+ * again on the same path, it adds nothing and issues no Modification. Then
+ * every arc of the graph of the DP formulation is added through a path that
+ * passes by it, while a :MILPSolver is attached and receives the
+ * Modification, but the on-arcs ( h , T ) and the off-arc ( T , T + 1 ),
+ * which no schedule gives (its last run ends at T + 1) and which are the
+ * same as ( h , T + 1 ): with all of them, the optimum and the value of
+ * the continuous relaxation are those of the DP formulation, the latter
+ * being the optimum, as the costs are linear. The same with priced
+ * primary and secondary reserves, whose rows of the runs make the
+ * continuous relaxation that of the convex hull of the schedules also
+ * when the reserve is worth more than the output. The same with a
+ * quadratic cost and the perspective cuts (PCuts), whose variables
+ * \f$ z_t^{hk} \f$ and initial cuts the new arcs bring with them, the
+ * formulations being then those of the cuts. Last, a unit
+ * on before the horizon whose runs out of the source of the two paths are
+ * both infeasible, and another one is not: the first arcs keep a path by
+ * the latter, and the restricted formulation is feasible. */
+
+static void test_thermal_DP_restricted( void )
+{
+ const Index T = 6;
+ auto make = []( int initUD , double initP , bool res , bool pc ) {
+  std::vector< std::pair< std::string , std::vector< double > > > vecs = {
+                            { "MinPower" , { 2 , 2 , 2 , 2 , 2 , 2 } } ,
+                            { "MaxPower" , { 10 , 10 , 10 , 10 , 10 , 10 } } ,
+                            { "StartUpLimit" , { 5 , 5 , 5 , 5 , 5 , 5 } } ,
+                            { "ShutDownLimit" , { 5 , 5 , 5 , 5 , 5 , 5 } } ,
+                            { "DeltaRampUp" , { 4 , 4 , 4 , 4 , 4 , 4 } } ,
+                            { "DeltaRampDown" , { 4 , 4 , 4 , 4 , 4 , 4 } } ,
+                            { "LinearTerm" , { 3 , -4 , -6 , 2 , -5 , 4 } } ,
+                            { "ConstTerm" , { 6 , 6 , 6 , 6 , 6 , 6 } } ,
+                            { "StartUpCost" , { 10 , 10 , 10 , 10 , 10 ,
+                                                10 } } };
+  if( pc )
+   vecs.push_back( { "QuadTerm" , { 0.5 , 0.3 , 0.4 , 0.2 , 0.6 , 0.1 } } );
+  if( res ) {
+   vecs.push_back( { "PrimaryRho" , { 0.2 , 0.2 , 0.3 , 0.2 , 0.2 , 0.3 } } );
+   vecs.push_back( { "SecondaryRho" , { 0.1 , 0.2 , 0.1 , 0.2 , 0.1 ,
+                                        0.2 } } );
+   vecs.push_back( { "PrimarySpinningReserveCost" , { -9 , -1 , -12 , -2 ,
+                                                      -8 , -3 } } );
+   vecs.push_back( { "SecondarySpinningReserveCost" , { -4 , -7 , -1 , -6 ,
+                                                        -2 , -5 } } );
+   }
+  auto tub = new_TU_vec( T , vecs , initUD , initP , 2 , 2 );
+  if( res )
+   tub->set_reserve_vars( 3 );
+  return( tub );
+  };
+ const auto sname = milp_solver( false );
+
+ struct Init { int ud; double p; bool res; bool pc; };
+ for( const auto & init : std::vector< Init >{ { -3 , 0 , false , false } ,
+                                               { 5 , 4 , false , false } ,
+                                               { -3 , 0 , true , false } ,
+                                               { 5 , 4 , true , false } ,
+                                               { -3 , 0 , false , true } ,
+                                               { 5 , 4 , true , true } } ) {
+  const std::string what = "restricted DP formulation, InitUpDownTime " +
+                           std::to_string( init.ud ) +
+                           ( init.res ? ", reserves" : "" ) +
+                           ( init.pc ? ", perspective cuts" : "" );
+  auto full = make( init.ud , init.p , init.res , init.pc );
+  auto tub = make( init.ud , init.p , init.res , init.pc );
+  if( ( ! generate_from_file( full , init.pc ? "TUBCfg-DP-PC.txt"
+                                             : "TUBCfg-DP.txt" ) ) ||
+      ( ! generate_from_file( tub , init.pc ? "TUBCfg-DPRestr-PC.txt"
+                                            : "TUBCfg-DPRestr.txt" ) ) ) {
+   check( false , what + ": cannot read the BlockConfig" );
+   delete full;
+   delete tub;
+   continue;
+   }
+  const auto & Yf = full->get_Y_plus();
+  const auto & Ymf = full->get_Y_minus();
+  check( tub->is_dp_restricted() && ( ! tub->get_commitment_plus() ) &&
+         ( tub->get_Y_plus().size() + tub->get_Y_minus().size() <
+           Yf.size() + Ymf.size() ) ,
+         what + ": the formulation is not restricted" );
+
+  // the graph: the source 0, the node 1 + h from which the on-arcs ( h , . )
+  // start, the node 2 + T + k from which the off-arcs ( k , . ) start, the
+  // sink 3 + 2 T
+  const int SRC = 0 , SNK = 3 + 2 * T;
+  auto ON = [ & ]( Index h ) { return( int( 1 + h ) ); };
+  auto OFF = [ & ]( Index k ) { return( int( 2 + T + k ) ); };
+  struct Arc { int tail; int head; bool on; std::pair< Index , Index > hk; };
+  std::vector< Arc > arcs;
+  for( const auto & a : Yf )
+   arcs.push_back( { ( a.first == 0 ) && ( init.ud > 0 ) ? SRC :
+                     ON( a.first ) ,
+                     a.second == T + 1 ? SNK : OFF( a.second ) , true , a } );
+  for( const auto & a : Ymf )
+   arcs.push_back( { ( a.first == 0 ) && ( init.ud <= 0 ) ? SRC :
+                     OFF( a.first ) ,
+                     a.second == T + 1 ? SNK : ON( a.second ) , false , a } );
+
+  // the arcs from the source to each node and from each node to the sink
+  std::vector< int > pred( SNK + 1 , -1 ) , succ( SNK + 1 , -1 );
+  for( bool changed = true ; changed ; ) {
+   changed = false;
+   for( int e = 0 ; e < int( arcs.size() ) ; ++e ) {
+    const auto & a = arcs[ e ];
+    if( ( ( a.tail == SRC ) || ( pred[ a.tail ] >= 0 ) ) &&
+        ( pred[ a.head ] < 0 ) ) {
+     pred[ a.head ] = e;
+     changed = true;
+     }
+    if( ( ( a.head == SNK ) || ( succ[ a.head ] >= 0 ) ) &&
+        ( succ[ a.tail ] < 0 ) ) {
+     succ[ a.tail ] = e;
+     changed = true;
+     }
+    }
+   }
+
+  // writes in the commitment the schedule of a path by the arc e; false if
+  // there is none
+  auto write_path = [ & ]( int e ) {
+   std::vector< int > path = { e };
+   for( int v = arcs[ e ].tail ; v != SRC ; v = arcs[ pred[ v ] ].tail )
+    if( pred[ v ] < 0 )
+     return( false );
+    else
+     path.push_back( pred[ v ] );
+   for( int v = arcs[ e ].head ; v != SNK ; v = arcs[ succ[ v ] ].head )
+    if( succ[ v ] < 0 )
+     return( false );
+    else
+     path.push_back( succ[ v ] );
+   auto u = tub->get_commitment( 0 );
+   for( Index t = 0 ; t < T ; ++t )
+    u[ t ].set_value( 0 );
+   for( int f : path )
+    if( arcs[ f ].on ) {
+     const auto [ h , k ] = arcs[ f ].hk;
+     for( Index t = h > 0 ? h - 1 : 0 ; t < std::min( k , T ) ; ++t )
+      u[ t ].set_value( 1 );
+     }
+   return( true );
+   };
+  auto has_arc = [ & ]( const Arc & a ) {
+   const auto & Y = a.on ? tub->get_Y_plus() : tub->get_Y_minus();
+   return( std::find( Y.begin() , Y.end() , a.hk ) != Y.end() );
+   };
+
+  // an arc that is not there: added, with Modification, and written as 1
+  int e0 = 0;
+  while( ( e0 < int( arcs.size() ) ) &&
+         ( has_arc( arcs[ e0 ] ) || ( arcs[ e0 ].on ? arcs[ e0 ].hk.second == T
+                                      : arcs[ e0 ].hk.first == T ) ) )
+   ++e0;
+  if( ( e0 == int( arcs.size() ) ) || ( ! write_path( e0 ) ) ) {
+   check( false , what + ": no arc to add" );
+   delete full;
+   delete tub;
+   continue;
+   }
+  auto fs = new FakeSolver();
+  tub->register_Solver( fs );
+  fs->get_Modification_list().clear();
+  tub->generate_dynamic_variables();
+  const auto n1 = received( fs ).size();
+  bool one = false;
+  if( arcs[ e0 ].on ) {
+   const auto & Y = tub->get_Y_plus();
+   for( Index i = 0 ; i < Y.size() ; ++i )
+    if( Y[ i ] == arcs[ e0 ].hk )
+     one = ( tub->get_dp_y( i )->get_value() == 1 );
+   }
+  else {
+   const auto & Y = tub->get_Y_minus();
+   for( Index i = 0 ; i < Y.size() ; ++i )
+    if( Y[ i ] == arcs[ e0 ].hk )
+     one = ( tub->get_dp_ym( i )->get_value() == 1 );
+   }
+  check( has_arc( arcs[ e0 ] ) && ( n1 > 0 ) && one ,
+         what + ": the arc is not added, or with no Modification, or not "
+         "written as 1" );
+
+  // the same path again: nothing changes
+  const auto ny = tub->get_Y_plus().size() + tub->get_Y_minus().size();
+  fs->get_Modification_list().clear();
+  tub->generate_dynamic_variables();
+  const auto n2 = received( fs ).size();
+  check( ( n2 == 0 ) &&
+         ( tub->get_Y_plus().size() + tub->get_Y_minus().size() == ny ) ,
+         what + ": the same path again issues " + std::to_string( n2 ) +
+         " Modification" );
+  tub->unregister_Solver( fs , true );
+
+  // all the arcs, a :MILPSolver attached
+  Solver * slv = sname.empty() ? nullptr : Solver::new_Solver( sname );
+  double v0 = std::nan( "" ) , v1 = std::nan( "" );
+  if( slv ) {
+   tub->register_Solver( slv );
+   if( slv->compute() == Solver::kOK )
+    v0 = slv->get_var_value();
+   }
+  auto by_schedule = [ & ]( const Arc & a ) {
+   return( a.on ? a.hk.second != T : a.hk.first != T );
+   };
+  Index added = 0;
+  for( int e = 0 ; e < int( arcs.size() ) ; ++e )
+   if( by_schedule( arcs[ e ] ) && ( ! has_arc( arcs[ e ] ) ) ) {
+    if( write_path( e ) )
+     tub->generate_dynamic_variables();
+    check( has_arc( arcs[ e ] ) , what + ": an arc is not added" );
+    ++added;
+    }
+  check( added > 0 , what + ": no arc added" );
+  double vf = std::nan( "" );
+  if( slv ) {
+   if( slv->compute() == Solver::kOK )
+    v1 = slv->get_var_value();
+   tub->unregister_Solver( slv , true );
+   vf = milp_value( full , sname );
+   check( v0 >= vf - 1e-6 , what + ": the optimum with the first arcs is " +
+          str( v0 ) + ", below the " + str( vf ) + " of all of them" );
+   check( close( v1 , vf ) , what + ": the optimum with all the arcs is " +
+          str( v1 ) + " instead of " + str( vf ) );
+   }
+  else
+   std::cout << what << ": no :MILPSolver, the optimum skipped"
+             << std::endl;
+
+  const auto r = relaxation_value( tub );
+  const auto rf = relaxation_value( full );
+  if( std::isnan( r ) || std::isnan( rf ) )
+   std::cout << what << ": no relaxation value (no :MILPSolver of "
+             << "LPRelaxBSCfg.txt?), skipped" << std::endl;
+  else {
+   check( close( r , rf ) , what + ": the continuous relaxation with all "
+          "the arcs is " + str( r ) + " instead of " + str( rf ) );
+   if( ! std::isnan( vf ) )
+    check( close( rf , vf ) , what + ": the continuous relaxation of the "
+           "DP formulation is " + str( rf ) + ", not its optimum " +
+           str( vf ) );
+   }
+
+  delete full;
+  delete tub;
+  }
+
+ // on since 1 at 10, MinUpTime 3 (init_t = 2), DeltaRampDown 1: the run
+ // ( 0 , 2 ) cannot go down to ShutDownLimit[ 2 ] = 3, the run ( 0 , T + 1 )
+ // to MaxPower[ 4 ] = 4, but ( 0 , 3 ) can to ShutDownLimit[ 3 ] = 8: the
+ // first arcs have to keep it, or no path leaves the source
+ const std::string what = "restricted DP formulation, no first run feasible";
+ auto make2 = []( void ) {
+  return( new_TU_vec( T , { { "MinPower" , { 1 , 1 , 1 , 1 , 1 , 1 } } ,
+                            { "MaxPower" , { 10 , 10 , 10 , 10 , 4 , 10 } } ,
+                            { "StartUpLimit" , { 3 , 3 , 3 , 3 , 3 , 3 } } ,
+                            { "ShutDownLimit" , { 3 , 3 , 3 , 8 , 3 , 3 } } ,
+                            { "DeltaRampDown" , { 1 , 1 , 1 , 1 , 1 , 1 } } ,
+                            { "LinearTerm" , { 1 , 1 , 1 , 1 , 1 , 1 } } } ,
+                      1 , 10 , 3 , 1 ) );
+  };
+ auto full = make2();
+ auto tub = make2();
+ if( ( ! generate_from_file( full , "TUBCfg-DP.txt" ) ) ||
+     ( ! generate_from_file( tub , "TUBCfg-DPRestr.txt" ) ) )
+  check( false , what + ": cannot read the BlockConfig" );
+ else {
+  const auto & Y = tub->get_Y_plus();
+  const auto & Ym = tub->get_Y_minus();
+  const std::pair< Index , Index > a03( 0 , 3 ) , a37( 3 , T + 1 );
+  check( ( std::find( Y.begin() , Y.end() , a03 ) != Y.end() ) &&
+         ( std::find( Ym.begin() , Ym.end() , a37 ) != Ym.end() ) ,
+         what + ": the path by the run ( 0 , 3 ) is not there" );
+  if( sname.empty() )
+   std::cout << what << ": no :MILPSolver, skipped" << std::endl;
+  else {
+   const auto v = milp_value( tub , sname );
+   const auto vf = milp_value( full , sname );
+   check( ( vf < INF ) && ( v < INF ) && ( v >= vf - 1e-6 ) ,
+          what + ": the optimum of the first arcs is " + str( v ) +
+          ", that of the DP formulation " + str( vf ) );
+   }
+  }
+ delete full;
+ delete tub;
+ }
+
+/*--------------------------------------------------------------------------*/
 /*---------- THE SOCP AND THE STRENGTHENED RELAXATION OF THE AC MODEL ------*/
 /*--------------------------------------------------------------------------*/
 /// the first :MILPSolver of the build that solves a convex QCP (GUROBI
@@ -22780,7 +23137,8 @@ static void test_balance_in_father( void )
  * every Solver. Then, with the Solver attached, the initial state and the
  * costs of the tiers change by the setters and through the Objective, where
  * decreasing costs are refused in the same way, and finally the data checks
- * of deserialize() and of the setter. */
+ * of deserialize() and of the setter, and the refusal of the restricted DP
+ * formulation. */
 
 static void test_startup_tiers( void )
 {
@@ -23091,6 +23449,20 @@ static void test_startup_tiers( void )
         "start-up tiers: a decreasing cost by the setter not refused, or the "
         "costs changed" );
  delete tub;
+
+ // the restricted DP formulation, whose arcs join after the Objective is
+ // written, does not take them
+ tub = new_TU( d );
+ thrown = false;
+ try {
+  generate_all_wf( tub , 3 | ThermalUnitBlock::DPRestr );
+  }
+ catch( std::invalid_argument & ) {
+  thrown = true;
+  }
+ check( thrown , "start-up tiers: the restricted DP formulation not "
+        "refused" );
+ delete tub;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -23151,6 +23523,7 @@ int main( int argc , char ** argv )
   test_DP_boundary();
   test_DP_random_linear();
   test_DP_random_quadratic();
+  test_DP_pool();
   test_DP_fixed();
   test_DP_design();
   test_DP_set_min_up_down();
@@ -23161,6 +23534,7 @@ int main( int argc , char ** argv )
   test_thermal_3bin_max_power();
   test_thermal_data_checks();
   test_thermal_DP_one_instant_run();
+  test_thermal_DP_restricted();
   test_thermal_initial_power_change();
   test_nuclear_band_horizon();
   test_nuclear_band_tolerance();

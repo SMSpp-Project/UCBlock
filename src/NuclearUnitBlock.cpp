@@ -445,6 +445,13 @@ void NuclearUnitBlock::check_form_bits( int wf )
  if( ( wf & ContStartEnd ) && ( ( ! layer ) || window_cuts ) )
   throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
                                 "and the rows of the stability written" ) );
+ // the rows of the runs are written on the arcs of the formulation of the
+ // thermal part, which in the restricted DP one join later
+ if( ( wf & DPRestr ) &&
+     ( wf & ( RunReach | RunRules | BandPersp | CasePersp ) ) )
+  throw( std::logic_error( fn + "RunReach, RunRules, BandPersp and "
+                                "CasePersp need all the arcs, which DPRestr "
+                                "does not have" ) );
 
  }  // end( NuclearUnitBlock::check_form_bits )
 
