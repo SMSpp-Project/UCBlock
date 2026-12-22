@@ -1458,6 +1458,8 @@ class NetworkBlockSolution : public Solution
  void write( Block * block ) override;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+ using Solution::serialize;  // restore the hidden overloaded methods
+
  /// serialize a NetworkBlockSolution into a netCDF::NcGroup
  /** Serialize a NetworkBlockSolution into a netCDF::NcGroup, with the
   * following format:

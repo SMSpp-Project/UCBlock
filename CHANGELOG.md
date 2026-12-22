@@ -890,6 +890,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` keep in view the
+  `get_*_par()` by name, which those by index they redefine hid when the
+  class is the static type of the call, and their `using` of `set_par()`
+  names their direct base `ThermalUnitDPSolverBase`; `NetworkBlockSolution`
+  keeps in view the `Solution::serialize()` it does not redefine
+
 - `UCBlock::get_replicate_linearization()` takes the minimum over one copy
   of the unit also with fewer copies than `UCBlock::kMinReadCopies` (1e-6),
   as with 0, if the `BlockConfig` gives a `Solver` for the copy: before, it
