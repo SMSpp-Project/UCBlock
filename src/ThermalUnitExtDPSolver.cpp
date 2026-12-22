@@ -226,10 +226,8 @@ void ThermalUnitExtDPSolver::prepare_completion_bound(
   }
  f_ctg_ps.assign( n + 1 , 0.0 );
  f_ctg_blk.assign( n + 1 , n );
- // the largest tier in magnitude, the costs being nondecreasing
- const double sut = su_layer_cost.empty() ? 0.0
-                    : std::max( std::abs( su_layer_cost.front() ) ,
-                                std::abs( su_layer_cost.back() ) );
+ // the largest tier in magnitude
+ const double sut = max_abs_su_tier();
  for( Index s = 0 ; s < n ; ++s ) {
   const bool can = on[ s ] < TUEDPINF;
   f_ctg_ps[ s + 1 ] = f_ctg_ps[ s ] + ( can ? on[ s ] : 0.0 );
@@ -473,9 +471,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // costs and the least cost of being on), which covers the rounding of the
  // values of the states and of the bounds
  double sigma = 0;
- double su_scale = 0;   // the largest cost of a start-up tier
- for( const double k : su_layer_cost )
-  su_scale = std::max( su_scale , std::abs( k ) );
+ const double su_scale = max_abs_su_tier();  // the largest tier cost
  for( Index s = 0 ; s < n ; ++s ) {
   const double P = std::max( std::abs( double( min_power[ s ] ) ) ,
                              std::abs( double( max_power[ s ] ) ) );

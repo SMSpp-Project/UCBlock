@@ -429,8 +429,9 @@ namespace SMSpp_di_unipi_it
  * that is on most of the time with slow ramps and rewarded reserves. Hence
  * they are strengthened by the cost-to-go \f$ W^{on}_t \f$, \f$ W^{off}_t
  * \f$ of the relaxation of ThermalUnitDPSolverBase::build_ramp_ctg(), which
- * keeps the ramps and the start-up and shut-down costs and drops the
- * minimum up and down times, with \f$ \lfloor T / 8 \rfloor \f$ intervals
+ * keeps the ramps, the start-up and shut-down costs and the minimum down
+ * time of a shut-down and drops the minimum up time, with
+ * \f$ \lfloor T / 8 \rfloor \f$ intervals
  * for the ramp terms of the band of the reserves (none if they would be
  * fewer than 16). As \f$ W^{off}_k \f$ is not larger than the
  * cost of the instants after \f$ k \f$ of a schedule off at \f$ k \f$,

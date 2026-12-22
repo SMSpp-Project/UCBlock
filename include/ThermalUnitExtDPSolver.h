@@ -319,8 +319,9 @@
  * which more than intWCtgMinStates (4 by default) on-states are bounded,
  * and unless intWCtg is 0, the bounding also uses the
  * cost-to-go \f$ W^{on}_t \f$ of the relaxation of
- * ThermalUnitDPSolverBase::build_ramp_ctg(), which keeps the ramps and the
- * start-up and shut-down costs and drops the minimum up and down times
+ * ThermalUnitDPSolverBase::build_ramp_ctg(), which keeps the ramps, the
+ * start-up and shut-down costs and the minimum down time of a shut-down
+ * and drops the minimum up time
  * (with the band of the reserves capped by the half sum of the ramps, i.e.,
  * with no intervals, which would cost more than the states they remove):
  * \f$ W^{on}_t( p ) \f$ is not larger than the cost of any completion of
@@ -483,7 +484,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /** They choose the bounds and the domination of the states, hence the
   * work of a run, not its value (up to the rounding, with
   * intTrimDomination); the schedule may be another one of the same value,
-  * the states that survive being others. */
+  * the states that survive being others. A run is serial: intMaxThread,
+  * which ThermalUnitDPSolver uses, is not used here. */
  enum int_par_type_TUEDPS {
   intWCtg = intLastAlgPar ,  ///< the cost-to-go that bounds the states
   /**< 0: none; 1 (default): \f$ W_t \f$ of build_ramp_ctg(), the
@@ -781,8 +783,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< std::vector< DomArgmin > > f_dom;
 
  // -- allocation pooling for run_DP() ---------------------------------- //
- // The per-step build buffers m_new_* are swapped into
- // f_F[t] / f_tau[t] / f_on[t] / f_link[t] instead of freshly allocated;
+ // The per-step build buffers m_new_* are moved into
+ // f_F[t] / f_tau[t] / f_on[t] / f_link[t], and regrow at the next step;
  // the PQFun storage pool and the buffers of sliding_min() are those of
  // f_scratch of the base class.
  std::vector< PQFun >  m_new_F;

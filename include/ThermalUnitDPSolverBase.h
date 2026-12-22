@@ -366,8 +366,8 @@ class ThermalUnitDPSolverBase : public Solver
   eCosts ,      ///< the costs of the power at each instant
   eFixedCosts , ///< the start-up, shut-down, constant and reactive costs
   eDesign ,     ///< the cost of building the unit [see design_value()]
-  eStructure ,  ///< anything else the DP is built on
-  eHistory      ///< the initial state or the fixings
+  eHistory      ///< the last schedule may be infeasible (the initial
+                ///< state, the fixings, the ramps of the rules)
   };
 
  /// the class of the Block the Solver is for, exactly [see set_Block()]
@@ -393,7 +393,9 @@ class ThermalUnitDPSolverBase : public Solver
  /// process one Modification; returns true if a full reload is required
  /** Reads the data that the Modification changes and tells the DP [see
   * invalidate()]; virtual, so that a derived solver can intercept its own
-  * Modifications. */
+  * Modifications. Variable added to or removed from the Objective of the
+  * unit by others (e.g., by a LagBFunction) are refused by
+  * std::logic_error, the DP having no data to price them. */
  virtual bool guts_of_process_modifications( const p_Mod mod );
 
  /// read the fixed status of the Variable of the ThermalUnitBlock
@@ -508,6 +510,14 @@ class ThermalUnitDPSolverBase : public Solver
  /// first layer, since ThermalUnitBlock has nondecreasing costs
  double least_su_tier( void ) const {
   return( su_layer_cost.empty() ? 0.0 : su_layer_cost.front() );
+  }
+
+ /// the largest absolute value of the cost of a layer, 0 with none: that of
+ /// the first or of the last one, the costs being nondecreasing
+ double max_abs_su_tier( void ) const {
+  return( su_layer_cost.empty() ? 0.0
+          : std::max( std::abs( su_layer_cost.front() ) ,
+                      std::abs( su_layer_cost.back() ) ) );
   }
 
  /// adds the instants at which "FixToMaximum" keeps the unit on

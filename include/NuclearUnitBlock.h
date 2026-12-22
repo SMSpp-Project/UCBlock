@@ -1745,8 +1745,14 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   c^{s-}_t s^-_t ) , \tag{33}
  * \f]
  * each of the three sums being there only if the corresponding cost is
- * nonzero (and the variables exist), \f$ s^-_t \f$ being the start of a
- * downward modulation [see generate_abstract_variables()]. The corresponding Variable are
+ * given (and the variables exist), \f$ s^-_t \f$ being the start of a
+ * downward modulation [see generate_abstract_variables()]; with no cost,
+ * a sum whose variables exist is there with cost 0 if the int of the
+ * Configuration of the Objective [see ThermalUnitBlock::objective_bits()]
+ * has bit 2 (the downward steps), 3 (the deep decreases) or 4 (the starts
+ * of the downward modulations), as bits 0 and 1 do for the reserves, so
+ * that a decomposition whose linking rows have these variables finds
+ * their coefficients there. The corresponding Variable are
  * appended after all those of the ThermalUnitBlock [see
  * ThermalUnitBlock::objective_tail()], in this order. Their coefficients
  * are changed by set_down_modulation_costs() and set_deep_decrease_costs(),
@@ -1763,65 +1769,6 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /** @name Methods for checking solution information in the NuclearUnitBlock
  *  @{ */
 
- /// returns true if the current solution is (approximately) feasible
- /** This function returns true if and only if the solution encoded in the
-  * current value of the Variable of this NuclearUnitBlock is approximately
-  * feasible within the given tolerance. That is, a solution is considered
-  * feasible if and only if
-  *
-  *   -# it is (approximately) feasible for the ThermalUnitBlock part;
-  *
-  *   -# each ColVariable that NuclearUnitBlock adds is feasible;
-  *
-  *   -# the violation of each Constraint that NuclearUnitBlock adds is not
-  *      greater than the tolerance.
-  *
-  * Every Constraint of this NuclearUnitBlock is a RowConstraint and its
-  * violation is given by either the relative (see RowConstraint::rel_viol())
-  * or the absolute violation (see RowConstraint::abs_viol()), depending on
-  * the Configuration that is provided.
-  *
-  * The tolerance and the type of violation can be provided by either \p fsbc
-  * or f_BlockConfig->f_is_feasible_Configuration and they are determined as
-  * follows:
-  *
-  *   - If \p fsbc is not a nullptr and it is a pointer to a
-  *     SimpleConfiguration< double >, then the tolerance is the value present
-  *     in that SimpleConfiguration and the relative violation is considered.
-  *
-  *   - If \p fsbc is not nullptr and it is a
-  *     SimpleConfiguration< std::pair< double , int > >, then the tolerance is
-  *     fsbc->f_value.first and the type of violation is determined by
-  *     fsbc->f_value.second (any nonzero number for relative violation and
-  *     zero for absolute violation);
-  *
-  *   - Otherwise, if both f_BlockConfig and
-  *     f_BlockConfig->f_is_feasible_Configuration are not nullptr and the
-  *     latter is a pointer to either a SimpleConfiguration< double > or to a
-  *     SimpleConfiguration< std::pair< double , int > >, then the values of
-  *     the parameters are obtained analogously as above;
-  *
-  *   - Otherwise, by default, the tolerance is Block::DefaultFeasTol and the
-  *     relative violation is considered.
-  *
-  * This function considers only the abstract representation to
-  * determine if the solution is feasible. So, the parameter \p useabstract is
-  * ignored. If no abstract Variable has been generated, then this
-  * function returns true. Moreover, if no abstract Constraint has been
-  * generated, the solution is considered to be feasible with respect to the
-  * set of Variable only. Notice also that, before checking if the solution
-  * satisfies a Constraint, the Constraint is computed
-  * (Constraint::compute()).
-  *
-  * @param useabstract This parameter is ignored.
-  *
-  * @param fsbc The pointer to a Configuration that specifies the tolerance
-  *        and the type of violation that must be considered. */
-
- bool is_feasible( bool useabstract = false ,
-                   Configuration * fsbc = nullptr ) override;
-
-/*--------------------------------------------------------------------------*/
  /// false: the schedule does not answer for the modulation
  /** Returns false, so that ThermalUnitBlock::is_sol_feasible() leaves the
   * check to the base class, which goes through the Variable and hence through
@@ -2618,7 +2565,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
 /*--------------------------------------------------------------------------*/
  /// the number of Variable appended to the Objective [see generate_objective]
- Index objective_tail( void ) const override { return( v_obj_tail.size() ); }
+ Index objective_tail( void ) const override { return( f_obj_ntail ); }
+
+ /// the Variable appended to the Objective with the costs of the rules
+ DQuadFunction::v_coeff_triple objective_tail_terms( void ) override;
 
  /// folds a change of the appended coefficients into the costs they come
  /// from [see set_down_modulation_costs()], whatever their sign [see
@@ -2632,7 +2582,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /** The common guts of set_down_modulation_costs(),
   * set_deep_decrease_costs() and set_down_modulation_start_costs(): \p cost
   * is the vector of the costs, \p pos the position at which its
-  * coefficients start in the tail of the Objective (v_obj_tail.size() if the
+  * coefficients start in the tail of the Objective (f_obj_ntail if the
   * unit has no such term), \p type the type of the Modification to issue
   * and \p who the name of the public setter, which the messages of the
   * exceptions begin with. A negative value is refused [see
@@ -2695,15 +2645,15 @@ class NuclearUnitBlock : public ThermalUnitBlock
                     const std::string & who ) const;
 
  /// the position of the costs of the downward steps in the tail of the
- /// Objective, v_obj_tail.size() if the unit has no such term
+ /// Objective, f_obj_ntail if the unit has no such term
  Index mod_cost_pos( void ) const;
 
  /// the position of the costs of the deep decreases in the tail of the
- /// Objective, v_obj_tail.size() if the unit has no such term
+ /// Objective, f_obj_ntail if the unit has no such term
  Index deep_cost_pos( void ) const;
 
  /// the position of the costs of the downward modulations in the tail of
- /// the Objective, v_obj_tail.size() if the unit has no such term
+ /// the Objective, f_obj_ntail if the unit has no such term
  Index start_cost_pos( void ) const;
 
  /// the power of the unit at instant -1: InitialPower if the unit is on
@@ -2804,8 +2754,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// the cost of a deep decrease (empty if 0)
  std::vector< double > v_deep_cost;
 
- /// the coefficients of the Variable appended to the Objective
- std::vector< double > v_obj_tail;
+ /// the number of Variable appended to the Objective
+ Index f_obj_ntail = 0;
 
  /// true if the operating rules use their tight rows [see TightRules]
  bool f_tight_rules = false;

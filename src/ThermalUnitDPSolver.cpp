@@ -1490,9 +1490,7 @@ void ThermalUnitDPSolver::build_bounds( void )
  f_bscale = 0;
 
  // the largest cost of a start-up tier, which any start-up may add
- double su_scale = 0;
- for( const double k : su_layer_cost )
-  su_scale = std::max( su_scale , std::abs( k ) );
+ const double su_scale = max_abs_su_tier();
 
  const PQFun nodisc;
  PQFun G;

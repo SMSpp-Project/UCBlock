@@ -1621,7 +1621,10 @@ class ThermalUnitBlock : public UnitBlock
   * -# the violation of each Constraint of this ThermalUnitBlock is not
   *    greater than the tolerance.
   *
-  * Every Constraint of this ThermalUnitBlock is a RowConstraint and its
+  * All the groups of Variable and of Constraint of the Block are checked,
+  * those that a derived class adds included. Every Constraint of this
+  * ThermalUnitBlock is a RowConstraint (a ZOConstraint being checked on its
+  * Variable) and its
   * violation is given by either the relative (see RowConstraint::rel_viol())
   * or the absolute violation (see RowConstraint::abs_viol()), depending on
   * the Configuration that is provided.
@@ -2208,7 +2211,11 @@ class ThermalUnitBlock : public UnitBlock
   * refuse (costs decreasing with the delay, a tier whose Variable get
   * different costs, the last tier in 3bin and T) is refused before
   * anything changes, and the Objective is given back the coefficients of
-  * the current costs. */
+  * the physical representation, those of the other sections of the same
+  * Modification included. In 3bin and T the result is empty also when no
+  * start-up can be shorter than the cold delay (\f$ L_S \le \tau^- \f$),
+  * which leaves no Variable of a tier, hence no change through the
+  * Objective. */
 
  std::vector< std::pair< ColVariable * , double > > start_up_tier_objective(
                                   const std::vector< double > & kappa ) const;
@@ -2374,6 +2381,19 @@ class ThermalUnitBlock : public UnitBlock
    return( nullptr );
   return( &( v_start_up.front() ) );
  }
+
+/*--------------------------------------------------------------------------*/
+ /// the number of Variable that pay the start-up tiers [see TierTerm]
+
+ [[nodiscard]] Index get_number_tier_variables( void ) const {
+  return( v_tier_terms.size() );
+  }
+
+ /// the \p i-th Variable that pays a start-up tier [see TierTerm]
+
+ ColVariable * get_tier_variable( Index i ) const {
+  return( v_tier_terms[ i ].var );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// how many start-up (and shut-down) Variable this unit has
@@ -3433,9 +3453,29 @@ class ThermalUnitBlock : public UnitBlock
   * must then return their number here, so that the sections of the
   * ThermalUnitBlock are found at the same indices. A change of the
   * coefficients of those Variable via the abstract representation is
-  * routed to objective_tail_change(). */
+  * routed to objective_tail_change(). Variable appended later by others
+  * (e.g., by a LagBFunction, those of a relaxed row that are not in the
+  * Objective) come after them; they have no counterpart in the physical
+  * representation, and a change of their coefficients is left to the
+  * abstract one. */
 
  virtual Index objective_tail( void ) const { return( 0 ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the index of the first Variable appended by a derived class
+ /** The number of Variable that generate_objective() puts in the Objective,
+  * fixed then [see objective_tail()]. */
+
+ Index objective_tail_start( void ) const { return( f_obj_ntub ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the terms of the Variable appended by a derived class
+ /** The Variable of objective_tail() with their coefficients from the
+  * physical representation, in their order; empty by default. */
+
+ virtual DQuadFunction::v_coeff_triple objective_tail_terms( void ) {
+  return( DQuadFunction::v_coeff_triple() );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// handles a change of the coefficients of the appended Variable
@@ -3454,15 +3494,36 @@ class ThermalUnitBlock : public UnitBlock
   }
 
 /*--------------------------------------------------------------------------*/
+ /// the terms of the Objective of the ThermalUnitBlock
+ /** Its Variable with their coefficients from the physical representation,
+  * in the order of generate_objective(). */
+
+ DQuadFunction::v_coeff_triple objective_terms( void );
+
+/*--------------------------------------------------------------------------*/
+ /// gives the Objective the coefficients of the physical representation
+ /** Those of objective_terms() and objective_tail_terms(), with no
+  * Modification, the coefficient of the design variable (which only the
+  * Objective holds) excepted. */
+
+ void restore_objective( void );
+
+/*--------------------------------------------------------------------------*/
+ /// the int of the Configuration of the Objective, 0 if there is none
+ /** \p objc, or else the f_objective_Configuration of the BlockConfig, if
+  * it is a SimpleConfiguration< int > [see generate_objective()]. */
+
+ int objective_bits( Configuration * objc ) const;
+
+/*--------------------------------------------------------------------------*/
  /// the index of the first reactive power Variable in the Objective
  /** The reactive power Variable are the last section of the Objective before
-  * the design variable (if any) and the Variable appended by a derived
-  * class [see objective_tail()]. */
+  * the Variable of the tiers and the design variable (if any) [see
+  * generate_objective()]. */
 
- Index reactive_objective_start( const DQuadFunction * qf ) const {
-  return( qf->get_num_active_var() - objective_tail() -
-          ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) - v_tier_terms.size() -
-          f_time_horizon );
+ Index reactive_objective_start( void ) const {
+  return( f_obj_ntub - ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) -
+          v_tier_terms.size() - f_time_horizon );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -3509,9 +3570,9 @@ class ThermalUnitBlock : public UnitBlock
  /** They come after the reactive power Variable and before the design
   * variable (if any) [see generate_objective()]. */
 
- Index tier_objective_start( const DQuadFunction * qf ) const {
-  return( qf->get_num_active_var() - objective_tail() -
-          ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) - v_tier_terms.size() );
+ Index tier_objective_start( void ) const {
+  return( f_obj_ntub - ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) -
+          v_tier_terms.size() );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -3949,6 +4010,9 @@ class ThermalUnitBlock : public UnitBlock
   * when the design cost actually changed. Initialised in
   * generate_objective(). */
  double f_last_design_cost = std::numeric_limits< double >::quiet_NaN();
+
+ /// the number of Variable that generate_objective() puts in the Objective
+ Index f_obj_ntub = 0;
 
  /// the installable capacity by the user
  double f_Capacity{};
@@ -4761,6 +4825,10 @@ class ThermalUnitBlockSolution : public UnitBlockSolution
  std::vector< double > v_start_up;   ///< the start-up indicators, if saved
 
  std::vector< double > v_shut_down;  ///< the shut-down indicators, if saved
+
+ /// the Variable that pay the start-up tiers, if saved [see
+ /// ThermalUnitBlock::get_tier_variable()]; not serialized
+ std::vector< double > v_su_tier;
 
 /*--------------------------------------------------------------------------*/
 

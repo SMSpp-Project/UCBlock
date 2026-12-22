@@ -356,8 +356,9 @@ void NuclearUnitBlock::generate_form_variables( void )
       v_runs.push_back( { dn , a , k , true } );
      }
   make( v_run , v_runs.size() , ColVariable::kBinary , "run_nuclear" );
-  // the starts of the downward modulations, if these have a cost
-  if( ! v_down_mod_start_cost.empty() )
+  // the starts of the downward modulations, if these have a cost or the
+  // deep decreases are counted once, whose rows (31) read them as F2 does
+  if( ( ! v_down_mod_start_cost.empty() ) || deep_once() )
    make( v_mod_start_dn , T , ColVariable::kPosUnitary ,
          "m_start_dn_nuclear" );
   }
@@ -747,19 +748,17 @@ void NuclearUnitBlock::build_compact_rows( void )
    }
   }
 
- // the steps only when the unit stays on, upwards or downwards - - - - - -
- // the first row is implied by the turn-on row (39) at t, the second by
- // the flow, whose upward steps are nonnegative (F0, F2, F2A and JZ)
+ // the steps only when the unit stays on - - - - - - - - - - - - - - - -
+ // the row is implied by the turn-on row (39) at t; that the downward steps
+ // are steps, m^-_t <= m_t, is implied by the flow, whose upward steps are
+ // nonnegative (F0, F2, F2A and JZ), by s^+_t <= m^+_t (F3a) and by the
+ // runs (F4)
  {
   const bool on39 = ( Bv >= 2 ) && ( ! f_stab_single );
-  const bool flow = ( ! f4 ) && ( ! f3a );
   StagedRows g;
-  for( int t = 0 ; t < iT ; ++t ) {
+  for( int t = 0 ; t < iT ; ++t )
    if( ( ! on39 ) || ( t < it0 ) )
     row( g , m( t ) - ut( t ) , -INF , 0 );
-   if( ! flow )
-    row( g , dn( t ) - m( t ) , -INF , 0 );
-   }
   add_form_rows( std::move( g ) , "ModulationOn_Nuclear" );
   }
 
@@ -910,7 +909,11 @@ void NuclearUnitBlock::build_compact_rows( void )
     Ex su( & v_start_power[ t - it0 ] ) , sd( & v_stop_power[ t - it0 ] );
     row( gb , su - v_StartUpLimit[ t ] * v( t ) , -INF , 0 );
     row( gb , su - lp * v( t ) , 0 , INF );
-    row( gb , sd - v_ShutDownLimit[ t ] * w( t ) , -INF , 0 );
+    // at 0 the output before the shut-down is the initial one, hence
+    // pi^sd_0 = p_{-1} w_0 (with SD_0 >= p_{-1}, else w_0 = 0)
+    const double sdc = t ? v_ShutDownLimit[ t ]
+                         : std::min( v_ShutDownLimit[ 0 ] , power_before() );
+    row( gb , sd - sdc * w( t ) , -INF , 0 );
     row( gb , sd - lp1 * w( t ) , 0 , INF );
     // the largest output, at a start-up the start-up limit (where the
     // deep decreases are split, the rows of the landing say it)

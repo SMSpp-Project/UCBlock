@@ -1304,7 +1304,9 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     WoffLs[ std::size_t( l ) * E + e ] = 0;
    }
 
- PQFun V , A , Am , H;
+ PQFun V , A , Am , H , Hsu;
+ // the cost of the instant of each constant of the moves [see on_moves()]
+ std::vector< std::pair< double , PQFun > > Hm;
  // F restricted to [ lo , hi ], kept as a single point where the two meet
  // in one, which clamp_domain() would drop: a start-up whose cap is the
  // minimum power, or a move into an instant with P^mn_s = P^mx_s, is still
@@ -1339,14 +1341,18 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
   // next layer, or start up at s in one of the labels and ranges of
   // start_labels(), paying the tier of l
   std::fill( WoffL.begin() , WoffL.end() , TUEDPINF );
+  // the cost of the instant s, under the start-up cap and by the constant
+  // of each move, the same for all the labels: made once per instant
+  const double phs = std::min( double( max_power[ s ] ) ,
+                               double( bound_on[ s ] ) );
+  bool hsu_made = false;
+  Hm.clear();
   if( can_off( t ) )
    for( Index e = 0 ; e < E ; ++e ) {
     if( ! offr[ f + e ] )
      continue;
     const Index e1 = idle_label( t , e , 1 );
     double v = TUEDPINF;
-    const double phs = std::min( double( max_power[ s ] ) ,
-                                 double( bound_on[ s ] ) );
     if( can_on( s ) ) {
      start_labels( s , e1 , ls );
      for( const auto & [ lab , rng ] : ls ) {
@@ -1357,7 +1363,11 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
        continue;
       // the band of the reserve under the start-up cap, the range of the
       // label only restricting the power
-      H = cost( s , phs , TUEDPINF , 0.0 , true );
+      if( ! hsu_made ) {
+       Hsu = cost( s , phs , TUEDPINF , 0.0 , true );
+       hsu_made = true;
+       }
+      H = Hsu;
       restrict_to( H , lo , std::max( lo , hi ) );
       if( H.empty() )
        continue;
@@ -1404,9 +1414,16 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
      if( Ws.empty() )
       continue;
      Am.clear();
-     H = cost( s , max_power[ s ] , 0.5 * ( delta_ramp_up[ s ] +
-                                           delta_ramp_down[ s ] ) ,
-               m.cost , true );
+     auto hit = std::find_if( Hm.begin() , Hm.end() , [ & ]( const auto & x ) {
+      return( x.first == m.cost ); } );
+     if( hit == Hm.end() ) {
+      Hm.emplace_back( m.cost , cost( s , max_power[ s ] ,
+                                      0.5 * ( delta_ramp_up[ s ] +
+                                              delta_ramp_down[ s ] ) ,
+                                      m.cost , true ) );
+      hit = Hm.end() - 1;
+      }
+     const PQFun & H = hit->second;
      if( ( intervals > 0 ) && rewarded( s ) )
       tent_step( t , Ws , Am );
      else {
@@ -3213,6 +3230,18 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
   return( true );
 
   }  // end( ThermalUnitBlockMod )
+
+ // Variable added to (or removed from) the Objective by others, e.g., by a
+ // LagBFunction those of a relaxed row that are not in it: they have no
+ // counterpart in the data the DP reads, hence it could not price them
+ if( const auto fmv = memo_cast< FunctionModVars * >( mod ) )
+  if( f_Block->get_objective() &&
+      ( fmv->function() == static_cast< FRealObjective * >(
+                            f_Block->get_objective() )->get_function() ) )
+   throw( std::logic_error( "ThermalUnitDPSolverBase::"
+                            "process_modifications: Variable that the unit "
+                            "does not price are added to or removed from its "
+                            "Objective" ) );
 
  return( false );  // any other Modification: I assume it's harmless
 

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The bits 2, 3 and 4 of the `Configuration` of the `Objective` of
+  `NuclearUnitBlock` put the terms of the costs of the downward steps, of
+  the deep decreases and of the starts of the downward modulations in it,
+  with cost 0, also for a unit with no such cost, as the bits 0 and 1 do
+  for the reserves, so that a decomposition whose linking rows have these
+  variables finds their coefficients there.
+- `ThermalUnitBlock::get_number_tier_variables()` and `get_tier_variable()`
+  give the `Variable` that pay the start-up tiers.
+
 - `ThermalUnitBlock` has start-up costs that depend on how long the unit has
   been off: the optional start-up tiers of its netCDF group
   (`NumberStartUpTiers`, `StartUpTierDelay`, `StartUpTierCost`), increasing
@@ -356,6 +365,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - PBeFS at the commit `f2c68a0` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
+- F3a and F4 of `NuclearUnitBlock` do not write `m^-_t <= m_t`, which
+  `s^+_t <= m^+_t` and the runs imply: as many rows less, the same
+  relaxation.
+- `NuclearUnitBlock` has no `is_feasible()` of its own, that of
+  `ThermalUnitBlock` checking its groups too, and keeps the number of the
+  `Variable` it appends to the `Objective` instead of a copy of their
+  coefficients, which nothing read; `ThermalUnitDPSolverBase` has no
+  `eStructure`, which nothing issued, and `eHistory` says that the last
+  schedule may be infeasible.
 
 - Fixing and unfixing a `Variable` of a `ThermalUnitBlock` issue two
   types of `ThermalUnitBlockMod`, `eFixVars` and the new `eUnfixVars`, the
@@ -965,6 +983,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   terms of the unit (HiGHS 1.16.1 zeroes those below 1e-9), and the
   derivative was 0. A Bundle on an `InvestmentBlock` whose first trial
   point had 1e-10 copies of a unit stopped there, with no investment.
+
+- In 3bin and T a change of the costs of the start-up tiers through the
+  `Objective` with coefficients that are not integer is taken: the
+  coefficient of each `Variable` of a tier was compared with the cost of
+  the tier less that of the last one, which in floating point need not
+  give the coefficient back, and the change was refused.
+- A change through the `Objective` that the costs of the tiers refuse
+  gives the `Objective` back all the coefficients of the physical
+  representation, also those of the other sections of the same
+  `Modification`, which before kept their change while the data and the
+  `Solver` did not have it.
+- `ThermalUnitBlock::is_feasible()` checks every group of `Variable` and of
+  rows of the `Block`, those of a derived class included: that of
+  `NuclearUnitBlock`, which listed them by hand, left out the start-ups per
+  week, the starts of the downward modulations and the deep decreases done
+  in a modulation, so that a schedule violating them was feasible.
+- The `Objective` of a `ThermalUnitBlock` with `Variable` that others
+  append to it, as `LagBFunction` does with those of a relaxed row that are
+  not there: the sections of the unit, and the costs of the rules of
+  `NuclearUnitBlock`, are found at the indices that `generate_objective()`
+  gave them, where before the costs of the rules were read from the end of
+  the `Objective`, hence from the wrong `Variable`; a change of the
+  coefficients of the appended ones is left to the abstract representation,
+  and the dynamic programs, which could not price them, refuse them by
+  `std::logic_error`, where before they ignored them.
+- `ThermalUnitBlockSolution` saves the `Variable` that pay the start-up
+  tiers, as it does the start-up indicators, so that a fractional point
+  written back has them; the tiers and the path of the arc formulations are
+  derived from a commitment integer up to 1e-5, the integrality tolerance of
+  a `:MILPSolver`, rather than 1e-6.
+- In F2, F3a, F4 and F2A of `NuclearUnitBlock` the output before a
+  shut-down at 0 is the initial power, `pi^sd_0 <= min{ SD_0 , p_{-1} } w_0`,
+  as in the copies of `RunRules`: the shut-down limit allowed a cheaper
+  fractional shut-down, and F2 could be weaker than F0 and JZ.
+- F4 with the deep decreases counted once has the starts of the downward
+  modulations, so that its rows (31) are those of F2, and not the weaker
+  ones of a formulation without them.
+- The check of the `Subset` of a change of the `Objective` refuses the
+  index of the number of its `Variable`.
+- The documentation of the cost-to-go `W` of the dynamic programs says that
+  it keeps the minimum down time of a shut-down (`ThermalUnitExtDPSolver`,
+  `ThermalUnitDPSolver`), that of the buffers of `ThermalUnitExtDPSolver`
+  that they are moved, not swapped, that `ThermalUnitExtDPSolver` does not
+  use `intMaxThread`, and that `start_up_tier_objective()` is empty in
+  3bin and T also when the cold delay is not above the minimum down time.
+- The boxes of `test/UCBCfg-balance.txt` have their width.
+
 - A change of the costs of the start-up tiers through the `Objective` that
   `set_startup_tier_costs()` refuses (costs decreasing with the delay, a
   tier whose `Variable` get different costs, the last tier in 3bin and T)

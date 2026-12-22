@@ -23592,6 +23592,335 @@ static void test_startup_tiers( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* The costs of the start-up tiers through the Objective, on the unit of
+ * test_startup_tiers() in every formulation: the coefficients of the first
+ * tier set to -3.3, which with the cold tier 20 on the start-up variables of
+ * 3bin and T is the cost 16.7, whose difference with 20 is not -3.3 in
+ * floating point, are taken, and every Solver gives the value of the brute
+ * force; a change of the tiers that is refused, made with the linear term of
+ * the power at 0 in the same Modification, leaves the Objective, that term
+ * included, and the costs as they were. Then the Variable of the tiers of a
+ * schedule whose commitment is integer up to 1e-5 are those of the integer
+ * one, and a Solution keeps those of a fractional point. */
+
+static void test_startup_tiers_objective( void )
+{
+ TUData d;
+ d.T = 5;
+ d.minP = 1;
+ d.maxP = d.ru = d.rd = d.su = d.sd = 10;
+ d.initUD = -1;
+ d.lin = { -10 , 5 , 5 , 5 , -10 };
+ d.tierL = { 1 , 3 };
+ d.tierK = { 2 , 20 };
+ const std::vector< int > forms = { 0 , 1 , 2 , 3 , 4 , 5 , 6 ,
+                                    ThermalUnitBlock::SUTypes ,
+                                    1 | ThermalUnitBlock::SUTypes };
+ const std::vector< int > free( d.T , -1 );
+ const auto sname = milp_solver();
+ const std::vector< double > k = { 20 - 3.3 , 20 };
+ auto e = d;
+ e.tierK = k;
+ const double bf = brute_force( e , free );
+
+ for( int wf : forms ) {
+  const auto what = "start-up tiers through the Objective, wf " +
+                    std::to_string( wf );
+  auto tub = new_TU( d );
+  generate_all_wf( tub , wf );
+  std::vector< Solver * > slv;
+  if( ! sname.empty() )
+   slv.push_back( attach_cfg( tub , sname ) );
+  for( const auto & s : THERMAL_DP ) {
+   slv.push_back( new_DP( s ) );
+   tub->register_Solver( slv.back() );
+   }
+  auto of = static_cast< DQuadFunction * >(
+   static_cast< FRealObjective * >( tub->get_objective() )->get_function() );
+
+  // the first tier at -3.3 from the cold one, as a price would give it
+  Subset idx;
+  std::vector< double > val;
+  for( const auto & [ var , coef ] : tub->start_up_tier_objective( k ) ) {
+   idx.push_back( of->is_active( var ) );
+   val.push_back( ( std::abs( coef + 3.3 ) < 1e-9 ) ? -3.3 : coef );
+   }
+  std::vector< std::pair< Index , double > > iv;
+  for( Index i = 0 ; i < idx.size() ; ++i )
+   iv.push_back( { idx[ i ] , val[ i ] } );
+  std::sort( iv.begin() , iv.end() );
+  idx.clear();
+  val.clear();
+  for( const auto & [ i , v ] : iv ) {
+   idx.push_back( i );
+   val.push_back( v );
+   }
+  bool refused = false;
+  try {
+   if( ! idx.empty() )
+    of->modify_linear_coefficients( std::move( val ) , std::move( idx ) ,
+                                    true );
+   }
+  catch( std::invalid_argument & ) {
+   refused = true;
+   }
+  check( ! refused , what + ": the costs ( 16.7 , 20 ) refused" );
+  if( ! refused ) {
+   const auto kk = tub->get_start_up_tier_cost();
+   check( close( kk[ 0 ] , k[ 0 ] ) && ( kk[ 1 ] == k[ 1 ] ) ,
+          what + ": the costs ( 16.7 , 20 ) are not those of the unit" );
+   for( auto s : slv ) {
+    const auto status = s->compute();
+    const double v = ( status == Solver::kOK ) ? s->get_ub() : INF;
+    check( close( v , bf ) , what + ": " + s->classname() + " gives " +
+           str( v ) + " instead of " + str( bf ) );
+    }
+   }
+
+  // decreasing tiers and the linear term of p_0 in one Modification
+  const auto k0 = tub->get_start_up_tier_cost();
+  const std::vector< double > kd = { 25 , 20 };
+  const Index ip = of->is_active( & tub->get_active_power( 0 )[ 0 ] );
+  const double lp = of->get_linear_coefficient( ip );
+  std::vector< std::pair< Index , double > > jv( 1 , { ip , lp + 7 } );
+  for( const auto & [ var , coef ] : tub->start_up_tier_objective( kd ) )
+   jv.push_back( { of->is_active( var ) , coef } );
+  std::sort( jv.begin() , jv.end() );
+  idx.clear();
+  val.clear();
+  for( const auto & [ i , v ] : jv ) {
+   idx.push_back( i );
+   val.push_back( v );
+   }
+  refused = false;
+  try {
+   of->modify_linear_coefficients( std::move( val ) , std::move( idx ) ,
+                                   true );
+   }
+  catch( std::invalid_argument & ) {
+   refused = true;
+   }
+  bool same = ( tub->get_start_up_tier_cost() == k0 ) &&
+              ( of->get_linear_coefficient( ip ) == lp );
+  for( const auto & [ var , coef ] : tub->start_up_tier_objective( k0 ) )
+   same = same && ( of->get_linear_coefficient( of->is_active( var ) ) ==
+                    coef );
+  if( jv.size() > 1 )
+   check( refused && same , what + ": decreasing costs with the linear "
+          "term of the power " + ( refused ? "refused, but the Objective or "
+                                   "the costs changed" : "accepted" ) );
+
+  for( auto s : slv )
+   tub->unregister_Solver( s , true );
+  delete tub;
+  }
+
+ // the Variable of the tiers of the schedule on at 0 and at 2, with the
+ // commitment exact and off by 1e-5 at most, and those of a fractional
+ // point kept by a Solution
+ for( int wf : forms ) {
+  const auto what = "start-up tiers of a schedule, wf " +
+                    std::to_string( wf );
+  auto tub = new_TU( d );
+  generate_all_wf( tub , wf );
+  const auto terms = tub->start_up_tier_objective( d.tierK );
+  if( terms.empty() ) {
+   delete tub;
+   continue;
+   }
+  auto U = tub->get_commitment( 0 );
+  auto P = tub->get_active_power( 0 );
+  const std::vector< double > u = { 1 , 0 , 1 , 0 , 0 };
+  auto put = [ & ]( double eps ) {
+   for( Index t = 0 ; t < d.T ; ++t ) {
+    U[ t ].set_value( u[ t ] ? 1 - eps : eps );
+    P[ t ].set_value( u[ t ] ? 5 : 0 );
+    }
+   for( const auto & tt : terms )
+    tt.first->set_value( 0.25 );
+   tub->set_solution();
+   std::vector< double > x;
+   for( const auto & tt : terms )
+    x.push_back( tt.first->get_value() );
+   return( x );
+   };
+  const auto exact = put( 0 );
+  check( put( 9e-6 ) == exact , what + ": the commitment off by 9e-6 gives "
+         "other Variable of the tiers" );
+
+  put( 0.5 );   // fractional: the tiers are left as they are, 0.25
+  auto sol = tub->get_Solution( nullptr , false );
+  for( const auto & tt : terms )
+   tt.first->set_value( 0 );
+  sol->write( tub );
+  bool kept = true;
+  for( const auto & tt : terms )
+   kept = kept && ( tt.first->get_value() == 0.25 );
+  check( kept , what + ": a Solution of a fractional point does not keep "
+         "the Variable of the tiers" );
+  delete sol;
+  delete tub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The Objective of a NuclearUnitBlock with Variable that others append to
+ * it, as a LagBFunction does with those of a relaxed row that are not
+ * there: the BlockConfig of NUBCfg-T-obj.txt asks for the terms of the
+ * costs of the rules, hence the unit with no cost of its downward steps has
+ * them, with cost 0; with a Variable appended after them, a change of the
+ * coefficient of d_0 is the cost of the downward step at 0, and a dynamic
+ * program refuses the appended Variable, which it could not price. */
+
+static void test_nuclear_objective_appended( void )
+{
+ NURules d;
+ d.T = 6;
+ d.L = 2;
+ d.lin.assign( d.T , -1 );
+ d.cnst.assign( d.T , 0 );
+ d.suc.assign( d.T , 0 );
+ ColVariable x;
+ auto nub = new_rules_NU( d );
+ generate_from_file( nub , "NUBCfg-T-obj.txt" );
+ auto of = static_cast< DQuadFunction * >(
+  static_cast< FRealObjective * >( nub->get_objective() )->get_function() );
+ auto D = nub->get_modulation_down();
+ const bool term = D && ( of->is_active( & D[ 0 ] ) <
+                          of->get_num_active_var() );
+ check( term && ( nub->get_down_modulation_cost().size() == d.T ) ,
+        "appended Variable: the Objective asked for the terms of the rules "
+        "has none for the downward steps" );
+ if( term ) {
+  DQuadFunction::v_coeff_triple a;
+  a.push_back( std::make_tuple( & x , 1.0 , 0.0 ) );
+  of->add_variables( std::move( a ) , eNoBlck );
+  of->modify_linear_coefficient( of->is_active( & D[ 0 ] ) , 3 );
+  check( nub->get_down_modulation_cost()[ 0 ] == 3 , "appended Variable: "
+         "the coefficient of d_0 is not the cost of the downward step at "
+         "0" );
+  }
+ delete nub;
+
+ nub = new_rules_NU( d );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
+ nub->register_Solver( slv );
+ of = static_cast< DQuadFunction * >(
+  static_cast< FRealObjective * >( nub->get_objective() )->get_function() );
+ DQuadFunction::v_coeff_triple a;
+ a.push_back( std::make_tuple( & x , 1.0 , 0.0 ) );
+ of->add_variables( std::move( a ) , eNoBlck );
+ bool thrown = false;
+ try {
+  slv->compute();
+  }
+ catch( std::logic_error & ) {
+  thrown = true;
+  }
+ check( thrown , "appended Variable: the dynamic program does not refuse "
+        "it" );
+ nub->unregister_Solver( slv , true );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The continuous relaxation of F2 is not below those of F0 and JZ, as F2
+ * ties the output before a shut-down at 0 to the initial power as they do,
+ * on the random data of the rules with all their options. */
+
+static void test_nuclear_F2_dominates( void )
+{
+ int compared = 0;
+ for( int i = 0 ; i < 160 ; ++i ) {
+  auto d = random_rules( 4000 + i , false );
+  std::map< std::string , double > lp;
+  bool all = true;
+  for( const auto & f : NU_FORMS ) {
+   if( ( f.first != "F0" ) && ( f.first != "F2" ) && ( f.first != "JZ" ) )
+    continue;
+   auto nub = new_rules_NU( d );
+   try {
+    generate_from_file( nub , f.second );
+    lp[ f.first ] = relaxation_value( nub );
+    }
+   catch( std::logic_error & ) {
+    all = false;
+    }
+   delete nub;
+   }
+  if( ( ! all ) || std::isnan( lp[ "F2" ] ) || ( lp[ "F2" ] == INF ) )
+   continue;
+  ++compared;
+  const double tol = 1e-6 * std::max( 1.0 , std::abs( lp[ "F2" ] ) );
+  for( const std::string x : { "F0" , "JZ" } )
+   check( lp[ x ] <= lp[ "F2" ] + tol , "F2 against " + x + ", random " +
+          std::to_string( i ) + " (" + describe( d ) + "): the relaxation "
+          "of F2 (" + str( lp[ "F2" ] ) + ") is below that of " + x + " (" +
+          str( lp[ x ] ) + ")" );
+  }
+ if( ! milp_solver().empty() )
+  check( compared > 50 , "F2 against F0 and JZ: only " +
+         std::to_string( compared ) + " cases compared" );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* is_feasible() of a NuclearUnitBlock checks every group of rows: the
+ * schedule on at 0 and at 2 of a unit off before the horizon, with no
+ * modulation, satisfies the rows of the unit with at most 2 start-ups in a
+ * week of 6 instants and not those of the unit with at most 1. Then F4 with
+ * the deep decreases counted once has the starts of the downward
+ * modulations, which its rows (31) read. */
+
+static void test_nuclear_feasible_all_rows( void )
+{
+ NURules d;
+ d.T = 6;
+ d.initUD = -2;
+ d.minUp = d.minDown = 1;
+ d.day = 3;
+ d.week = 6;
+ d.lin.assign( d.T , 0 );
+ d.cnst.assign( d.T , 0 );
+ d.suc.assign( d.T , 0 );
+ const std::vector< double > u = { 1 , 0 , 1 , 0 , 0 , 0 };
+ SimpleConfiguration< double > tol( 1e-7 );
+ for( int W : { 2 , 1 } ) {
+  d.W = W;
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , "TUBCfg-T.txt" );
+  for( Index t = 0 ; t < d.T ; ++t ) {
+   nub->get_commitment( 0 )[ t ].set_value( u[ t ] );
+   nub->get_active_power( 0 )[ t ].set_value( u[ t ] ? 30 : 0 );
+   nub->get_modulation()[ t ].set_value( 0 );
+   if( auto D = nub->get_modulation_down() )
+    D[ t ].set_value( 0 );
+   }
+  nub->set_solution();
+  const bool feas = nub->is_feasible( true , & tol );
+  const std::string got = feas ? "feasible"
+                                : "infeasible, " + violated_row( nub , 1e-7 );
+  check( feas == ( W == 2 ) , "is_feasible, 2 start-ups in a week of at "
+         "most " + std::to_string( W ) + ": " + got );
+  delete nub;
+  }
+
+ NURules e;
+ e.T = 6;
+ e.L = 3;
+ e.thr = 30;
+ e.grad = 5;
+ e.dcost = 1;
+ e.once = 1;
+ auto nub = new_rules_NU( e );
+ generate_from_file( nub , "NUBCfg-T-F4.txt" );
+ auto sd = nub->get_static_variable_v< ColVariable >( "m_start_dn_nuclear" );
+ check( sd && ( sd->size() == e.T ) , "F4 with the deep decreases counted "
+        "once: no starts of the downward modulations" );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
 
 int main( int argc , char ** argv )
 {
@@ -23675,6 +24004,10 @@ int main( int argc , char ** argv )
   test_thermal_reactive_bounds();
   test_thermal_short_horizon_min_up_down();
   test_startup_tiers();
+  test_startup_tiers_objective();
+  test_nuclear_feasible_all_rows();
+  test_nuclear_F2_dominates();
+  test_nuclear_objective_appended();
   test_thermal_SUSD_varying_bounds();
   test_thermal_zero_ramp();
   test_thermal_initial_power_no_ramps();

@@ -2087,36 +2087,51 @@ void NuclearUnitBlock::generate_objective( Configuration * objc )
  if( objective_generated() )
   return;
 
+ // a term whose Variable exist enters the Objective also with no cost of
+ // its own if the Configuration of the Objective asks for it (bit 2 the
+ // downward steps, bit 3 the deep decreases, bit 4 the starts of the
+ // downward modulations [see ThermalUnitBlock::objective_bits()]), with
+ // cost 0, so that a decomposition finds its coefficient there
+ const int objr = objective_bits( objc );
+ auto ask = [ & ]( int bit , const std::vector< ColVariable > & vars ,
+                   std::vector< double > & cost ) {
+  if( ( objr & ( 1 << bit ) ) && ( ! vars.empty() ) && cost.empty() )
+   cost.assign( f_time_horizon , 0.0 );
+  };
+ ask( 2 , v_modulation_down , v_down_modulation_cost );
+ ask( 3 , v_deep , v_deep_cost );
+ ask( 4 , v_mod_start_dn , v_down_mod_start_cost );
+
  ThermalUnitBlock::generate_objective( objc );
 
- // the costs of the downward modulation steps, of the deep decreases and of
- // the downward modulations are appended after all the Variable of the
- // ThermalUnitBlock [see objective_tail()], in this order
- DQuadFunction::v_coeff_triple vars;
- v_obj_tail.clear();
- if( ( ! v_modulation_down.empty() ) && ( ! v_down_modulation_cost.empty() ) )
-  for( Index t = 0 ; t < f_time_horizon ; ++t ) {
-   v_obj_tail.push_back( v_down_modulation_cost[ t ] );
-   vars.push_back( std::make_tuple( & v_modulation_down[ t ] ,
-                                    v_obj_tail.back() , 0.0 ) );
-   }
- if( ( ! v_deep.empty() ) && ( ! v_deep_cost.empty() ) )
-  for( Index t = 0 ; t < f_time_horizon ; ++t ) {
-   v_obj_tail.push_back( v_deep_cost[ t ] );
-   vars.push_back( std::make_tuple( & v_deep[ t ] , v_obj_tail.back() ,
-                                    0.0 ) );
-   }
- if( ( ! v_mod_start_dn.empty() ) && ( ! v_down_mod_start_cost.empty() ) )
-  for( Index t = 0 ; t < f_time_horizon ; ++t ) {
-   v_obj_tail.push_back( v_down_mod_start_cost[ t ] );
-   vars.push_back( std::make_tuple( & v_mod_start_dn[ t ] ,
-                                    v_obj_tail.back() , 0.0 ) );
-   }
+ auto vars = objective_tail_terms();
+ f_obj_ntail = vars.size();
  if( ! vars.empty() )
   static_cast< DQuadFunction * >( objective.get_function() )->add_variables(
                                                 std::move( vars ) , eNoMod );
 
  }  // end( NuclearUnitBlock::generate_objective )
+
+/*--------------------------------------------------------------------------*/
+
+DQuadFunction::v_coeff_triple NuclearUnitBlock::objective_tail_terms( void )
+{
+ // the costs of the downward modulation steps, of the deep decreases and of
+ // the downward modulations, after all the Variable of the
+ // ThermalUnitBlock [see objective_tail()], in this order
+ DQuadFunction::v_coeff_triple vars;
+ auto section = [ & ]( std::vector< ColVariable > & x ,
+                       const std::vector< double > & cost ) {
+  if( ( ! x.empty() ) && ( ! cost.empty() ) )
+   for( Index t = 0 ; t < f_time_horizon ; ++t )
+    vars.push_back( std::make_tuple( & x[ t ] , cost[ t ] , 0.0 ) );
+  };
+ section( v_modulation_down , v_down_modulation_cost );
+ section( v_deep , v_deep_cost );
+ section( v_mod_start_dn , v_down_mod_start_cost );
+ return( vars );
+
+ }  // end( NuclearUnitBlock::objective_tail_terms )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2188,15 +2203,15 @@ NuclearUnitBlock::Index NuclearUnitBlock::mod_cost_pos( void ) const
 {
  const bool has_mod = ( ! v_modulation_down.empty() ) &&
                       ( ! v_down_modulation_cost.empty() );
- return( has_mod ? 0 : v_obj_tail.size() );
+ return( has_mod ? 0 : f_obj_ntail );
  }
 
 NuclearUnitBlock::Index NuclearUnitBlock::deep_cost_pos( void ) const
 {
  const bool has_deep = ( ! v_deep.empty() ) && ( ! v_deep_cost.empty() );
  if( ! has_deep )
-  return( v_obj_tail.size() );
- return( ( mod_cost_pos() < v_obj_tail.size() ) ? f_time_horizon : 0 );
+  return( f_obj_ntail );
+ return( ( mod_cost_pos() < f_obj_ntail ) ? f_time_horizon : 0 );
  }
 
 NuclearUnitBlock::Index NuclearUnitBlock::start_cost_pos( void ) const
@@ -2204,9 +2219,9 @@ NuclearUnitBlock::Index NuclearUnitBlock::start_cost_pos( void ) const
  const bool has_start = ( ! v_mod_start_dn.empty() ) &&
                         ( ! v_down_mod_start_cost.empty() );
  if( ! has_start )
-  return( v_obj_tail.size() );
- return( ( ( mod_cost_pos() < v_obj_tail.size() ) ? f_time_horizon : 0 ) +
-         ( ( deep_cost_pos() < v_obj_tail.size() ) ? f_time_horizon : 0 ) );
+  return( f_obj_ntail );
+ return( ( ( mod_cost_pos() < f_obj_ntail ) ? f_time_horizon : 0 ) +
+         ( ( deep_cost_pos() < f_obj_ntail ) ? f_time_horizon : 0 ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2299,20 +2314,15 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
   return;                                       // if nothing changes, return
 
  if( not_dry_run( issuePMod ) ) {
-  // change the physical representation, and with it the copy of the
-  // coefficients of the Objective [see objective_tail_change()]
+  // change the physical representation
   std::copy( values.begin() , values.begin() + sz , cost.begin() + rng.first );
-
-  if( pos < v_obj_tail.size() )
-   for( Index t = rng.first ; t < rng.second ; ++t )
-    v_obj_tail[ pos + t ] = cost[ t ];
   }
 
  if( not_dry_run( issueAMod ) && objective_generated() ) {
   // change the abstract representation
-  if( pos < v_obj_tail.size() ) {
+  if( pos < f_obj_ntail ) {
    auto * qf = static_cast< DQuadFunction * >( objective.get_function() );
-   const Index base = qf->get_num_active_var() - v_obj_tail.size() + pos;
+   const Index base = objective_tail_start() + pos;
    DQuadFunction::Vec_FunctionValue tmpv( sz );
    auto vit = values.begin();
    for( Index i = 0 ; i < sz ; ++i )
@@ -2377,22 +2387,17 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
   }
 
  if( not_dry_run( issuePMod ) ) {
-  // change the physical representation, and with it the copy of the
-  // coefficients of the Objective [see objective_tail_change()]
+  // change the physical representation
   auto vit = values.begin();
   for( auto t : subset )
    cost[ t ] = *( vit++ );
-
-  if( pos < v_obj_tail.size() )
-   for( auto t : subset )
-    v_obj_tail[ pos + t ] = cost[ t ];
   }
 
  if( not_dry_run( issueAMod ) && objective_generated() &&
-     ( pos < v_obj_tail.size() ) ) {
+     ( pos < f_obj_ntail ) ) {
   // change the abstract representation
   auto * qf = static_cast< DQuadFunction * >( objective.get_function() );
-  const Index base = qf->get_num_active_var() - v_obj_tail.size() + pos;
+  const Index base = objective_tail_start() + pos;
   Subset tmps( subset.size() );
   for( Index i = 0 ; i < subset.size() ; ++i )
    tmps[ i ] = subset[ i ] + base;
@@ -2423,7 +2428,7 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
  // change of them is folded into those costs, so that the physical
  // representation follows the abstract one and the Solver that reads the
  // former, i.e., the DP one, hears of it
- const Index base = qf->get_num_active_var() - v_obj_tail.size();
+ const Index base = objective_tail_start();
 
  for( Index i = first ; i < last ; ++i )
   if( qf->get_quadratic_coefficient( base + i ) != 0 )
@@ -2452,133 +2457,15 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
   };
 
  // the three sections [see start_cost_pos()]
- if( mod_cost_pos() < v_obj_tail.size() )
+ if( mod_cost_pos() < f_obj_ntail )
   section( mod_cost_pos() , & NuclearUnitBlock::set_down_modulation_costs );
- if( deep_cost_pos() < v_obj_tail.size() )
+ if( deep_cost_pos() < f_obj_ntail )
   section( deep_cost_pos() , & NuclearUnitBlock::set_deep_decrease_costs );
- if( start_cost_pos() < v_obj_tail.size() )
+ if( start_cost_pos() < f_obj_ntail )
   section( start_cost_pos() ,
            & NuclearUnitBlock::set_down_modulation_start_costs );
 
  }  // end( NuclearUnitBlock::objective_tail_change )
-
-/*--------------------------------------------------------------------------*/
-
-bool NuclearUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
-{
- // retrieve the tolerance and the type of violation
- double tol = DefaultFeasTol;
- bool rel_viol = true;
-
- // try to extract, from "c", the parameters that determine feasibility.
- // if it succeeds, it sets the values of the parameters and returns
- // true; otherwise, it returns false
- auto extract_parameters = [ & tol , & rel_viol ]( Configuration * c )
-  -> bool {
-  if( auto tc = dynamic_cast< SimpleConfiguration< double > * >( c ) ) {
-   tol = tc->f_value;
-   return( true );
-   }
-  if( auto tc = dynamic_cast< SimpleConfiguration<
-                                    std::pair< double , int > > * >( c ) ) {
-   tol = tc->f_value.first;
-   rel_viol = tc->f_value.second;
-   return( true );
-   }
-  return( false );
-  };
-
- if( ( ! extract_parameters( fsbc ) ) && f_BlockConfig )
-  // if the given Configuration is not valid, try the one from the BlockConfig
-  extract_parameters( f_BlockConfig->f_is_feasible_Configuration );
-
- return( ThermalUnitBlock::is_feasible( useabstract , fsbc )
-   // Variable
-   && ColVariable::is_feasible( v_modulation , tol )
-   // Constraints
-   && RowConstraint::is_feasible( Modulation_RampUp_Constraints , tol ,
-                                  rel_viol )
-   && RowConstraint::is_feasible( Modulation_RampDown_Constraints , tol ,
-                                  rel_viol )
-   && RowConstraint::is_feasible( NoDownModulation , tol , rel_viol )
-   && RowConstraint::is_feasible( NoStartUpModulation , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationConst , tol , rel_viol )
-   && ColVariable::is_feasible( v_modulation_down , tol )
-   && ColVariable::is_feasible( v_modulation_start , tol )
-   && ColVariable::is_feasible( v_deep , tol )
-   && ColVariable::is_feasible( v_deep_drop , tol )
-   && ColVariable::is_feasible( v_deep_low , tol )
-   && RowConstraint::is_feasible( DownModulationLink , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationSameDirection , tol , rel_viol )
-   && RowConstraint::is_feasible( Modulation_FullRampUp , tol , rel_viol )
-   && RowConstraint::is_feasible( Modulation_FullRampDown , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationStability , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationStartsApart , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationEndStarts , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationStepStarted , tol , rel_viol )
-   && RowConstraint::is_feasible( StartUpStability , tol , rel_viol )
-   && ColVariable::is_feasible( v_band , tol )
-   && ColVariable::is_feasible( v_modulation_end , tol )
-   && RowConstraint::is_feasible( BandChoice , tol , rel_viol )
-   && RowConstraint::is_feasible( BandPower , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationEndLink , tol , rel_viol )
-   && RowConstraint::is_feasible( BandKeep , tol , rel_viol )
-   && RowConstraint::is_feasible( BandMove , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationMaxLength , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationStartLink , tol , rel_viol )
-   && RowConstraint::is_feasible( ModulationsPerDayConst , tol , rel_viol )
-   && RowConstraint::is_feasible( StartUpsPerDayConst , tol , rel_viol )
-   && RowConstraint::is_feasible( DeepDecreasesPerDayConst , tol ,
-                                  rel_viol )
-   && RowConstraint::is_feasible( DeepLowConst , tol , rel_viol )
-   && RowConstraint::is_feasible( DeepDropConst , tol , rel_viol )
-   && RowConstraint::is_feasible( DeepLinkConst , tol , rel_viol )
-   && RowConstraint::is_feasible( DeepDownLink , tol , rel_viol )
-   && RowConstraint::is_feasible( DeepOnceConst , tol , rel_viol )
-   && RowConstraint::is_feasible( DeepBoundConst , tol , rel_viol )
-   && RowConstraint::is_feasible( Nuclear_cuts , tol , rel_viol )
-   && RowConstraint::is_feasible( v_form_rows , tol , rel_viol )
-   && ColVariable::is_feasible( v_mod_start_up , tol )
-   && ColVariable::is_feasible( v_mod_start_dn , tol )
-   && ColVariable::is_feasible( v_mod_end_up , tol )
-   && ColVariable::is_feasible( v_mod_end_dn , tol )
-   && ColVariable::is_feasible( v_stable_move , tol )
-   && ColVariable::is_feasible( v_last_up , tol )
-   && ColVariable::is_feasible( v_last_dn , tol )
-   && ColVariable::is_feasible( v_start_power , tol )
-   && ColVariable::is_feasible( v_stop_power , tol )
-   && ColVariable::is_feasible( v_full_deep , tol )
-   && ColVariable::is_feasible( v_full_nodeep , tol )
-   && ColVariable::is_feasible( v_last_deep , tol )
-   && ColVariable::is_feasible( v_last_high , tol )
-   && ColVariable::is_feasible( v_last_small , tol )
-   && ColVariable::is_feasible( v_xi_deep , tol )
-   && ColVariable::is_feasible( v_xi_high , tol )
-   && ColVariable::is_feasible( v_xi_small , tol )
-   && ColVariable::is_feasible( v_run , tol )
-   && ColVariable::is_feasible( v_band_cfg , tol )
-   && ColVariable::is_feasible( v_band_up , tol )
-   && ColVariable::is_feasible( v_band_dn , tol )
-   && ColVariable::is_feasible( v_band_su , tol )
-   && ColVariable::is_feasible( v_band_sd , tol )
-   && ColVariable::is_feasible( v_arc , tol )
-   && ColVariable::is_feasible( v_arc_land , tol )
-   && ColVariable::is_feasible( v_arc_dep , tol )
-   && ColVariable::is_feasible( v_ma_flow , tol )
-   && ColVariable::is_feasible( v_cp_mod_up , tol )
-   && ColVariable::is_feasible( v_cp_mod_dn , tol )
-   && ColVariable::is_feasible( v_cp_start_up , tol )
-   && ColVariable::is_feasible( v_cp_start_dn , tol )
-   && ColVariable::is_feasible( v_cp_end_up , tol )
-   && ColVariable::is_feasible( v_cp_end_dn , tol )
-   && ColVariable::is_feasible( v_cp_stable , tol )
-   && ColVariable::is_feasible( v_cp_last_up , tol )
-   && ColVariable::is_feasible( v_cp_last_dn , tol )
-   && ColVariable::is_feasible( v_cp_start_power , tol )
-   && ColVariable::is_feasible( v_cp_stop_power , tol )
-   );
-
- }  // end( NuclearUnitBlock::is_feasible )
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- Methods for handling Solution ----------------------*/
