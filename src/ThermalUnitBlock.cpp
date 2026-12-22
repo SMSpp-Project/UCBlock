@@ -7217,10 +7217,12 @@ void ThermalUnitBlock::guts_of_add_Modification( p_Mod mod , ChnlName chnl )
 			    "changing anything but the fixed status is not "
 			    "supported" ) );
 
-  if( anyone_there_for( ThermalUnitBlockMod::changes_of(
-                         ThermalUnitBlockMod::eFixVars ) ) )
-   Block::add_Modification( std::make_shared< ThermalUnitBlockMod >(
-			     this , ThermalUnitBlockMod::eFixVars ) , chnl );
+  const int type = Variable::is_fixed( tmod->new_state() )
+		     ? ThermalUnitBlockMod::eFixVars
+		     : ThermalUnitBlockMod::eUnfixVars;
+  if( anyone_there_for( ThermalUnitBlockMod::changes_of( type ) ) )
+   Block::add_Modification(
+     std::make_shared< ThermalUnitBlockMod >( this , type ) , chnl );
   return;
  }
 

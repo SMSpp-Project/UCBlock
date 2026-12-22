@@ -4145,7 +4145,8 @@ class ThermalUnitBlockMod : public UnitBlockMod
   eSetSecSpResCost ,           ///< set secondary spinning reserve costs
   eSetReactiveLinT ,           ///< set reactive power linear term
   eSetInvCost ,                ///< set design (investment) cost
-  eFixVars ,                   ///< the fixed status of some Variable changed
+  eFixVars ,                   ///< some Variable was fixed
+  eUnfixVars ,                 ///< some Variable was unfixed
   eSetSUTC ,                   ///< set the costs of the start-up tiers
   eTUBModLastParam   ///< first allowed parameter value for derived classes
   /**< Convenience value to easily allow derived classes to extend the set of
@@ -4179,7 +4180,9 @@ class ThermalUnitBlockMod : public UnitBlockMod
    case( eSetSUTC ):
     return( ePhysObj );
    case( eFixVars ):
-    return( ePhysVars );
+    return( eModPhys | eModVarData | eRegnShrink );
+   case( eUnfixVars ):
+    return( eModPhys | eModVarData | eRegnGrow );
    default:
     return( UnitBlockMod::changes_of( type ) );
    }
@@ -4252,7 +4255,10 @@ class ThermalUnitBlockMod : public UnitBlockMod
     output << "Set design (investment) cost";
     break;
    case( eFixVars ):
-    output << "Changed fixed status of some Variable";
+    output << "Fixed some Variable";
+    break;
+   case( eUnfixVars ):
+    output << "Unfixed some Variable";
     break;
    case( eSetSUTC ):
     output << "Set start-up tier costs";
