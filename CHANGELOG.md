@@ -12,9 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The bits 2, 3 and 4 of the `Configuration` of the `Objective` of
   `NuclearUnitBlock` put the terms of the costs of the downward steps, of
   the deep decreases and of the starts of the downward modulations in it,
-  with cost 0, also for a unit with no such cost, as the bits 0 and 1 do
-  for the reserves, so that a decomposition whose linking rows have these
-  variables finds their coefficients there.
+  with coefficient 0, also for a unit with no such cost, as the bits 0 and
+  1 do for the reserves, so that a decomposition whose linking rows have
+  these variables finds their coefficients there; the cost stays absent in
+  the data, its getter and `serialize()` until a nonzero value, through the
+  `Objective` or by its setter, gives it, and the dynamic programs, whose
+  labels dominate each other differently with a cost of the starts of the
+  downward modulations, load the rules again when it is given.
 - `ThermalUnitBlock::get_number_tier_variables()` and `get_tier_variable()`
   give the `Variable` that pay the start-up tiers.
 
@@ -365,6 +369,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - PBeFS at the commit `f2c68a0` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
+- `ThermalUnitExtDPSolver` keeps the values of the off layers of the
+  start-up tiers for the last two instants only, each start-up keeping in
+  its link the shut-down its off state comes from: memory `O( L_r E )`
+  instead of `O( n L_r E )`, the same values and states (a nuclear unit of
+  2976 periods with 49 layers uses 182 MB instead of 203 MB).
+- The dynamic programs drop the trailing off layers whose tier costs as
+  the last one (all but one with a single tier), the last layer standing
+  for every longer off run, and 3bin and T have no matching variables with
+  a single tier, whose coefficients were 0.
+- The economic dispatches with labels of `ThermalUnitDPSolver` (the
+  `NuclearUnitDPSolver`) dominate the states with the offset of the cost
+  of the starts of the downward modulations, as `ThermalUnitExtDPSolver`
+  does, and are stopped by the bound of `intBoundPrune` as those without
+  labels, the bound of the rest of a run taking the least value of the off
+  nodes of all the labels.
+- The magnitude of the costs that the tolerances of the bounds of the
+  dynamic programs are measured on is one method of
+  `ThermalUnitDPSolverBase` (`cost_scale()`, `switch_cost_scale()`), and
+  whether a downward step may be a deep decrease one of `NuclearRules`
+  (`may_be_deep()`), which the dynamic programs and the split of the
+  formulations of the rules share; the bounding pass of
+  `ThermalUnitDPSolver` computes the least cost of a start-up once per
+  instant.
+
 - F3a and F4 of `NuclearUnitBlock` do not write `m^-_t <= m_t`, which
   `s^+_t <= m^+_t` and the runs imply: as many rows less, the same
   relaxation.
@@ -984,6 +1012,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   derivative was 0. A Bundle on an `InvestmentBlock` whose first trial
   point had 1e-10 copies of a unit stopped there, with no investment.
 
+- A change through the `Objective` with a quadratic coefficient of a
+  `Variable` of the costs of the rules of `NuclearUnitBlock`, or with a
+  coefficient of the deviation from the reference schedule other than 1,
+  or with one of a `Variable` that is not in the `Objective`, is refused
+  before any of its sections is folded into the data, and the `Objective` is
+  given back the coefficients of the physical representation: before, the
+  sections before it were taken, with their `Modification`, while the
+  `Objective` kept the refused coefficients.
+- `ThermalUnitBlock::set_startup_costs()` in a dry run of the physical
+  representation leaves the start-up costs as they are also when they are
+  absent, where before it wrote them as zeros.
+- The `Modification` of the initial up/down time of `ThermalUnitBlock`
+  (`ThermalUnitBlockMod::eSetInitUD`) also concerns the `Objective`, whose
+  coefficients of the start-up tiers it changes.
 - In 3bin and T a change of the costs of the start-up tiers through the
   `Objective` with coefficients that are not integer is taken: the
   coefficient of each `Variable` of a tier was compared with the cost of
@@ -995,7 +1037,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Modification`, which before kept their change while the data and the
   `Solver` did not have it.
 - `ThermalUnitBlock::is_feasible()` checks every group of `Variable` and of
-  rows of the `Block`, those of a derived class included: that of
+  rows of the `Block`, the `BoxConstraint` included, and those of a derived
+  class: that of
   `NuclearUnitBlock`, which listed them by hand, left out the start-ups per
   week, the starts of the downward modulations and the deep decreases done
   in a modulation, so that a schedule violating them was feasible.
@@ -1006,8 +1049,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gave them, where before the costs of the rules were read from the end of
   the `Objective`, hence from the wrong `Variable`; a change of the
   coefficients of the appended ones is left to the abstract representation,
-  and the dynamic programs, which could not price them, refuse them by
-  `std::logic_error`, where before they ignored them.
+  and the dynamic programs, which could not price them, refuse to run by
+  `std::logic_error` as long as the `Objective` has them, whether they were
+  appended before or after the `Solver` was registered, and run again once
+  they are removed, where before they ignored them.
 - `ThermalUnitBlockSolution` saves the `Variable` that pay the start-up
   tiers, as it does the start-up indicators, so that a fractional point
   written back has them; the tiers and the path of the arc formulations are

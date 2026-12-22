@@ -1747,13 +1747,14 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * each of the three sums being there only if the corresponding cost is
  * given (and the variables exist), \f$ s^-_t \f$ being the start of a
  * downward modulation [see generate_abstract_variables()]; with no cost,
- * a sum whose variables exist is there with cost 0 if the int of the
- * Configuration of the Objective [see ThermalUnitBlock::objective_bits()]
+ * a sum whose variables exist is there with coefficients 0 if the int of
+ * the Configuration of the Objective [see ThermalUnitBlock::objective_bits()]
  * has bit 2 (the downward steps), 3 (the deep decreases) or 4 (the starts
  * of the downward modulations), as bits 0 and 1 do for the reserves, so
  * that a decomposition whose linking rows have these variables finds
- * their coefficients there. The corresponding Variable are
- * appended after all those of the ThermalUnitBlock [see
+ * their coefficients there; the cost stays absent in the data, and in
+ * serialize(), until a nonzero coefficient gives it. The corresponding
+ * Variable are appended after all those of the ThermalUnitBlock [see
  * ThermalUnitBlock::objective_tail()], in this order. Their coefficients
  * are changed by set_down_modulation_costs() and set_deep_decrease_costs(),
  * or via the abstract representation, in which case the new linear
@@ -2205,14 +2206,16 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /*--------------------------------------------------------------------------*/
  /// changes the cost of a downward modulation step
  /** Changes the cost the unit pays for a downward modulation step at each
-  * instant of \p rng. Only a unit loaded with a nonzero DownModulationCost
-  * has this cost, and the Objective the corresponding term [see
-  * generate_objective()]: for a unit that pays nothing (DownModulationCost
-  * absent or all 0) the cost can only stay 0, as for set_shutdown_costs(),
-  * hence a nonzero value throws std::logic_error and changes nothing, while
-  * values all 0 change nothing. Each new value has to be
-  * nonnegative, otherwise std::invalid_argument (a std::logic_error) is
-  * thrown and nothing changes [see check_rule_costs()]; a change of the
+  * instant of \p rng. The Objective has the corresponding term if the unit
+  * is loaded with a nonzero DownModulationCost or if its Configuration asks
+  * for it [see generate_objective()]: in the latter case the cost is absent
+  * (get_down_modulation_cost() is empty) until a nonzero value gives it,
+  * 0 at the other instants. Without the term the cost can only stay 0, as
+  * for set_shutdown_costs(), hence a nonzero value throws std::logic_error
+  * and changes nothing, while values all 0 change nothing. Each new value
+  * has to be nonnegative, otherwise std::invalid_argument (a
+  * std::logic_error) is thrown and nothing changes [see
+  * check_rule_costs()]; a change of the
   * coefficient through the Objective [see objective_tail_change()] is
   * folded in whatever its sign. */
 
@@ -2573,7 +2576,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// folds a change of the appended coefficients into the costs they come
  /// from [see set_down_modulation_costs()], whatever their sign [see
  /// check_rule_costs()], issuing their Modification by \p par; a quadratic
- /// term is refused by std::invalid_argument
+ /// term has been refused by ThermalUnitBlock::handle_objective_change()
  void objective_tail_change( const DQuadFunction * qf , Index first ,
                              Index last , ModParam par ) override;
 
@@ -2637,12 +2640,14 @@ class NuclearUnitBlock : public ThermalUnitBlock
  static void check_rule_costs( MF_dbl_sp values , Index n ,
                                const std::string & who );
 
- /// throws std::logic_error, beginning with \p who, if one of the first
- /// \p n \p values is not 0: a cost of the rules that the unit does not
- /// have can only stay 0
+ /// for a cost of the rules that the unit does not have: true if the first
+ /// \p n \p values are all 0, which changes nothing; false if the
+ /// Objective has the term [see generate_objective()], at the position
+ /// \p pos of its tail, which the cost is then given; std::logic_error,
+ /// beginning with \p who, otherwise, the cost having to stay 0
 
- void no_rule_cost( MF_dbl_sp values , Index n ,
-                    const std::string & who ) const;
+ bool absent_rule_cost( MF_dbl_sp values , Index n , Index pos ,
+                        const std::string & who ) const;
 
  /// the position of the costs of the downward steps in the tail of the
  /// Objective, f_obj_ntail if the unit has no such term
@@ -2756,6 +2761,17 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  /// the number of Variable appended to the Objective
  Index f_obj_ntail = 0;
+
+ /// true if the Objective has the term of the costs of the downward steps
+ /// [see generate_objective()]
+ bool f_mod_cost_in_obj = false;
+
+ /// true if the Objective has the term of the costs of the deep decreases
+ bool f_deep_cost_in_obj = false;
+
+ /// true if the Objective has the term of the costs of the starts of the
+ /// downward modulations
+ bool f_start_cost_in_obj = false;
 
  /// true if the operating rules use their tight rows [see TightRules]
  bool f_tight_rules = false;

@@ -1125,8 +1125,10 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
                               ( f_InitUpDownTime <= 0 ) &&
                               ( v_Y_minus[ j ].first == 0 ) } );
 
- const Index LS = v_StartUpTierDelay.empty() ? 0
-                                             : v_StartUpTierDelay.back();
+ // a single tier is all on the start-up variables, with no Variable of
+ // its own
+ const Index LS = ( v_StartUpTierDelay.size() < 2 ) ? 0
+                  : Index( v_StartUpTierDelay.back() );
  if( f_su_fold && ( LS > f_MinDownTime ) ) {
   const Index S = v_StartUpTierDelay.size();
   for( Index t = init_t ; t < f_time_horizon ; ++t )
@@ -5097,9 +5099,10 @@ bool ThermalUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
  if( ! UnitBlock::is_feasible( useabstract ) )
   return( false );
 
- // every group of Variable and of FRowConstraint of the Block, those of a
- // derived class included, so that no group can be left out; a
- // ZOConstraint is checked on its Variable
+ // every group of Variable and of RowConstraint of the Block, those of a
+ // derived class included, so that no group can be left out: the
+ // FRowConstraint by their own type, the others (the BoxConstraint) as
+ // RowConstraint; a ZOConstraint is checked on its Variable
  bool ok = design.is_feasible( tol );
  for_each_variable_group( [ & ]( const BaseGroup & g ) {
   if( ok )
@@ -5108,8 +5111,12 @@ bool ThermalUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
     } );
   } );
  for_each_constraint_group( [ & ]( const BaseGroup & g ) {
-  if( ok )
-   g.for_each_as< FRowConstraint >( [ & ]( FRowConstraint & c ) {
+  if( ! ok )
+   return;
+  if( ! g.for_each_as< FRowConstraint >( [ & ]( FRowConstraint & c ) {
+	ok = ok && RowConstraint::is_feasible( c , tol , rel_viol );
+	} ) )
+   g.for_each_as< RowConstraint >( [ & ]( RowConstraint & c ) {
     ok = ok && RowConstraint::is_feasible( c , tol , rel_viol );
     } );
   } );
@@ -6023,25 +6030,23 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
   throw( std::invalid_argument( "ThermalUnitBlock::set_startup_costs: "
                                 "the span is shorter than the Subset" ) );
 
- if( v_StartUpCost.empty() ) {
-  if( std::all_of( values.begin() ,
-                   values.begin() + subset.size() ,
-                   []( double cst ) { return( cst == 0 ); } ) )
-   return;
-
-  v_StartUpCost.assign( f_time_horizon , 0 );
- }
+ // absent costs are 0, and are given only if a nonzero one is set (not
+ // in a dry run)
+ const bool fill = v_StartUpCost.empty();
+ if( fill && std::all_of( values.begin() , values.begin() + subset.size() ,
+                          []( double cst ) { return( cst == 0 ); } ) )
+  return;
 
  std::vector< double > sorted;  // the values in the order of the subset
  if( ! ordered )
   sort_by_index( subset , values , sorted );
 
- if( subset.back() >= v_StartUpCost.size() )
+ if( subset.back() >= f_time_horizon )
   throw( std::invalid_argument(
    "ThermalUnitBlock::set_startup_costs: invalid index in subset." ) );
 
- if( identical( v_StartUpCost , subset , values ) )  // if nothing changes
-  return;                                                 // return
+ if( ( ! fill ) && identical( v_StartUpCost , subset , values ) )
+  return;                                       // if nothing changes, return
 
  // the order of the variables in the Objective Function is:
  //
@@ -6056,9 +6061,12 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
   throw( std::invalid_argument(
   "ThermalUnitBlock::set_startup_costs: invalid starting index in subset." ) );
 
- if( not_dry_run( issuePMod ) )
+ if( not_dry_run( issuePMod ) ) {
   // Change the physical representation
+  if( fill )
+   v_StartUpCost.assign( f_time_horizon , 0 );
   assign( v_StartUpCost , subset , values );
+  }
 
  if( not_dry_run( issueAMod ) && objective_generated() ) {
   // Change the abstract representation
@@ -6100,18 +6108,16 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
                                 "the span is shorter than the Range" ) );
 
  c_Index sz = rng.second - rng.first;
- if( v_StartUpCost.empty() ) {
-  if( std::all_of( values.begin() ,
-                   values.begin() + sz ,
-                   []( double cst ) { return( cst == 0 ); } ) )
-   return;
-
-  v_StartUpCost.assign( f_time_horizon , 0 );
- }
+ // absent costs are 0, and are given only if a nonzero one is set (not in
+ // a dry run)
+ const bool fill = v_StartUpCost.empty();
+ if( fill && std::all_of( values.begin() , values.begin() + sz ,
+                          []( double cst ) { return( cst == 0 ); } ) )
+  return;
 
  // If nothing changes, return
- if( std::equal( values.begin() , values.begin() + sz ,
-                 v_StartUpCost.begin() + rng.first ) )
+ if( ( ! fill ) && std::equal( values.begin() , values.begin() + sz ,
+                               v_StartUpCost.begin() + rng.first ) )
   return;
 
  // the order of the variables in the Objective Function is:
@@ -6127,11 +6133,14 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
   throw( std::invalid_argument( "ThermalUnitBlock::set_startup_costs: invalid"
                                 " starting index in range." ) );
 
- if( not_dry_run( issuePMod ) )
+ if( not_dry_run( issuePMod ) ) {
   // Change the physical representation
+  if( fill )
+   v_StartUpCost.assign( f_time_horizon , 0 );
   std::copy( values.begin() ,
              values.begin() + sz ,
              v_StartUpCost.begin() + rng.first );
+  }
 
  if( not_dry_run( issueAMod ) && objective_generated() ) {
   // Change the abstract representation
@@ -8238,6 +8247,42 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
   return( qf->get_quadratic_coefficient( i ) );
   };
 
+ // the changes that are refused, each of them before any section of the
+ // Modification is folded into the data, the Objective being given back the
+ // coefficients of the physical representation [see restore_objective()]:
+ // a quadratic coefficient of a Variable appended by a derived class [see
+ // objective_tail()], a coefficient of the deviation from the reference
+ // schedule that is not 1, and that of a Variable that is not in the
+ // Objective; those of the tiers are checked by tier_objective_costs()
+ const Index ntub_all = f_obj_ntub + objective_tail();
+ const Index dev_start = 3 * th - init_t + shut_down_offset();
+ const Index dev_end = dev_start + ( v_RefSchedule.empty() ? 0 : th );
+ const Index react_start = f_obj_ntub - ( ( f_InvestmentCost != 0 ) ? 1 : 0 )
+                           - v_tier_terms.size() - ( f_reactive_power ? th
+                                                                      : 0 );
+ const Index none_start = ( AR & PCuts ) ? react_start : cut_section_start();
+ auto refuse = [ & ]( const std::string & why ) {
+  restore_objective();
+  throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: " +
+                                why ) );
+  };
+ auto check = [ & ]( Index i ) {
+  if( i >= ntub_all )
+   return;  // appended by others
+  if( i >= f_obj_ntub ) {
+   if( qcoef( i ) != 0 )
+    refuse( "the Variable appended by a derived class have no quadratic "
+            "term" );
+   return;
+   }
+  if( ( i >= dev_start ) && ( i < dev_end ) &&
+      ( ( coef( i ) != 1 ) || ( qcoef( i ) != 0 ) ) )
+   refuse( "the coefficients of the schedule-deviation variables cannot "
+           "change" );
+  if( ( i >= none_start ) && ( i < react_start ) )
+   refuse( "the cost of a Variable that is not in the Objective changes" );
+  };
+
  // C05FunctionModLinRngd / DQuadFunctionModRngd - - - - - - - - - - - - - - -
  // split the Modification in up to 5 physical Modification by calling the
  // appropriate set_*() methods (ranged version) for those among startup,
@@ -8269,6 +8314,8 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    throw( std::invalid_argument(
 		  "ThermalUnitBlock::add_Modification: invalid Range [" +
 		  std::to_string( l ) + ", " + std::to_string( r ) + ")" ) );
+  for( Index i = l ; i < std::min( r , ntub_all ) ; ++i )
+   check( i );
 
   // the Variable appended by a derived class [see objective_tail()] follow
   // those of the ThermalUnitBlock: peel off a change to them, and route it
@@ -8434,16 +8481,10 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    gr += th;
 
    if( l < gr ) {
-    // their coefficient is 1: a Modification whose range
-    // crosses this section is fine as long as it leaves it there, which is
-    // what a restore of the original costs does
+    // their coefficient is 1, as check() has seen: a Modification whose
+    // range crosses this section is fine as long as it leaves it there,
+    // which is what a restore of the original costs does
     Index r2 = std::min( r , gr );
-    for( Index i = l ; i < r2 ; ++i )
-     if( ( qf->get_linear_coefficient( i ) != 1 ) ||
-	 ( with_quad && ( qf->get_quadratic_coefficient( i ) != 0 ) ) )
-      throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: the "
-       "coefficients of the schedule-deviation variables cannot change" ) );
-
     l = r2;
     if( l == r )
      return;
@@ -8580,6 +8621,8 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
   if( sbs->back() >= qf->get_num_active_var() )
    throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: "
 				 "invalid Subset" ) );
+  for( auto i : *sbs )
+   check( i );
 
   // the Variable appended by a derived class, the design variable and the
   // Variable of the tiers, the latter checked first, those appended by
@@ -8771,13 +8814,7 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
     auto r = l;
     for( ++r ; ( r != sbs->end() ) && ( *r < gr ) ; )
      ++r;
-    while( l != r ) {
-     if( ( qf->get_linear_coefficient( *l ) != 1 ) ||
-	 ( with_quad && ( qf->get_quadratic_coefficient( *l ) != 0 ) ) )
-      throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: the "
-       "coefficients of the schedule-deviation variables cannot change" ) );
-     ++l;
-     }
+    l = r;
     if( r == sbs->end() )
      return;
     }

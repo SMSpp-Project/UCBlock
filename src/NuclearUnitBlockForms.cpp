@@ -396,7 +396,8 @@ void NuclearUnitBlock::generate_form_variables( void )
   if( has_deep_decrease() && ( ! f_deep_f1 ) ) {
    const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
    for( Index t = t0 ; t < T ; ++t )
-    if( v_deep_gradient[ t ] + NuclearRules::Eps < v_DeltaRampDown[ t ] )
+    if( NuclearRules::may_be_deep( v_DeltaRampDown[ t ] ,
+                                   v_deep_gradient[ t ] ) )
      v_split_t.push_back( t );
    const Index ns = v_split_t.size();
    // only the large last steps above the threshold are binary: the rows

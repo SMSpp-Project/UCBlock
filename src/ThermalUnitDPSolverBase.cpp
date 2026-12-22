@@ -203,6 +203,11 @@ void ThermalUnitDPSolverBase::load_start_up_tiers( void )
  su_layer_cost.resize( Lr );
  for( Index l = 0 ; l < Lr ; ++l )
   su_layer_cost[ l ] = b->start_up_tier_cost( mdt + l );
+ // the trailing costs equal to the last one are those of the longer runs,
+ // which the last layer stands for anyway
+ while( ( su_layer_cost.size() > 1 ) &&
+        ( su_layer_cost[ su_layer_cost.size() - 2 ] == su_layer_cost.back() ) )
+  su_layer_cost.pop_back();
 
  }  // end( ThermalUnitDPSolverBase::load_start_up_tiers )
 
@@ -3097,6 +3102,21 @@ void ThermalUnitDPSolverBase::process_modifications( void )
  if( reload )
   load_parameters();
 
+ // Variable in the Objective of the unit other than its own, e.g., those
+ // that a LagBFunction adds for a relaxed row, have no counterpart in the
+ // data the DP reads, hence it could not price them: the DP refuses to run
+ // as long as they are there, whether they came before or after the Solver
+ // was registered, and runs again once they are removed
+ auto b = static_cast< ThermalUnitBlock * >( f_Block );
+ if( b && b->get_objective() ) {
+  const auto of = static_cast< FRealObjective * >( b->get_objective()
+                                                   )->get_function();
+  if( of && ( of->get_num_active_var() != b->objective_size() ) )
+   throw( std::logic_error( classname() + "::process_modifications: the "
+                            "Objective of the unit has Variable that the "
+                            "unit does not price" ) );
+  }
+
  }  // end( ThermalUnitDPSolverBase::process_modifications )
 
 /*--------------------------------------------------------------------------*/
@@ -3231,17 +3251,8 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
 
   }  // end( ThermalUnitBlockMod )
 
- // Variable added to (or removed from) the Objective by others, e.g., by a
- // LagBFunction those of a relaxed row that are not in it: they have no
- // counterpart in the data the DP reads, hence it could not price them
- if( const auto fmv = memo_cast< FunctionModVars * >( mod ) )
-  if( f_Block->get_objective() &&
-      ( fmv->function() == static_cast< FRealObjective * >(
-                            f_Block->get_objective() )->get_function() ) )
-   throw( std::logic_error( "ThermalUnitDPSolverBase::"
-                            "process_modifications: Variable that the unit "
-                            "does not price are added to or removed from its "
-                            "Objective" ) );
+ // Variable added to (or removed from) the Objective by others leave the
+ // data alone: process_modifications() refuses to run while they are there
 
  return( false );  // any other Modification: I assume it's harmless
 

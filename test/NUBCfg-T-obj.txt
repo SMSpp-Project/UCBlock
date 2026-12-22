@@ -2,8 +2,8 @@
 # - - - - - - - - - - - - - - NUBCfg-T-obj.txt  - - - - - - - - - - - - - - -
 #
 # The BlockConfig of a NuclearUnitBlock that selects the T formulation with
-# the default formulation of the operating rules and asks the Objective for
-# the terms of the costs of the rules also where the unit has no such cost
+# the formulation F2 of the operating rules and asks the Objective for the
+# terms of the costs of the rules also where the unit has no such cost
 # (bits 2, 3 and 4 of the Configuration of the Objective).
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -39,7 +39,7 @@ BlockConfig # exact type of the Configuration object
 # rows of the stability, +2097152 the perspective cuts on the cases of the
 # move, +4194304 the starts and the ends of the modulations continuous
 SimpleConfiguration<int>
-1
+513
 
 # dynamic_variables
 *  # [none]

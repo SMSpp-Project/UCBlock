@@ -101,6 +101,12 @@ class NuclearRules
  /// follow them, compare powers (MW)
  static constexpr double Eps = 1e-9;
 
+ /// true if a downward step of at most \p rd may be a deep decrease of
+ /// gradient \p grad, i.e., if \p rd exceeds \p grad by more than Eps
+ static bool may_be_deep( double rd , double grad ) {
+  return( grad + Eps < rd );
+  }
+
  /// the bits of the tag of a move [see on_moves()]: a modulation step
  static constexpr int TagStep = 1;
  static constexpr int TagDown = 2;   ///< a downward step
@@ -154,8 +160,9 @@ class NuclearRules
   }
 
  /// changes the modulation ramps to \p up and \p down, which the labels,
- /// their sizes and their dominations do not depend on: only the windows
- /// of the stable moves change, and whether one may be a deep decrease
+ /// their sizes and their dominations do not depend on: the windows of the
+ /// stable moves change, and whether one may be a deep decrease, hence the
+ /// canonical form of a label [see canon()], which reads the latter
  void set_mod_ramps( const std::vector< double > & up ,
                      const std::vector< double > & down ) {
   mod_ramp_up = up;
@@ -701,7 +708,7 @@ class NuclearRules
    if( ( ! agree( fix_mod , tag & TagStep ) ) ||
        ( ! agree( fix_down , tag & TagDown ) ) )
     return;
-   if( ( ! deep ) || deep_had || ( w_dn <= deep_grad[ t ] + Eps ) ) {
+   if( ( ! deep ) || deep_had || ( ! may_be_deep( w_dn , deep_grad[ t ] ) ) ) {
     mv.push_back( { on_code( to ) , w_up , w_dn , tcost( tag ) , lo , hi ,
                     tag } );
     return;

@@ -74,10 +74,11 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
    }
 
  if( auto tmod = memo_cast< NuclearUnitBlockMod * >( mod ) ) {
-  // the modulation ramps only change the windows of the stable moves, not
-  // the labels nor their dominations, which on_moves() reads while the
-  // solver runs: both solvers run again from scratch, the schedule of the
-  // previous run being no incumbent any more
+  // the modulation ramps only change the windows of the stable moves and
+  // whether one may be a deep decrease, hence the canonical form of the
+  // labels [see NuclearRules::set_mod_ramps()], not their dominations: both
+  // solvers run again from scratch, the schedule of the previous run being
+  // no incumbent any more
   auto b = static_cast< NuclearUnitBlock * >( f_Block );
   if( ( tmod->type() == NuclearUnitBlockMod::eSetModDP ) ||
       ( tmod->type() == NuclearUnitBlockMod::eSetModDM ) ) {
@@ -88,9 +89,17 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
    }
   // the costs of the downward steps, of the deep decreases and of the
   // downward modulations are costs of the moves, as those of the power are
-  // costs of the instants
+  // costs of the instants; one of the downward steps or of the downward
+  // modulations that the unit did not have, given through the Objective
+  // [see NuclearUnitBlock::generate_objective()], makes the direction of
+  // the modulations matter [see NuclearUnitBlock::has_modulation_direction()]
+  // and, the latter, changes how the labels dominate each other [see
+  // NuclearRules::label_dominance()]: everything is reloaded
   if( tmod->type() == NuclearUnitBlockMod::eSetModCost ) {
+   const bool was = f_rules.down_cost.empty();
    f_rules.down_cost = b->get_down_modulation_cost();
+   if( was != f_rules.down_cost.empty() )
+    return( true );
    this->invalidate( Algo::eCosts );
    return( false );
    }
@@ -106,7 +115,10 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
    return( false );
    }
   if( tmod->type() == NuclearUnitBlockMod::eSetModStartCost ) {
+   const bool was = f_rules.down_start_cost.empty();
    f_rules.down_start_cost = b->get_down_modulation_start_cost();
+   if( was != f_rules.down_start_cost.empty() )
+    return( true );
    this->invalidate( Algo::eCosts );
    return( false );
    }

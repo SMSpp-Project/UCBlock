@@ -781,8 +781,8 @@ class ThermalUnitBlock : public UnitBlock
   *   \f$ \vartheta_t \geq 0 \f$ ("teta_thermal"), \f$ t \in \mathcal{T} \f$,
   *   that replace \f$ ( p^{ac}_t )^2 \f$ in the Objective.
   *
-  * If the unit has start-up tiers with \f$ L_S > \tau^- \f$ (see the class
-  * documentation), the 3bin and T formulations also have, for every
+  * If the unit has at least two start-up tiers and \f$ L_S > \tau^- \f$ (see
+  * the class documentation), the 3bin and T formulations also have, for every
   * \f$ t \geq t_0 \f$, the matching variables \f$ \mu_{t' t} \geq 0 \f$
   * ("mu_su_thermal") of the shut-downs \f$ t' \geq t_0 \f$ with
   * \f$ \tau^- \leq t - t' < L_S \f$ and, if the unit is off before the
@@ -1623,9 +1623,9 @@ class ThermalUnitBlock : public UnitBlock
   *
   * All the groups of Variable and of Constraint of the Block are checked,
   * those that a derived class adds included. Every Constraint of this
-  * ThermalUnitBlock is a RowConstraint (a ZOConstraint being checked on its
-  * Variable) and its
-  * violation is given by either the relative (see RowConstraint::rel_viol())
+  * ThermalUnitBlock is a RowConstraint, a FRowConstraint or a BoxConstraint
+  * (a ZOConstraint being checked on its Variable), and its violation is
+  * given by either the relative (see RowConstraint::rel_viol())
   * or the absolute violation (see RowConstraint::abs_viol()), depending on
   * the Configuration that is provided.
   *
@@ -2213,12 +2213,22 @@ class ThermalUnitBlock : public UnitBlock
   * anything changes, and the Objective is given back the coefficients of
   * the physical representation, those of the other sections of the same
   * Modification included. In 3bin and T the result is empty also when no
-  * start-up can be shorter than the cold delay (\f$ L_S \le \tau^- \f$),
-  * which leaves no Variable of a tier, hence no change through the
-  * Objective. */
+  * start-up can be shorter than the cold delay (\f$ L_S \le \tau^- \f$)
+  * and with a single tier, which leave no Variable of a tier, hence no
+  * change through the Objective. */
 
  std::vector< std::pair< ColVariable * , double > > start_up_tier_objective(
                                   const std::vector< double > & kappa ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the number of Variable that generate_objective() puts in the Objective
+ /** Those of the ThermalUnitBlock and those appended by a derived class
+  * [see objective_tail()], 0 before generate_objective(); others (e.g., a
+  * LagBFunction) may add more after them. */
+
+ Index objective_size( void ) const {
+  return( f_obj_ntub + objective_tail() );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// returns the reference schedule of the unit, if it has one
@@ -3484,8 +3494,9 @@ class ThermalUnitBlock : public UnitBlock
   * objective_tail()], [ \p first , \p last ) being the positions, among
   * them, of the changed ones (a Subset change may not change all of those
   * in between), and \p par the ModParam of the physical Modification, on
-  * the channel of the change. The default throws, as the ThermalUnitBlock
-  * has no such Variable. */
+  * the channel of the change; a quadratic coefficient of them has been
+  * refused before anything changed. The default throws, as the
+  * ThermalUnitBlock has no such Variable. */
 
  virtual void objective_tail_change( const DQuadFunction * qf , Index first ,
                                      Index last , ModParam par ) {
@@ -4514,8 +4525,8 @@ class ThermalUnitBlockMod : public UnitBlockMod
    case( eSetInitP ):
    case( eSetAv ):
     return( ePhysCns );
-   case( eSetInitUD ):
-    return( ePhysCns | ePhysVars );
+   case( eSetInitUD ):   // also the coefficients of the start-up tiers
+    return( ePhysCns | ePhysVars | ePhysObj );
    case( eSetSUC ):
    case( eSetSDC ):
    case( eSetLinT ):

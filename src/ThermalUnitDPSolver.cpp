@@ -1489,9 +1489,6 @@ void ThermalUnitDPSolver::build_bounds( void )
  f_cf.assign( T + 1 , 0 );
  f_bscale = 0;
 
- // the largest cost of a start-up tier, which any start-up may add
- const double su_scale = max_abs_su_tier();
-
  const PQFun nodisc;
  PQFun G;
  for( Index t = 0 ; t < T ; ++t ) {
@@ -1506,15 +1503,8 @@ void ThermalUnitDPSolver::build_bounds( void )
   f_lbp[ t + 1 ] = f_lbp[ t ] + ( lb[ t ] < TUDPINF ? lb[ t ] : 0 );
   f_ninf[ t + 1 ] = f_ninf[ t ] + ( lb[ t ] < TUDPINF ? 0 : 1 );
 
-  const double P = std::max( std::abs( double( min_power[ t ] ) ) ,
-			     std::abs( double( max_power[ t ] ) ) );
-  f_bscale +=
-    std::abs( quad_term[ t ] ) * P * P + std::abs( linear_term[ t ] ) * P +
-    std::abs( c ) +
-    ( startup_costs.empty() ? 0 : std::abs( startup_costs[ t ] ) ) +
-    su_scale +
-    ( shutdown_costs.empty() ? 0 : std::abs( shutdown_costs[ t ] ) ) +
-    ( lb[ t ] < TUDPINF ? std::abs( lb[ t ] ) : 0 );
+  f_bscale += cost_scale( t ) + std::abs( c ) +
+              ( lb[ t ] < TUDPINF ? std::abs( lb[ t ] ) : 0 );
   }
 
  // the bound of the arcs: their fixed part, plus the least terms of the
@@ -1586,40 +1576,45 @@ void ThermalUnitDPSolver::build_bounds( void )
    if( lw && ( f_hoff[ k ] < TUDPINF ) && ( f_lwctg_off[ k ] < TUDPINF ) )
     f_hoff[ k ] = std::max( f_hoff[ k ] , f_lwctg_off[ k ] - f_lwctg_eps );
    }
+  // on at i by a start-up: the least cost of the instant plus W^on_i,
+  // which depends on i only
+  const double hi = std::min( max_power[ i ] , bound_on[ i ] );
+  const bool son = wb && ( min_power[ i ] <= max_power[ i ] ) &&
+                   ( hi >= min_power[ i ] );
+  PQFun G;
+  double m = TUDPINF;
+  if( son ) {
+   G = { { quad_term[ i ] , linear_term[ i ] , const_term[ i ] +
+           reactive_delta[ i ] , double( min_power[ i ] ) , hi } };
+   if( f_rewarded )
+    add_pwq( G , eff_disc_su[ i ] );
+   double a , b;
+   m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
+   }
   for( auto q : v_on_at[ i ] ) {
    double & hv = f_hon[ q ];
    hv = dist( v_on_nodes[ q ] , i );
-   if( ! wb )
+   if( ( ! son ) || ( hv >= TUDPINF ) )
     continue;
-   // on at i by a start-up: the least cost of the instant plus W^on_i
-   if( ( hv < TUDPINF ) && ( min_power[ i ] <= max_power[ i ] ) ) {
-    const double hi = std::min( max_power[ i ] , bound_on[ i ] );
-    if( hi >= min_power[ i ] ) {
-     PQFun G{ { quad_term[ i ] , linear_term[ i ] , const_term[ i ] +
-		reactive_delta[ i ] , double( min_power[ i ] ) , hi } };
-     if( f_rewarded )
-      add_pwq( G , eff_disc_su[ i ] );
-     double a , b;
-     const double m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
-     if( m < TUDPINF )
-      hv = std::max( hv , m - f_wctg_eps );
-     // and W^on_i of the label of the node, on its range
-     const auto & nd = v_on_nodes[ q ];
-     const PQFun & Wl = lw ? f_lwctg[ std::size_t( i ) * NL + nd.elab ]
-			   : G;
-     if( lw && ( ! Wl.empty() ) ) {
-      const double l2 = std::max( double( min_power[ i ] ) , nd.lo );
-      const double h2 = std::min( hi , nd.hi );
-      if( h2 >= l2 - 1e-12 ) {
-       PQFun G2 = G;
-       clamp_domain( G2 , l2 , std::max( l2 , h2 ) );
-       const double m2 = G2.empty() ? TUDPINF
-				    : min_sum( G2 , Wl , TUDPINF , a , b );
-       if( m2 < TUDPINF )
-	hv = std::max( hv , m2 - f_lwctg_eps );
-       }
-      }
-     }
+   if( m < TUDPINF )
+    hv = std::max( hv , m - f_wctg_eps );
+   // and W^on_i of the label of the node, on its range
+   const auto & nd = v_on_nodes[ q ];
+   if( ! lw )
+    continue;
+   const PQFun & Wl = f_lwctg[ std::size_t( i ) * NL + nd.elab ];
+   if( Wl.empty() )
+    continue;
+   const double l2 = std::max( double( min_power[ i ] ) , nd.lo );
+   const double h2 = std::min( hi , nd.hi );
+   if( h2 >= l2 - 1e-12 ) {
+    PQFun G2 = G;
+    clamp_domain( G2 , l2 , std::max( l2 , h2 ) );
+    double a , b;
+    const double m2 = G2.empty() ? TUDPINF
+                                 : min_sum( G2 , Wl , TUDPINF , a , b );
+    if( m2 < TUDPINF )
+     hv = std::max( hv , m2 - f_lwctg_eps );
     }
    }
   }
@@ -1633,11 +1628,13 @@ void ThermalUnitDPSolver::build_bounds( void )
   f_gb[ k ] = f_cf[ k + 1 ] + R;
   if( k == 0 )
    break;
-  // R for k - 1: the run either shuts down at k, or it is on at k
+  // R for k - 1: the run either shuts down at k, into any of the labels
+  // of the off nodes, or it is on at k
   double off = TUDPINF;
-  if( f_hoff[ k * E ] < TUDPINF )
-   off = f_hoff[ k * E ] +
-	 ( shutdown_costs.empty() ? 0 : shutdown_costs[ k ] );
+  for( Index e = 0 ; e < E ; ++e )
+   off = std::min( off , f_hoff[ k * E + e ] );
+  if( off < TUDPINF )
+   off += ( shutdown_costs.empty() ? 0 : shutdown_costs[ k ] );
   const double on = ( lb[ k ] < TUDPINF ) && ( R < TUDPINF )
 		      ? lb[ k ] + const_term[ k ] + reactive_delta[ k ] + R
 		      : TUDPINF;
@@ -3158,7 +3155,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
   // the states at the last instant of a recovery are kept as built, as
   // the closing runs are read from them
   if( ! ( keep && ( k == f_last ) ) )
-   prune();
+   prune( k );
   f_kept += f_nF.size();
   f_peak = std::max< unsigned long >( f_peak , f_nF.size() );
   for( auto & f : f_F )
@@ -3178,12 +3175,27 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
   f_steps = k - h + 1;
   };
 
+ // the bound of set_bound(): the sweep stops after k if the least value of
+ // the states at k plus the bound of the rest of the run exceeds the budget,
+ // the values of the states having the fixed costs of h , ... , k that the
+ // bound and the budget count apart [see build_bounds()]
+ auto bounded = [ & ]( Index k ) {
+  if( ( ! costs ) || ( ! f_bnd_g ) || ( k + 1 >= T ) || ( k >= f_last ) )
+   return( false );
+  double mn = TUDPINF;
+  for( const auto & F : f_F )
+   mn = std::min( mn , S->min_over( F , - TUDPINF , TUDPINF ).first );
+  return( mn - ( S->f_cf[ k + 1 ] - S->f_cf[ h ] ) + f_bnd_g[ k ] >
+          f_bnd_budget );
+  };
+
  f_nF.swap( f_F );
  f_nS.swap( f_S );
  advance( h );
 
  // the forward sweep k = h + 1 , ... , f_last- - - - - - - - - - - - - - - -
- for( Index k = h + 1 ; ( k <= f_last ) && ( ! f_F.empty() ) ; ++k ) {
+ for( Index k = h + 1 ; ( k <= f_last ) && ( ! f_F.empty() ) &&
+                        ( ! bounded( k - 1 ) ) ; ++k ) {
   for( std::size_t i = 0 ; i < f_F.size() ; ++i ) {
    f_mv.clear();
    S->on_moves( k , f_S[ i ].mv.lab , f_mv );
@@ -3206,11 +3218,10 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolver::LabelledEDSolver::prune( void )
+void ThermalUnitDPSolver::LabelledEDSolver::prune( Index k )
 {
  // the domination of ThermalUnitExtDPSolver [see prune_states()], all the
- // states having the same run-length, save that with an offset, which this
- // solver does not know the instant of
+ // states having the same run-length, with the offset of the instant
  auto S = f_solver;
  if( f_nF.size() < 2 )
   return;
@@ -3231,8 +3242,8 @@ void ThermalUnitDPSolver::LabelledEDSolver::prune( void )
 		  [ & ]( std::size_t i , std::pair< double , double > ) {
 		   f_nS.push_back( f_nS[ i ] ); } ,
 		  []( std::size_t , std::pair< double , double > ) {} ,
-		  f_ws , glob ? & f_ldom : nullptr , NL , 0.0 , TUEDPINF ,
-		  cnt );
+		  f_ws , glob ? & f_ldom : nullptr , NL , 0.0 ,
+		  S->label_offset( k ) , cnt );
 
  const auto & keep = f_ws.keep;
  std::size_t m = 0;

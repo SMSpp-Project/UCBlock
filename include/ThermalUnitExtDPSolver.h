@@ -44,14 +44,17 @@
  * with start-up tiers [see ThermalUnitBlock], whose start-up costs
  * \f$ \kappa_{s(d)} \f$ more after \f$ d \f$ instants off, has
  * \f$ L_r = \max\{ 1 , L - \tau^- + 1 \} \f$ off layers instead of one,
- * with \f$ L = \min\{ L_S , T - 1 + \max\{ - \tau_0 , 0 \} \} \f$ (no
- * start-up within the horizon is longer off) and \f$ \tau^- \geq 1 \f$
- * (ThermalUnitBlock takes a minimum down time 0 as 1):
+ * with \f$ L \f$ the least duration from which the cost of the tier does
+ * not change up to \f$ \min\{ L_S , T - 1 + \max\{ - \tau_0 , 0 \} \}
+ * \f$ (no start-up within the horizon is longer off), e.g., \f$ L_S \f$
+ * if the last two tiers cost differently, and \f$ \tau^- \f$ with a
+ * single tier, and \f$ \tau^- \geq 1 \f$ (ThermalUnitBlock takes a
+ * minimum down time 0 as 1) [see su_layer_cost]:
  * \f$ c^{rdy}_t( o ) \f$ is then \f$ c^{rdy}_t( o , l ) \f$, the schedule
  * being off since exactly \f$ \tau^- + l \f$ instants for
  * \f$ l < L_r - 1 \f$ and since at least \f$ L \f$ for
- * \f$ l = L_r - 1 \f$, which suffices since every longer run is in the cold
- * tier, or ends no start-up. A layer whose value is not less than that of
+ * \f$ l = L_r - 1 \f$, which suffices since every longer run costs the
+ * same tier, or ends no start-up. A layer whose value is not less than that of
  * a younger one with the same off-label is not carried to \f$ t + 1 \f$:
  * it ages as the younger one does, and its tiers cost no less.
  *
@@ -280,23 +283,30 @@
  *     \min\{ 0 , \underline{c}^{mv}_s \}
  * \f]
  * (\f$ + \infty \f$ if the commitment is fixed off at \f$ s \f$) and an
- * instant off costs 0. Let \f$ R_{T-1} = O_{T-1} = 0 \f$, \f$ O_s = 0 \f$
- * for \f$ s \geq T \f$ and, backwards for \f$ k = T - 2 , \ldots , 0 \f$,
+ * instant off costs 0. The value of being off at \f$ k \f$ is kept by the
+ * off layer \f$ l = 0 , \ldots , L_r - 1 \f$, the schedule being off since
+ * \f$ \tau^- + l \f$ instants, whose start-up at \f$ k + 1 \f$ pays the
+ * tier \f$ \kappa_l \f$ of that duration (su_layer_cost, 0 without tiers,
+ * where \f$ L_r = 1 \f$). Let \f$ R_{T-1} = O_{T-1}( l ) = 0 \f$,
+ * \f$ O_s( l ) = 0 \f$ for \f$ s \geq T \f$ and, backwards for
+ * \f$ k = T - 2 , \ldots , 0 \f$,
  * \f{align*}{
  *   R_k &= \min\bigl\{ \, \underline{c}^{on}_{k+1} + R_{k+1} \, , \;
- *     c^{sd}_{k+1} + O_{k+\tau^-} \, \bigr\} \, , \\
- *   O_k &= \min\Bigl\{ \, O_{k+1} \, , \; c^{su}_{k+1} + \sum_{ s = k + 1
- *     }^{ e } \underline{c}^{on}_s + R_e \, \Bigr\} \, , \quad
+ *     c^{sd}_{k+1} + O_{k+\tau^-}( 0 ) \, \bigr\} \, , \\
+ *   O_k( l ) &= \min\Bigl\{ \, O_{k+1}( \min\{ l + 1 , L_r - 1 \} ) \, ,
+ *     \; c^{su}_{k+1} + \kappa_l + \sum_{ s = k + 1 }^{ e }
+ *     \underline{c}^{on}_s + R_e \, \Bigr\} \, , \quad
  *     e = \min\{ k + \tau^+ , T - 1 \} \, ,
  * \f}
  * where the shut-down is \f$ + \infty \f$ if the commitment is fixed on at
  * one of \f$ k + 1 , \ldots , \min\{ k + \tau^- , T - 1 \} \f$, and so is
- * \f$ O_{k+1} \f$ in the minimum if it is fixed on at \f$ k + 1 \f$. Then
- * \f$ R_k \f$ is not larger than the cost of the instants after \f$ k \f$
- * of any schedule that is on at \f$ k \f$ and may shut down after
- * \f$ k \f$, and \f$ O_k \f$ than that of any schedule that is off at
- * \f$ k \f$ and may start up at \f$ k + 1 \f$, since the reward of the
- * reserves is not positive and not increasing in the band. A state
+ * the first term of \f$ O_k( l ) \f$ if it is fixed on at \f$ k + 1 \f$.
+ * Then \f$ R_k \f$ is not larger than the cost of the instants after
+ * \f$ k \f$ of any schedule that is on at \f$ k \f$ and may shut down
+ * after \f$ k \f$, and \f$ O_k( l ) \f$ than that of any schedule that is
+ * off at \f$ k \f$ in the layer \f$ l \f$ and may start up at
+ * \f$ k + 1 \f$, since the reward of the reserves is not positive and not
+ * increasing in the band. A state
  * \f$ ( \tau , \ell , F ) \f$ at \f$ t \f$ must stay on until its run
  * reaches \f$ \tau^+ \f$, hence the cost of its completion is at least
  * \f[
@@ -654,13 +664,18 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   *   \f$ t - 1 \f$, BAD for a start-up and for the states at
   *   \f$ t = 0 \f$;
   *
-  * - off : the off-state the unit started up from, for a start-up
-  *   (\f$ \tau = 1 \f$), i.e., \f$ l E + o \f$ for its layer \f$ l \f$
-  *   and its label \f$ o \f$, with \f$ E \f$ = off_labels();
+  * - off : for a start-up (\f$ \tau = 1 \f$), the label of the shut-down
+  *   that the off-state the unit started up from comes from (the label of
+  *   the initial state at \f$ t = 0 \f$);
   *
   * - move : the tag of the move that has been taken, -1 for a start-up;
   *
-  * - win_up, win_down : the window of that move. */
+  * - win_up, win_down : the window of that move;
+  *
+  * - pred : for a start-up at \f$ t > 0 \f$, the instant of that
+  *   shut-down, -1 if the off-state comes from the initial off trail, so
+  *   that the ready values of \f$ t - 1 \f$ need not be kept [see
+  *   c_off_ready]. */
 
  struct OnLink {
   Index lab;
@@ -669,6 +684,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   int move;
   double win_up;
   double win_down;
+  int pred = -1;
  };
 
  static constexpr std::size_t BAD = std::size_t( -1 );
@@ -858,11 +874,13 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  // the arrays indexed by time and off label are flat, entry t * E + e with
  // E = off_labels(), so that a unit with a single label keeps one value per
  // time instant; those of the ready values also by the off layer l, entry
- // ( t * Lr + l ) * E + e with Lr the size of su_layer_cost (1 without
+ // l * E + e of the slice of t with Lr the size of su_layer_cost (1 without
  // start-up tiers)
 
- /// c_off_ready[ ( t * Lr + l ) * E + e ] is \f$ c^{rdy}_t( o , l ) \f$,
- /// o = e, of the file comment
+ /// c_off_ready[ ( t mod 2 ) Lr E + l E + e ] is \f$ c^{rdy}_t( o , l )
+ /// \f$, o = e, of the file comment: the slices of the last two instants
+ /// only, the backward pass reading the shut-down of a restart from its
+ /// link [see OnLink]
  std::vector< double > c_off_ready;
 
  /// c_off_any[ t ] is \f$ c^{any}_t \f$ of the file comment
@@ -880,9 +898,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< double > v_shutdown_p;
  std::vector< OnLink > v_shutdown_link;
 
- /// the instant h of the shut-down that c_off_ready[ ( t * Lr + l ) * E + e ]
- /// comes from through the second set of (4), -1 if it is +INF or it comes
- /// from the initial off-trail, and the off-label of that shut-down
+ /// the instant h of the shut-down that each entry of c_off_ready comes
+ /// from through the second set of (4), -1 if it is +INF or it comes from
+ /// the initial off-trail, and the off-label of that shut-down
  std::vector< int > f_ready_pred;
  std::vector< Index > f_ready_lab;
 

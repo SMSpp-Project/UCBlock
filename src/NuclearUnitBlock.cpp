@@ -2087,20 +2087,21 @@ void NuclearUnitBlock::generate_objective( Configuration * objc )
  if( objective_generated() )
   return;
 
- // a term whose Variable exist enters the Objective also with no cost of
- // its own if the Configuration of the Objective asks for it (bit 2 the
+ // a term whose Variable exist enters the Objective if the unit has its
+ // cost or the Configuration of the Objective asks for it (bit 2 the
  // downward steps, bit 3 the deep decreases, bit 4 the starts of the
  // downward modulations [see ThermalUnitBlock::objective_bits()]), with
- // cost 0, so that a decomposition finds its coefficient there
+ // coefficient 0 where the cost is absent, which stays so in the data, as
+ // for the reserves, so that a decomposition finds its coefficient there
  const int objr = objective_bits( objc );
- auto ask = [ & ]( int bit , const std::vector< ColVariable > & vars ,
-                   std::vector< double > & cost ) {
-  if( ( objr & ( 1 << bit ) ) && ( ! vars.empty() ) && cost.empty() )
-   cost.assign( f_time_horizon , 0.0 );
+ auto in_obj = [ & ]( int bit , const std::vector< ColVariable > & vars ,
+                      const std::vector< double > & cost ) {
+  return( ( ! vars.empty() ) &&
+          ( ( ! cost.empty() ) || ( objr & ( 1 << bit ) ) ) );
   };
- ask( 2 , v_modulation_down , v_down_modulation_cost );
- ask( 3 , v_deep , v_deep_cost );
- ask( 4 , v_mod_start_dn , v_down_mod_start_cost );
+ f_mod_cost_in_obj = in_obj( 2 , v_modulation_down , v_down_modulation_cost );
+ f_deep_cost_in_obj = in_obj( 3 , v_deep , v_deep_cost );
+ f_start_cost_in_obj = in_obj( 4 , v_mod_start_dn , v_down_mod_start_cost );
 
  ThermalUnitBlock::generate_objective( objc );
 
@@ -2120,15 +2121,17 @@ DQuadFunction::v_coeff_triple NuclearUnitBlock::objective_tail_terms( void )
  // the downward modulations, after all the Variable of the
  // ThermalUnitBlock [see objective_tail()], in this order
  DQuadFunction::v_coeff_triple vars;
- auto section = [ & ]( std::vector< ColVariable > & x ,
+ auto section = [ & ]( bool in , std::vector< ColVariable > & x ,
                        const std::vector< double > & cost ) {
-  if( ( ! x.empty() ) && ( ! cost.empty() ) )
+  if( in )
    for( Index t = 0 ; t < f_time_horizon ; ++t )
-    vars.push_back( std::make_tuple( & x[ t ] , cost[ t ] , 0.0 ) );
+    vars.push_back( std::make_tuple( & x[ t ] ,
+                                     cost.empty() ? 0.0 : cost[ t ] ,
+                                     0.0 ) );
   };
- section( v_modulation_down , v_down_modulation_cost );
- section( v_deep , v_deep_cost );
- section( v_mod_start_dn , v_down_mod_start_cost );
+ section( f_mod_cost_in_obj , v_modulation_down , v_down_modulation_cost );
+ section( f_deep_cost_in_obj , v_deep , v_deep_cost );
+ section( f_start_cost_in_obj , v_mod_start_dn , v_down_mod_start_cost );
  return( vars );
 
  }  // end( NuclearUnitBlock::objective_tail_terms )
@@ -2196,32 +2199,26 @@ void NuclearUnitBlock::set_deep_decrease_costs( MF_dbl_sp values , Range rng ,
 /*--------------------------------------------------------------------------*/
 
 // the three sections of the tail of the Objective, in this order, each of
-// them present only if the unit has both the variables and a cost of its own
-// [see generate_objective()]
+// them present only if generate_objective() has put it there
 
 NuclearUnitBlock::Index NuclearUnitBlock::mod_cost_pos( void ) const
 {
- const bool has_mod = ( ! v_modulation_down.empty() ) &&
-                      ( ! v_down_modulation_cost.empty() );
- return( has_mod ? 0 : f_obj_ntail );
+ return( f_mod_cost_in_obj ? 0 : f_obj_ntail );
  }
 
 NuclearUnitBlock::Index NuclearUnitBlock::deep_cost_pos( void ) const
 {
- const bool has_deep = ( ! v_deep.empty() ) && ( ! v_deep_cost.empty() );
- if( ! has_deep )
+ if( ! f_deep_cost_in_obj )
   return( f_obj_ntail );
- return( ( mod_cost_pos() < f_obj_ntail ) ? f_time_horizon : 0 );
+ return( f_mod_cost_in_obj ? f_time_horizon : 0 );
  }
 
 NuclearUnitBlock::Index NuclearUnitBlock::start_cost_pos( void ) const
 {
- const bool has_start = ( ! v_mod_start_dn.empty() ) &&
-                        ( ! v_down_mod_start_cost.empty() );
- if( ! has_start )
+ if( ! f_start_cost_in_obj )
   return( f_obj_ntail );
- return( ( ( mod_cost_pos() < f_obj_ntail ) ? f_time_horizon : 0 ) +
-         ( ( deep_cost_pos() < f_obj_ntail ) ? f_time_horizon : 0 ) );
+ return( ( f_mod_cost_in_obj ? f_time_horizon : 0 ) +
+         ( f_deep_cost_in_obj ? f_time_horizon : 0 ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2273,15 +2270,19 @@ void NuclearUnitBlock::check_rule_costs( MF_dbl_sp values , Index n ,
 
 /*--------------------------------------------------------------------------*/
 
-void NuclearUnitBlock::no_rule_cost( MF_dbl_sp values , Index n ,
-                                     const std::string & who ) const
+bool NuclearUnitBlock::absent_rule_cost( MF_dbl_sp values , Index n ,
+                                         Index pos ,
+                                         const std::string & who ) const
 {
- if( std::any_of( values.begin() , values.begin() + n ,
-                  []( double c ) { return( c != 0 ); } ) )
+ if( std::none_of( values.begin() , values.begin() + n ,
+                   []( double c ) { return( c != 0 ); } ) )
+  return( true );
+ if( ! ( objective_generated() && ( pos < f_obj_ntail ) ) )
   throw( std::logic_error( who + ": the unit has no such cost, which can "
                            "only stay 0" ) );
+ return( false );
 
- }  // end( NuclearUnitBlock::no_rule_cost )
+ }  // end( NuclearUnitBlock::absent_rule_cost )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2301,20 +2302,21 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
                                 "Range" ) );
 
  c_Index sz = rng.second - rng.first;
- if( cost.empty() ) {
-  no_rule_cost( values , sz , who );
+ const bool fill = cost.empty();
+ if( fill && absent_rule_cost( values , sz , pos , who ) )
   return;
-  }
  // a value of the data is nonnegative, while one folded in from the
  // Objective [see objective_tail_change()] is taken as it is
  if( not_dry_run( issueAMod ) )
   check_rule_costs( values , sz , who );
- if( std::equal( values.begin() , values.begin() + sz ,
-                 cost.begin() + rng.first ) )
+ if( ( ! fill ) && std::equal( values.begin() , values.begin() + sz ,
+                               cost.begin() + rng.first ) )
   return;                                       // if nothing changes, return
 
  if( not_dry_run( issuePMod ) ) {
   // change the physical representation
+  if( fill )
+   cost.assign( f_time_horizon , 0.0 );
   std::copy( values.begin() , values.begin() + sz , cost.begin() + rng.first );
   }
 
@@ -2359,10 +2361,9 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
   throw( std::invalid_argument( who + ": the span is shorter than the "
                                 "Subset" ) );
 
- if( cost.empty() ) {
-  no_rule_cost( values , subset.size() , who );
+ const bool fill = cost.empty();
+ if( fill && absent_rule_cost( values , subset.size() , pos , who ) )
   return;
-  }
 
  if( not_dry_run( issueAMod ) )   // as in the Range version
   check_rule_costs( values , subset.size() , who );
@@ -2371,10 +2372,10 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
  if( ! ordered )
   sort_by_index( subset , values , sorted );
 
- if( subset.back() >= cost.size() )
+ if( subset.back() >= f_time_horizon )
   throw( std::invalid_argument( who + ": invalid index in subset" ) );
 
- {   // if nothing changes, return
+ if( ! fill ) {   // if nothing changes, return
   auto vit = values.begin();
   bool same = true;
   for( auto t : subset )
@@ -2388,6 +2389,8 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
 
  if( not_dry_run( issuePMod ) ) {
   // change the physical representation
+  if( fill )
+   cost.assign( f_time_horizon , 0.0 );
   auto vit = values.begin();
   for( auto t : subset )
    cost[ t ] = *( vit++ );
@@ -2430,10 +2433,8 @@ void NuclearUnitBlock::objective_tail_change( const DQuadFunction * qf ,
  // former, i.e., the DP one, hears of it
  const Index base = objective_tail_start();
 
- for( Index i = first ; i < last ; ++i )
-  if( qf->get_quadratic_coefficient( base + i ) != 0 )
-   throw( std::invalid_argument( "NuclearUnitBlock::objective_tail_change:"
-    " the costs of the operating rules have no quadratic term" ) );
+ // a quadratic coefficient has been refused before anything changed [see
+ // ThermalUnitBlock::handle_objective_change()]
 
  // a negative coefficient is folded in as it is: the Objective of a unit
  // inside a decomposition gets the prices of the linking rows, and the

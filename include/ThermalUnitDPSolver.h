@@ -341,8 +341,10 @@ namespace SMSpp_di_unipi_it
  * plus \f$ W^{on}_h( \ell ) \f$, the cost-to-go of the relaxation of
  * ThermalUnitDPSolverBase::build_ramp_ctg() that keeps the rules of the
  * labels, which is consistent for the same reason as \f$ W \f$. The
- * economic dispatch with labels is not stopped by the bound [see
- * EDSolver::set_bound()]: only the nodes are.
+ * economic dispatch with labels is stopped by the bound as the one without
+ * [see EDSolver::set_bound()], by the least value of its states, the bound
+ * of the rest of the run taking the least \f$ h \f$ of the off nodes of
+ * all the labels.
  *
  * <b>Complexity.</b> The graph has \f$ O( T ) \f$ nodes and \f$ O( T^2 )
  * \f$ arcs, and the shortest path costs \f$ O( T^2 ) \f$. Without the
@@ -1142,9 +1144,10 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   /// minimizer in \p p; +INF if it cannot close there
   double closing( Index k , std::size_t i , double & p );
 
-  /// the domination of the states f_nF, f_nS of an instant [see
-  /// ThermalUnitDPSolverBase::prune_states()]
-  void prune( void );
+  /// the domination of the states f_nF, f_nS of the instant \p k [see
+  /// ThermalUnitDPSolverBase::prune_states()], with the offset of that
+  /// instant [see ThermalUnitDPSolverBase::label_offset()]
+  void prune( Index k );
 
   /// the states of the current instant and of the next one
   std::vector< PQFun > f_F , f_nF;

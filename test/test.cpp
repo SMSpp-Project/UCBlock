@@ -3882,11 +3882,12 @@ static void test_setters_UCBlock( void )
  * Objective, in either direction; the demands, the inflows, the budgets and
  * the rows of the operating region are sides of the Constraint; the
  * powers, the initial conditions, the availability and the kappa are in
- * the coefficients too, and the initial up/down times also fix Variable;
- * fixing Variable changes their data; each in either direction but
- * fixing Variable, which only shrinks the region, and unfixing them, which
- * only grows it. The Modification are built here, so that those which no
- * setter test issues are checked as well. */
+ * the coefficients too, and the initial up/down times also fix Variable
+ * (and those of a ThermalUnitBlock change the coefficients of its start-up
+ * tiers in the Objective); fixing Variable changes their data; each in
+ * either direction but fixing Variable, which only shrinks the region, and
+ * unfixing them, which only grows it. The Modification are built here, so
+ * that those which no setter test issues are checked as well. */
 
 static void test_mod_changes( void )
 {
@@ -3909,7 +3910,7 @@ static void test_mod_changes( void )
  using TM = ThermalUnitBlockMod;
  for( int t : { TM::eSetMaxP , TM::eSetInitP , TM::eSetAv } )
   one( TM( nullptr , t ) , cns , "ThermalUnitBlock " + std::to_string( t ) );
- one( TM( nullptr , TM::eSetInitUD ) , cns | vars ,
+ one( TM( nullptr , TM::eSetInitUD ) , cns | vars | obj ,
       "ThermalUnitBlock eSetInitUD" );
  for( int t : { TM::eSetSUC , TM::eSetSDC , TM::eSetLinT , TM::eSetQuadT ,
                 TM::eSetConstT , TM::eSetPrSpResCost , TM::eSetSecSpResCost ,
@@ -19796,6 +19797,375 @@ static void test_nuclear_is_feasible_tolerance( void )
 
 
 /*--------------------------------------------------------------------------*/
+/* is_feasible() checks the BoxConstraint too: the schedule of the DP of a
+ * unit on at the maximum power, which satisfies every row, violates the
+ * BoxConstraint p_t <= P^mx_t of "ActivePowerBound_thermal" at an instant t
+ * with p_t > 0 once its right-hand side is p_t / 2, and only it: the unit
+ * is then not feasible. */
+
+static void test_is_feasible_box_only( void )
+{
+ NURules d;
+ d.T = 6;
+ d.lin.assign( d.T , -5 );
+ d.cnst.assign( d.T , -60 );
+ auto nub = new_rules_NU( d );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
+ nub->register_Solver( slv );
+ try {
+  check( slv->compute() == Solver::kOK , "box only: the DP does not solve "
+         "the unit" );
+  slv->get_var_solution();
+  }
+ catch( std::exception & e ) {
+  check( false , std::string( "box only: the DP throws " ) + e.what() );
+  }
+ nub->unregister_Solver( slv , true );
+ check( nub->is_feasible() , "box only: the schedule of the DP is not "
+        "feasible, " + violated_row( nub , 1e-9 ) );
+
+ BoxConstraint * box = nullptr;
+ nub->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
+  if( g.get_name() == "ActivePowerBound_thermal" )
+   g.for_each( [ & ]( Constraint & c ) {
+    auto bc = dynamic_cast< BoxConstraint * >( & c );
+    if( ( ! box ) && bc && ( static_cast< ColVariable * >(
+                              bc->get_active_var( 0 ) )->get_value() > 1 ) )
+     box = bc;
+    } );
+  } );
+ check( box != nullptr , "box only: no instant with the unit on" );
+ if( box ) {
+  box->set_rhs( static_cast< ColVariable * >( box->get_active_var( 0 ) )->
+                get_value() / 2 , eNoMod );
+  Index nbox = 0 , nrow = 0;
+  nub->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
+   g.for_each( [ & ]( Constraint & c ) {
+    auto rc = dynamic_cast< RowConstraint * >( & c );
+    if( ( ! rc ) || rc->is_relaxed() )
+     return;
+    rc->compute();
+    if( rc->rel_viol() > 1e-9 )
+     ++( dynamic_cast< BoxConstraint * >( rc ) ? nbox : nrow );
+    } );
+   } );
+  check( ( nbox == 1 ) && ( nrow == 0 ) , "box only: " +
+         std::to_string( nbox ) + " BoxConstraint and " +
+         std::to_string( nrow ) + " other rows violated" );
+  check( ! nub->is_feasible() , "box only: a schedule violating a "
+         "BoxConstraint is feasible" );
+  }
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* A cost of the starts of the downward modulations that the unit does not
+ * have, given through the Objective that the BlockConfig of
+ * NUBCfg-T-obj.txt asks for the terms of the rules: the unit with the
+ * outputs worth 2 at instant 1 [see check_new_rules_cases()] is worth -600
+ * with no such cost and -565 with 20. The cost stays absent until a
+ * nonzero coefficient gives it; the nuclear DP Solvers, attached and solved
+ * before, have to give -565 after it, the domination of the labels having
+ * changed [see NuclearRules::label_dominance()], and so has the
+ * :MILPSolver. A nonzero cost set by the setter is then accepted as well.
+ * With modulations of one instant, a cost of the downward steps given in
+ * the same way makes their direction matter, and the DP have to give the
+ * value of the enumeration of every schedule [see brute_force_rules()]. */
+
+static void test_nuclear_rule_cost_through_objective( void )
+{
+ NURules m;
+ m.T = 6;
+ m.initP = 50;
+ m.minP = 5;
+ m.maxP = 50;
+ m.ru = m.rd = 15;
+ m.su = m.sd = 50;
+ m.mru = m.mrd = 0;
+ m.L = 3;
+ m.modT = 2;
+ m.initMod = 2;
+ m.lin = { 1 , -2 , 1 , 1 , 1 , 1 };
+ m.cnst.assign( m.T , -100 );
+
+ auto nub = new_rules_NU( m );
+ generate_from_file( nub , "NUBCfg-T-obj.txt" );
+ check( nub->get_down_modulation_start_cost().empty() &&
+        nub->get_down_modulation_cost().empty() , "rule cost through the "
+        "Objective: a cost the unit does not have is there after "
+        "generate_objective()" );
+ std::vector< Solver * > slv;
+ for( const auto & sn : NUCLEAR_DP ) {
+  slv.push_back( new_DP( sn ) );
+  nub->register_Solver( slv.back() );
+  }
+ for( std::size_t k = 0 ; k < slv.size() ; ++k ) {
+  const auto st = slv[ k ]->compute();
+  check( ( st == Solver::kOK ) && close( slv[ k ]->get_ub() , -600 ) ,
+         "rule cost through the Objective: " + NUCLEAR_DP[ k ] + " gives " +
+         str( slv[ k ]->get_ub() ) + " instead of -600" );
+  }
+
+ auto of = static_cast< DQuadFunction * >(
+  static_cast< FRealObjective * >( nub->get_objective() )->get_function() );
+ auto S = nub->get_modulation_start_down();
+ DQuadFunction::Vec_FunctionValue val( m.T , 20 );
+ Subset nms( m.T );
+ for( Index t = 0 ; t < m.T ; ++t )
+  nms[ t ] = of->is_active( S + t );
+ of->modify_linear_coefficients( std::move( val ) , std::move( nms ) ,
+                                 false );
+ check( nub->get_down_modulation_start_cost().size() == m.T ,
+        "rule cost through the Objective: the cost is not given" );
+ for( std::size_t k = 0 ; k < slv.size() ; ++k ) {
+  double v = std::nan( "" );
+  try {
+   if( slv[ k ]->compute() == Solver::kOK )
+    v = slv[ k ]->get_ub();
+   }
+  catch( std::exception & e ) {
+   std::cout << NUCLEAR_DP[ k ] << " throws " << e.what() << std::endl;
+   }
+  check( close( v , -565 ) , "rule cost through the Objective: " +
+         NUCLEAR_DP[ k ] + " gives " + str( v ) + " instead of -565" );
+  }
+ for( auto s : slv )
+  nub->unregister_Solver( s , true );
+ const auto sname = milp_solver( false );
+ if( ! sname.empty() ) {
+  const double mv = milp_value( nub , sname );
+  check( close( mv , -565 ) , "rule cost through the Objective: " + sname +
+         " gives " + str( mv ) + " instead of -565" );
+  }
+ delete nub;
+
+ nub = new_rules_NU( m );
+ generate_from_file( nub , "NUBCfg-T-obj.txt" );
+ std::vector< double > c( m.T , 20 );
+ bool thrown = false;
+ try {
+  nub->set_down_modulation_start_costs( Block::MF_dbl_sp( c ) );
+  }
+ catch( std::logic_error & ) {
+  thrown = true;
+  }
+ check( ( ! thrown ) &&
+        ( nub->get_down_modulation_start_cost().size() == m.T ) &&
+        ( of = static_cast< DQuadFunction * >( static_cast< FRealObjective * >(
+                nub->get_objective() )->get_function() ) ) &&
+        ( of->get_linear_coefficient( of->is_active(
+           nub->get_modulation_start_down() ) ) == 20 ) ,
+        "rule cost through the Objective: the setter does not give the "
+        "cost whose term is in the Objective" );
+ delete nub;
+
+ nub = new_rules_NU( m );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ thrown = false;
+ try {
+  nub->set_down_modulation_start_costs( Block::MF_dbl_sp( c ) );
+  }
+ catch( std::logic_error & ) {
+  thrown = true;
+  }
+ check( thrown && nub->get_down_modulation_start_cost().empty() ,
+        "rule cost through the Objective: a cost whose term is not in the "
+        "Objective is given" );
+ delete nub;
+
+ // the same unit with modulations of one instant, whose direction does not
+ // matter until a cost of the downward steps is given through the
+ // Objective: then it does, and the DP have to give the value of the
+ // enumeration of every schedule
+ m.L = 1;
+ const std::vector< double > cdn( m.T , 20 ) , none( m.T , 0 );
+ const double bf = brute_force_rules( m , cdn , none , none );
+ nub = new_rules_NU( m );
+ generate_from_file( nub , "NUBCfg-T-obj.txt" );
+ slv.clear();
+ for( const auto & sn : NUCLEAR_DP ) {
+  slv.push_back( new_DP( sn ) );
+  nub->register_Solver( slv.back() );
+  }
+ for( auto s : slv )
+  s->compute();
+ of = static_cast< DQuadFunction * >(
+  static_cast< FRealObjective * >( nub->get_objective() )->get_function() );
+ auto D = nub->get_modulation_down();
+ DQuadFunction::Vec_FunctionValue vd( cdn.begin() , cdn.end() );
+ Subset nd( m.T );
+ for( Index t = 0 ; t < m.T ; ++t )
+  nd[ t ] = of->is_active( D + t );
+ of->modify_linear_coefficients( std::move( vd ) , std::move( nd ) , false );
+ for( std::size_t k = 0 ; k < slv.size() ; ++k ) {
+  double v = std::nan( "" );
+  try {
+   if( slv[ k ]->compute() == Solver::kOK )
+    v = slv[ k ]->get_ub();
+   }
+  catch( std::exception & e ) {
+   std::cout << NUCLEAR_DP[ k ] << " throws " << e.what() << std::endl;
+   }
+  check( close( v , bf ) , "rule cost through the Objective, one-instant "
+         "modulations: " + NUCLEAR_DP[ k ] + " gives " + str( v ) +
+         " instead of " + str( bf ) );
+  }
+ for( auto s : slv )
+  nub->unregister_Solver( s , true );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* A dynamic program refuses to run while the Objective of the unit has
+ * Variable that the unit does not price, as a LagBFunction appends those of
+ * a relaxed row, whether they came before or after the Solver was
+ * registered, and runs again once they are removed. */
+
+static void test_DP_unpriced_variables( void )
+{
+ NURules d;
+ d.T = 6;
+ d.lin.assign( d.T , -1 );
+ d.cnst.assign( d.T , 0 );
+ for( int before = 0 ; before < 2 ; ++before ) {
+  const std::string what = std::string( "unpriced Variable " ) +
+                           ( before ? "before" : "after" ) + " the Solver";
+  ColVariable x;
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , "TUBCfg-T.txt" );
+  auto of = static_cast< DQuadFunction * >(
+   static_cast< FRealObjective * >( nub->get_objective() )->get_function() );
+  const auto n = of->get_num_active_var();
+  auto add = [ & ]() {
+   DQuadFunction::v_coeff_triple a;
+   a.push_back( std::make_tuple( & x , 1.0 , 0.0 ) );
+   of->add_variables( std::move( a ) , eNoBlck );
+   };
+  auto slv = Solver::new_Solver( "NuclearUnitExtDPSolver" );
+  if( before )
+   add();
+  nub->register_Solver( slv );
+  if( ! before ) {
+   check( slv->compute() == Solver::kOK , what + ": the DP does not solve "
+          "the unit" );
+   add();
+   }
+  for( int k = 0 ; k < 2 ; ++k ) {
+   bool thrown = false;
+   try {
+    slv->compute();
+    }
+   catch( std::logic_error & ) {
+    thrown = true;
+    }
+   check( thrown , what + ": the DP runs, " + std::to_string( k ) );
+   }
+  of->remove_variable( n , eNoBlck );
+  int st = Solver::kError;
+  try {
+   st = slv->compute();
+   }
+  catch( std::exception & e ) {
+   check( false , what + ": the DP throws " + e.what() +
+          " after their removal" );
+   }
+  check( st == Solver::kOK , what + ": the DP does not run after their "
+         "removal" );
+  nub->unregister_Solver( slv , true );
+  delete nub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* A change through the Objective that is refused changes nothing: on a
+ * unit with a reference schedule, one Modification of the linear term of
+ * the power at 0 and of the coefficient of the deviation at 0 (which has
+ * to stay 1), and on a nuclear unit with a cost of its downward steps one
+ * of the linear term at 0 and of a quadratic coefficient of the downward
+ * step at 0, are refused by std::invalid_argument; the linear term of the
+ * data is the one before, and so is every coefficient of the Objective. */
+
+static void test_objective_refusal_first( void )
+{
+ for( int nuclear = 0 ; nuclear < 2 ; ++nuclear ) {
+  const std::string what = nuclear ? "refused change, quadratic tail"
+                                   : "refused change, deviation";
+  ThermalUnitBlock * tub;
+  ColVariable * bad;
+  if( nuclear ) {
+   NURules d;
+   d.T = 4;
+   d.L = 2;
+   d.downc = 3;
+   d.lin.assign( d.T , 1 );
+   d.cnst.assign( d.T , 0 );
+   auto nub = new_rules_NU( d );
+   generate_from_file( nub , "TUBCfg-T.txt" );
+   bad = nub->get_modulation_down();
+   tub = nub;
+   }
+  else {
+   TUData d;
+   d.T = 3;
+   d.lin.assign( d.T , 1 );
+   auto g = new_group( "TU" , true );
+   write_TU( g , d );
+   put( g , "ReferenceSchedule" , g.getDim( "TimeHorizon" ) , { 2 , 3 , 4 } );
+   tub = dynamic_cast< ThermalUnitBlock * >( Block::new_Block( g ) );
+   generate_from_file( tub , "TUBCfg-T.txt" );
+   bad = nullptr;
+   }
+  auto of = static_cast< DQuadFunction * >(
+   static_cast< FRealObjective * >( tub->get_objective() )->get_function() );
+  const auto n = of->get_num_active_var();
+  if( ! bad )   // the deviation from the schedule at 0
+   tub->for_each_variable_group( [ & ]( const BaseGroup & g ) {
+    if( g.get_name() == "v_abs_refschd" )
+     g.for_each( [ & ]( Variable & v ) {
+      if( ! bad )
+       bad = static_cast< ColVariable * >( & v );
+      } );
+    } );
+  check( bad != nullptr , what + ": no Variable to change" );
+  if( ! bad ) {
+   delete tub;
+   continue;
+   }
+  DQuadFunction::v_coeff lin( n ) , quad( n );
+  for( Index i = 0 ; i < n ; ++i ) {
+   lin[ i ] = of->get_linear_coefficient( i );
+   quad[ i ] = of->get_quadratic_coefficient( i );
+   }
+  const auto lin0 = lin , quad0 = quad;
+  const auto ip = of->is_active( & tub->get_active_power( 0 )[ 0 ] );
+  const auto ib = of->is_active( bad );
+  lin[ ip ] += 7;
+  if( nuclear )
+   quad[ ib ] = 1;
+  else
+   lin[ ib ] = 2;
+  bool thrown = false;
+  try {
+   of->modify_terms( quad.cbegin() , lin.cbegin() , Range( 0 , n ) );
+   }
+  catch( std::invalid_argument & ) {
+   thrown = true;
+   }
+  check( thrown , what + ": the change is taken" );
+  check( tub->get_linear_term()[ 0 ] == lin0[ ip ] , what + ": the linear "
+         "term of the data is changed to " +
+         str( tub->get_linear_term()[ 0 ] ) );
+  bool same = true;
+  for( Index i = 0 ; i < n ; ++i )
+   same = same && ( of->get_linear_coefficient( i ) == lin0[ i ] ) &&
+          ( of->get_quadratic_coefficient( i ) == quad0[ i ] );
+  check( same , what + ": the Objective keeps the refused coefficients" );
+  delete tub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* NuclearUnitExtDPSolver on a unit whose output does not change at a stable
  * instant, whose ramps and bounds are not multiples of each other and whose
  * price makes the maximum power optimal for part of the day: the steps of
@@ -23768,9 +24138,10 @@ static void test_startup_tiers_objective( void )
  * it, as a LagBFunction does with those of a relaxed row that are not
  * there: the BlockConfig of NUBCfg-T-obj.txt asks for the terms of the
  * costs of the rules, hence the unit with no cost of its downward steps has
- * them, with cost 0; with a Variable appended after them, a change of the
- * coefficient of d_0 is the cost of the downward step at 0, and a dynamic
- * program refuses the appended Variable, which it could not price. */
+ * them, with coefficient 0 and the cost absent; with a Variable appended
+ * after them, a change of the coefficient of d_0 is the cost of the
+ * downward step at 0, and a dynamic program refuses the appended Variable,
+ * which it could not price. */
 
 static void test_nuclear_objective_appended( void )
 {
@@ -23788,15 +24159,16 @@ static void test_nuclear_objective_appended( void )
  auto D = nub->get_modulation_down();
  const bool term = D && ( of->is_active( & D[ 0 ] ) <
                           of->get_num_active_var() );
- check( term && ( nub->get_down_modulation_cost().size() == d.T ) ,
+ check( term && nub->get_down_modulation_cost().empty() ,
         "appended Variable: the Objective asked for the terms of the rules "
-        "has none for the downward steps" );
+        "has none for the downward steps, or the cost is not absent" );
  if( term ) {
   DQuadFunction::v_coeff_triple a;
   a.push_back( std::make_tuple( & x , 1.0 , 0.0 ) );
   of->add_variables( std::move( a ) , eNoBlck );
   of->modify_linear_coefficient( of->is_active( & D[ 0 ] ) , 3 );
-  check( nub->get_down_modulation_cost()[ 0 ] == 3 , "appended Variable: "
+  check( ( nub->get_down_modulation_cost().size() == d.T ) &&
+         ( nub->get_down_modulation_cost()[ 0 ] == 3 ) , "appended Variable: "
          "the coefficient of d_0 is not the cost of the downward step at "
          "0" );
   }
@@ -24181,6 +24553,10 @@ int main( int argc , char ** argv )
   test_nuclear_DP_initial_power_reload();
   test_nuclear_no_start_up_modulation();
   test_nuclear_is_feasible_tolerance();
+  test_is_feasible_box_only();
+  test_nuclear_rule_cost_through_objective();
+  test_DP_unpriced_variables();
+  test_objective_refusal_first();
   test_nuclear_DP_sliver_states();
   test_nuclear_DP_bounding();
   test_nuclear_base_DP();

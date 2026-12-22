@@ -394,8 +394,11 @@ class ThermalUnitDPSolverBase : public Solver
  /** Reads the data that the Modification changes and tells the DP [see
   * invalidate()]; virtual, so that a derived solver can intercept its own
   * Modifications. Variable added to or removed from the Objective of the
-  * unit by others (e.g., by a LagBFunction) are refused by
-  * std::logic_error, the DP having no data to price them. */
+  * unit by others (e.g., by a LagBFunction) change no data, but the DP
+  * having none to price them, process_modifications() throws
+  * std::logic_error as long as the Objective has Variable other than
+  * those of the unit [see ThermalUnitBlock::objective_size()], whenever
+  * they were added. */
  virtual bool guts_of_process_modifications( const p_Mod mod );
 
  /// read the fixed status of the Variable of the ThermalUnitBlock
@@ -518,6 +521,27 @@ class ThermalUnitDPSolverBase : public Solver
   return( su_layer_cost.empty() ? 0.0
           : std::max( std::abs( su_layer_cost.front() ) ,
                       std::abs( su_layer_cost.back() ) ) );
+  }
+
+ /// the magnitude of the costs of a switch at \p t: the start-up cost, the
+ /// largest cost of a tier [see max_abs_su_tier()] and the shut-down cost,
+ /// in absolute value
+ double switch_cost_scale( Index t ) const {
+  return( ( startup_costs.empty() ? 0.0 : std::abs( startup_costs[ t ] ) ) +
+          max_abs_su_tier() +
+          ( shutdown_costs.empty() ? 0.0 : std::abs( shutdown_costs[ t ] ) ) );
+  }
+
+ /// the magnitude of the costs of the instant \p t that the rounding of the
+ /// values of the states and of the bounds is measured on: the largest cost
+ /// the power can give, \f$ ( |a_t| P + |b_t| ) P \f$ with \f$ P \f$ the
+ /// largest absolute value of the operational bounds, plus
+ /// switch_cost_scale()
+ double cost_scale( Index t ) const {
+  const double P = std::max( std::abs( double( min_power[ t ] ) ) ,
+                             std::abs( double( max_power[ t ] ) ) );
+  return( ( std::abs( quad_term[ t ] ) * P + std::abs( linear_term[ t ] ) ) *
+          P + switch_cost_scale( t ) );
   }
 
  /// adds the instants at which "FixToMaximum" keeps the unit on
@@ -1747,9 +1771,10 @@ class ThermalUnitDPSolverBase : public Solver
   * ThermalUnitBlock], the last one that of any longer run too, i.e., of the
   * cold start \f$ L_S \f$, with \f$ \tau^- \f$ the minimum down time
   * (at least 1), or that of the longest off run of a start-up within the
-  * horizon, \f$ T - 1 + \max\{ - \tau_0 , 0 \} \f$, if this is shorter;
-  * empty if the unit has no tiers. Its size \f$ L_r \f$ is the number of
-  * off layers of ThermalUnitExtDPSolver. */
+  * horizon, \f$ T - 1 + \max\{ - \tau_0 , 0 \} \f$, if this is shorter,
+  * the trailing entries equal to the last one being dropped (all of them
+  * but one with a single tier); empty if the unit has no tiers. Its size
+  * \f$ L_r \f$ is the number of off layers of ThermalUnitExtDPSolver. */
  std::vector< double > su_layer_cost;
  std::vector< double > delta_ramp_up;
  std::vector< double > delta_ramp_down;
