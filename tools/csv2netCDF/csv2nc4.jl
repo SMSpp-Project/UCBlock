@@ -570,16 +570,12 @@ function csvEC2nc4(
                         scale_var[:] = n_modules
                     elseif design_mode == "design" && n_modules != 1
                         # MaxCapacityDesign = ±N: design bound widened to N;
-                        # sign is negative ⇔ integer ∈ {0,…,N}. The
-                        # per-asset YAML `modularity` field uses the same
-                        # convention as `EnergyCommunity.jl`: `true` ⇒
-                        # integer design, `false` (the EC.jl default) ⇒
-                        # continuous. The stochastic flow currently keeps
-                        # n_us integer regardless of this field (via
-                        # StochasticPrograms); honouring `modularity` here
-                        # leaves the encoding forward-compatible with a
-                        # future EC.jl@stochastic that exposes the same
-                        # toggle.
+                        # sign is negative ⇔ integer ∈ {0,…,N}, as the
+                        # per-asset YAML `modularity` field says: `true` ⇒
+                        # integer design, `false` (also when the field is
+                        # missing) ⇒ continuous [see the --design-mode
+                        # option at the bottom of this file for how
+                        # EnergyCommunity.jl reads the field].
                         is_integer_design = field_component(users_data[u], g, "modularity", false)
                         mcd_var = defVar(ub, "MaxCapacityDesign", Float64, ())
                         mcd_var[:] = is_integer_design ? -float(n_modules) : float(n_modules)
@@ -735,8 +731,8 @@ function csvEC2nc4(
                         # Per-component MaxCapacityDesign = ±N: sign is
                         # negative ⇔ integer ∈ {0,…,N}. Each component
                         # (batt / conv) consults its own `modularity` YAML
-                        # field with the same convention as EC.jl: `true`
-                        # ⇒ integer, `false` (EC.jl default) ⇒ continuous.
+                        # field: `true` ⇒ integer, `false` (also when the
+                        # field is missing) ⇒ continuous.
                         batt_integer_design = field_component(users_data[u], g, "modularity", false)
                         conv_integer_design = field_component(users_data[u], g_conv, "modularity", false)
                         if n_modules_batt != 1
@@ -1548,17 +1544,23 @@ NO_OPTION_ARGS = filter(arg -> !startswith(arg, "--"), ARGS)
 #                MaxCapacityDesign and the granular integer install
 #                ∈ {0,…,N} with independent commitments is achievable
 #                only by replication. PV/wind/batt: the sign is set by
-#                the per-asset YAML field `modularity`, using the same
-#                convention as EnergyCommunity.jl: `true` ⇒ −N (integer
-#                ∈ {0,…,N}), `false` (the EC.jl default, also ours when
-#                the field is missing) ⇒ +N (continuous in [0, N]).
-#                The convention is applied uniformly on both
-#                deterministic and stochastic flow — the stochastic
-#                flow currently keeps n_us integer regardless of this
-#                field (via StochasticPrograms), but honouring
-#                `modularity` here makes the encoding forward-compatible
-#                with a future EC.jl@stochastic that exposes the same
-#                toggle. `modularity` is read only in this mode;
+#                the per-asset YAML field `modularity`: `true` ⇒ −N
+#                (integer ∈ {0,…,N}), `false` (also when the field is
+#                missing) ⇒ +N (continuous in [0, N]), on both the
+#                deterministic and the stochastic flow. EnergyCommunity.jl
+#                (branch `stochastic`) reads the field otherwise: its
+#                stochastic model keeps the number of modules n_us integer
+#                whatever the field, while its deterministic one makes
+#                n_us, and the number of running thermal modules z_gen_us,
+#                integer only when `modularity` is false (and multiplies
+#                n_us by nom_capacity only when it is true), so that with
+#                `modularity: true` on every asset, as in the YAML files
+#                here, its deterministic model is the continuous
+#                relaxation of the one written here, whose thermal
+#                commitment is binary in any case: its "integer" optimum
+#                is the LP bound of SMS++, and the integer optimum of SMS++
+#                is the one it finds when n_us and z_gen_us are made
+#                integer. `modularity` is read only in this mode;
 #                "fleet" and "scale" never emit a MaxCapacityDesign and
 #                ignore the field.
 all_option_args = setdiff(ARGS, NO_OPTION_ARGS)

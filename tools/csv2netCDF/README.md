@@ -108,8 +108,7 @@ julia csv2nc4.jl [yml] --design-mode=design   # default
   `MaxCapacityDesign` and the granular integer install ∈ {0,…,N} with
   *independent* commitments is achievable only by replication. The sign
   of `MaxCapacityDesign` (PV / wind / batt / conv only) is set by the
-  per-asset YAML field `modularity`, using the same convention as
-  `EnergyCommunity.jl`:
+  per-asset YAML field `modularity`:
 
   | YAML `modularity`            | `MaxCapacityDesign` |
   | ---------------------------- | ------------------- |
@@ -117,13 +116,20 @@ julia csv2nc4.jl [yml] --design-mode=design   # default
   | `false` (default if missing) | `+N` (continuous)   |
 
   The convention is applied uniformly on both the deterministic and the
-  stochastic flow. EC.jl's stochastic branch currently keeps the
-  first-stage `n_us` integer regardless of `modularity` (via
-  `StochasticPrograms`), so for now an integer-flagged YAML matches
-  EC.jl@stochastic exactly while a continuous-flagged YAML diverges
-  there; honouring the field on the stochastic side too makes the
-  encoding forward-compatible with a future EC.jl@stochastic that
-  exposes the same toggle. The `modularity` field is consulted only in
+  stochastic flow. `EnergyCommunity.jl` (branch `stochastic`) reads the
+  field otherwise: its stochastic model keeps the first-stage `n_us`
+  integer regardless of `modularity` (via `StochasticPrograms`), while
+  its deterministic one makes `n_us`, and the number `z_gen_us` of
+  running thermal modules, integer only when `modularity` is `false`
+  (and multiplies `n_us` by `nom_capacity` only when it is `true`).
+  With `modularity: true` on every asset, as in the YAML files here, the
+  deterministic model of EC.jl is therefore the continuous relaxation of
+  the one written here, whose thermal commitment is binary in any case:
+  its optimum is the LP bound of SMS++, and the integer optimum of SMS++
+  is the one EC.jl finds once `n_us` and `z_gen_us` are made integer
+  (on the deterministic CO instance with 10 users, 1152 steps and no
+  thermal unit, 3507796.28 for both LPs and 3507807.79 for both integer
+  problems). The `modularity` field is consulted only in
   `design` mode: `fleet` and `scale` never emit a `MaxCapacityDesign`
   and always keep the design continuous, so for them the YAML field has
   no effect.
