@@ -3286,7 +3286,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::prune( Index k )
  if( cnt.slack ) {
   if( f_slack.size() < S->time_horizon )
    f_slack.resize( S->time_horizon , 0.0 );
-  f_slack[ k ] = std::max( f_slack[ k ] , sigma );
+  f_slack[ k ] = std::max( f_slack[ k ] , cnt.excess );
   }
 
  const auto & keep = f_ws.keep;

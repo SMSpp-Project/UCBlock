@@ -253,14 +253,16 @@ class ThermalUnitDPSolverBase : public Solver
    * than it plus \f$ \varepsilon / T \f$ [see prune_states()], and the
    * value \f$ v \f$ of the schedule returned, which get_ub() gives, is at
    * most \f$ z^* + \varepsilon \f$, with \f$ z^* \f$ the optimum:
-   * get_lb() gives \f$ v - \varepsilon m / T \f$, \f$ m \f$ being the
-   * instants at which a state has been so removed (in ThermalUnitDPSolver
-   * by any of its economic dispatches). compute() still returns kOK, the
-   * error showing in get_ub() - get_lb() only, which a LagBFunction takes
-   * as an inexact value [see LagBFunction::get_lower_estimate()]. A
-   * negative value is 0, and a change of the value asks for the run
-   * again. It only acts on the states that carry labels in
-   * ThermalUnitDPSolver, i.e., in its economic dispatches with labels. */
+   * get_lb() gives \f$ v \f$ less, at each of the \f$ m \f$ instants at
+   * which a state has been so removed (in ThermalUnitDPSolver by any of
+   * its economic dispatches), the largest excess over it of a state that
+   * removed one there, at least \f$ v - \varepsilon m / T \f$. compute()
+   * still returns kOK, the error showing in get_ub() - get_lb() only,
+   * which a LagBFunction takes as an inexact value [see
+   * LagBFunction::get_lower_estimate()]. A negative value is 0, and a
+   * change of the value asks for the run again. It only acts on the states
+   * that carry labels in ThermalUnitDPSolver, i.e., in its economic
+   * dispatches with labels. */
   dblDomAcc ,  ///< the share of the accuracy asked that the domination uses
   /**< 0 (default): the error of the domination is dblDomEps. \f$ \theta
    * > 0 \f$: it is the larger of dblDomEps and \f$ \theta \f$ times the
@@ -268,10 +270,14 @@ class ThermalUnitDPSolverBase : public Solver
    * and of dblRelAcc times \f$ \max\{ | v | , 1 \} \f$, \f$ v \f$ being
    * the value of the last schedule (0 before the first one), as a
    * LagBFunction passes them on from the Solver of its dual [see
-   * LagBFunction::set_inner_parameters()]: with \f$ \theta \leq 1 \f$ the
-   * gap between get_ub() and get_lb() is not larger than the one asked. A
-   * negative value is 0, and a change of the value, or of the accuracy
-   * when it is positive, asks for the run again. */
+   * LagBFunction::set_par() and compute()]. Either accuracy is enough,
+   * as in the :MILPSolver and in BranchAndXSolver, hence the larger of the
+   * two; since the relative one is taken on the value of the last run and
+   * not on get_lb() of this one, with \f$ \theta \leq 1 \f$ the gap
+   * between get_ub() and get_lb() is the one asked only up to the change of
+   * the value between the two runs. A negative value is 0, and a change of
+   * the value, or of the accuracy when it is positive, asks for the run
+   * again. */
   dblLastAlgParTUDPSB  ///< 1st allowed new double parameter for derived
                        ///< classes
   };
@@ -1059,6 +1065,10 @@ class ThermalUnitDPSolverBase : public Solver
  static bool is_dominated_by( const PQFun & F1 , const PQFun & F2 ,
                               double eps = 1e-9 );
 
+ /// the largest of \f$ F2 - F1 \f$ on the domain of F1, TUEDPINF if it is
+ /// not within that of F2
+ static double max_excess( const PQFun & F1 , const PQFun & F2 );
+
  /// take a spare PQFun from the pool of \p scr (empty, capacity
  /// retained) or a new one
  static PQFun pool_take( Scratch & scr ) {
@@ -1197,7 +1207,15 @@ class ThermalUnitDPSolverBase : public Solver
   unsigned long long trimmed = 0;    ///< the domains trimmed
   unsigned long long split = 0;      ///< the states added by the trimming
   unsigned long long slack = 0;      ///< the states removed within slack
+  double excess = 0;                 ///< the most they cost, within slack
   };
+
+ /// records in \p cnt the excess \p e of a removal within \p slack, which
+ /// is at most \p slack
+ static void add_excess( PruneCount & cnt , double e , double slack ) {
+  cnt.excess = std::max( cnt.excess , std::min( std::max( e , 0.0 ) ,
+                                                slack ) );
+  }
 
  /// the domination of the on-states of an instant
  /** Marks in \p ws.keep the states of the list whose value functions are
@@ -1239,7 +1257,9 @@ class ThermalUnitDPSolverBase : public Solver
   * \f$ j \f$ is then protected: a protected state is only removed as
   * above, and the state that removes it or trims it is protected in turn,
   * as are the states that its trimming adds. Hence the states removed
-  * within \f$ \sigma \f$ (counted in \p cnt.slack) cost at most
+  * within \f$ \sigma \f$ (counted in \p cnt.slack, the largest excess
+  * over one of them of the state that removes it in \p cnt.excess) cost
+  * at most
   * \f$ \sigma \f$ at the instant: a schedule through a removed state
   * \f$ i \f$ has the same completions from the state that removes it,
   * whose value is not larger, from it to the next one and so on, and in this
@@ -1467,6 +1487,8 @@ class ThermalUnitDPSolverBase : public Solver
      }
     if( keep[ i ] && ( se < n0 + F.size() ) ) {
      ws.prot[ se ] = 1;
+     add_excess( cnt , max_excess( F[ i ] , F[ se ] ) + off_of( se , i ) -
+                       domeps , slack );
      kill( i );
      ++cnt.dominated;
      ++cnt.slack;
@@ -1509,6 +1531,7 @@ class ThermalUnitDPSolverBase : public Solver
          ( is_dominated_by( F[ i ] , F[ j ] , domeps + slack - off ) ||
            ( eval( F[ j ] , xi ) + off <= fi + slack ) ) ) {
       ws.prot[ j ] = 1;
+      add_excess( cnt , eval( F[ j ] , xi ) + off - fi , slack );
       kill( i );
       ++cnt.dominated;
       ++cnt.slack;
@@ -1526,6 +1549,8 @@ class ThermalUnitDPSolverBase : public Solver
      if( eps && ( ! ws.prot[ i ] ) &&
          is_dominated_by( F[ i ] , F[ j ] , domeps + slack - off ) ) {
       ws.prot[ j ] = 1;
+      add_excess( cnt , max_excess( F[ i ] , F[ j ] ) + off - domeps ,
+                  slack );
       kill( i );
       ++cnt.dominated;
       ++cnt.slack;

@@ -222,12 +222,18 @@ namespace SMSpp_di_unipi_it
  *  Problems with Ramping Constraints" Operations Research 72(5), 2153 -
  *  2167, 2024, doi:10.1287/opre.2023.2435
  *
+ *  T. Bacci, A. Frangioni, C. Gentile "Lagrangian Methods and Dynamic
+ *  Programming-Based MIP Formulations for the Unit Commitment Problem" in
+ *  Optimization Essentials, F. Hamid (ed.), International Series in
+ *  Operations Research & Management Science 353, 417 - 468, Springer, 2024,
+ *  doi:10.1007/978-981-99-5491-9_14
+ *
  * are for a thermal unit, and the restriction of the output to a finite set
  * that contains the outputs of all the vertices is that of
  *
  *  Y. Guan, K. Pan, K. Zhou "Polynomial Time Algorithms and Extended
  *  Formulations for Unit Commitment Problems" IISE Transactions 50(8), 735 -
- *  751, 2018
+ *  751, 2018, doi:10.1080/24725854.2017.1397303
  *
  * Finally, the reach rows [see ReachRows] carry to the rules
  * the caps of the output of a run by the ramps from its start-up and to its
@@ -472,6 +478,15 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// from above, \f$ s_t \leq m_t \f$ and \f$ s_t \leq 1 - m_{t-1} \f$
  /// (F1 only)
  static constexpr int F1Strong = 1 << 25;
+
+ /// the bits of the formulation int that NuclearUnitBlock reads, none of
+ /// which ThermalUnitBlock reads
+ static constexpr int NuclearFormBits = TightRules | TightRamp | TightCuts |
+  RulesFormMsk | StartUpStabSingle | DeepByF1Rows | ReachRows | RunReach |
+  RunRules | BandPersp | BandConfig | CoupledStab | CasePersp |
+  ContStartEnd | F1Strong;
+ static_assert( ( NuclearFormBits & ThermalUnitBlock::FormBits ) == 0 ,
+                "a bit of NuclearUnitBlock is read by ThermalUnitBlock" );
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
@@ -1354,11 +1369,14 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   & - \Delta^{M-}_t ( \tilde u_t - m_t ) \leq \sigma_t \leq
  *     \Delta^{M+}_t ( \tilde u_t - m_t ) , \quad
  *     \xi^\pm_t \leq \Delta^\pm_t f^\pm_{t+1} , \tag{41} \\
- *   & P^{mn}_t v_t \leq \pi^{su}_t \leq P^{su}_t v_t , \quad
- *     P^{mn}_{t-1} w_t \leq \pi^{sd}_t \leq P^{sd}_t w_t , \tag{42}
+ *   & P^{mn}_t v_t \leq \pi^{su}_t \leq \min\{ P^{su}_t , P^{mx}_t \}
+ *     v_t , \quad
+ *     P^{mn}_{t-1} w_t \leq \pi^{sd}_t \leq \min\{ P^{sd}_t , P^{mx}_{t-1}
+ *     \} w_t , \tag{42}
  * \f}
- * with \f$ P^{mn}_{-1} = p_{-1} \f$, the variables of the start-up and of
- * the shut-down being there for \f$ t \geq t_0 \f$ only. When the deep
+ * with \f$ P^{mn}_{-1} = P^{mx}_{-1} = p_{-1} \f$, the variables of the
+ * start-up and of the shut-down being there for \f$ t \geq t_0 \f$ only.
+ * When the deep
  * decreases exist, at the instants \f$ t \in \mathcal{S} \f$ with an on
  * predecessor and \f$ \tilde\Delta_t < \Delta^-_t \f$ a full downward step
  * is deep (\f$ \phi^d_t \f$) or not (\f$ \phi^n_t \f$), and a last one is
@@ -1400,7 +1418,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * not one (\f$ \phi^n_t \f$, \f$ g^h_t \f$), \f$ [ \max\{ \tilde p_t ,
  * P^{mn}_t \} , P^{mx}_t ] \f$, the threshold taken on the side that
  * tightens each row; \f$ p^{ac}_t = 0 \f$ at the shut-down and off, with
- * \f$ [ P^{mn}_{t-1} , P^{sd}_t ] \f$ in place of the sums of (45') at the
+ * \f$ [ P^{mn}_{t-1} , \min\{ P^{sd}_t , P^{mx}_{t-1} \} ] \f$ in place
+ * of the sums of (45') at the
  * shut-down and \f$ p^{ac}_{t-1} = 0 \f$ off. In each case the pair
  * \f$ ( p^{ac}_{t-1} , p^{ac}_t ) \f$ ranges over a polygon whose edges
  * are normal to \f$ \pm e_1 \f$, \f$ \pm e_2 \f$ and \f$ \pm ( e_2 - e_1 )
@@ -1409,9 +1428,12 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * (41), (45) and (45') describe the convex hull of the disjunction of the
  * cases in \f$ ( p^{ac}_{t-1} , p^{ac}_t , \kappa_t ) \f$, but where a ramp
  * exceeds the span of the outputs, which would need the windows of (41)
- * tightened by the ranges; (45) dominates the box \f$ P^{mn}_t u_t \leq
- * p^{ac}_t \leq P^{su}_t v_t + P^{mx}_t ( u_t - v_t ) \f$, and so it takes
- * the place of its last row. This needs \f$ \Delta^{M-}_t \leq
+ * tightened by the ranges, and where the range of a case is empty (e.g.,
+ * that of \f$ \phi^n_t \f$ and \f$ g^h_t \f$ if \f$ \tilde p_t >
+ * P^{mx}_t \f$), whose indicator the relaxation may then make positive;
+ * (45) dominates the box \f$ P^{mn}_t u_t \leq p^{ac}_t \leq P^{su}_t v_t
+ * + P^{mx}_t ( u_t - v_t ) \f$, and so it takes the place of its last
+ * row. This needs \f$ \Delta^{M-}_t \leq
  * \tilde\Delta_t \f$, i.e., a stable instant is never a deep decrease, and
  * std::logic_error is thrown otherwise. With the bands, the end of a
  * modulation is \f$ e_t = f^+_{t+1} + f^-_{t+1} \f$
@@ -1481,6 +1503,11 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * minimum down time, one per band of the landing output), the shut-downs
  * (past the minimum up time, from a stable label) and the idle instants,
  * those that reach no node at \f$ T - 1 \f$ being pruned. The labels of F5
+ * and F6 count the steps of a modulation up to \f$ \min\{ L^M , T + 1 \}
+ * \f$ also where \f$ L^M \f$ cannot bind [see NuclearRules::len_binds()],
+ * since in the relaxation the outputs of the nodes are averaged and a flow
+ * could run along a longer modulation; those of F7, whose paths are
+ * schedules, do not. The labels of F5
  * have no counter of the day and of the week, whose limits are then the
  * rows (28') and (28) on the
  * flows of the arcs that start a modulation, on the start-ups and on the
@@ -1506,9 +1533,10 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * the second row of (49) at each on-node \f$ N \f$ not at \f$ T - 1 \f$,
  * where \f$ [ - w^-_a , w^+_a ] \f$ is the window of the move and
  * \f$ [ \alpha_a , \beta_a ] \f$ its range intersected with
- * \f$ [ P^{mn}_t , P^{mx}_t ] \f$ (with \f$ [ P^{mn}_t , P^{su}_t ] \f$ for
- * a restart, which has no \f$ q^a \f$), \f$ q^a \leq P^{sd}_t y_a \f$ on a
- * shut-down, and \f$ q^a = p_{-1} y_a \f$ on the arcs out of the source.
+ * \f$ [ P^{mn}_t , P^{mx}_t ] \f$ (with \f$ [ P^{mn}_t , \min\{ P^{su}_t ,
+ * P^{mx}_t \} ] \f$ for a restart, which has no \f$ q^a \f$), \f$ q^a
+ * \leq P^{sd}_t y_a \f$ on a shut-down, and \f$ q^a = p_{-1} y_a \f$ on
+ * the arcs out of the source.
  * F7 restricts the output at \f$ t \f$ to the finite set \f$ Q_t \f$ of the
  * anchors of the instants (\f$ P^{mn} \f$, \f$ P^{mx} \f$, \f$ P^{su} \f$,
  * \f$ P^{sd} \f$, \f$ \tilde p \f$, the breakpoints of the bands, \f$ p_{-1}
@@ -2768,17 +2796,21 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// NuclearUnitBlockSolution does not save by name (i.e., but
  /// \f$ m_t \f$, \f$ d_t \f$, \f$ \delta_t \f$, \f$ \delta'_t \f$ and
  /// \f$ \delta''_t \f$), group by group in the order they were generated
+ /// [see add_rule_group()]
  template< class F >
  void for_each_rule_variable( F f ) const {
-  static const std::vector< std::string > named = { "m_thermal" ,
-   "m_down_nuclear" , "deep_nuclear" , "deep_drop_nuclear" ,
-   "deep_low_nuclear" };
-  for( Index i = f_rule_group0 ; i < get_number_static_variables() ; ++i )
-   if( std::find( named.begin() , named.end() ,
-                  get_s_var_name( i ) ) == named.end() )
-    if( auto g = get_static_variable_v< ColVariable >( i ) )
-     for( auto & x : *g )
-      f( x );
+  for( const auto i : v_rule_groups )
+   if( auto g = get_static_variable_v< ColVariable >( i ) )
+    for( auto & x : *g )
+     f( x );
+  }
+
+ /// adds the group \p v of static Variable of the rules, named \p name,
+ /// which a NuclearUnitBlockSolution saves with the others of
+ /// for_each_rule_variable()
+ void add_rule_group( std::vector< ColVariable > & v , std::string name ) {
+  v_rule_groups.push_back( get_number_static_variables() );
+  add_static_variable( v , std::move( name ) );
   }
 
  /// the band of InitialPower, 0, 1 or 2 here (1, 2 and 3 in the text),
@@ -2973,9 +3005,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// true if F1 has the rows of F1Strong [see there]
  bool f_f1_strong = false;
 
- /// the index of the first group of static Variable of the rules, those
- /// of ThermalUnitBlock coming before
- Index f_rule_group0 = 0;
+ /// the indices of the groups of static Variable of the rules that a
+ /// NuclearUnitBlockSolution does not save by name [see add_rule_group()]
+ std::vector< Index > v_rule_groups;
 
  /// a copy of the rules [see RunRules]: the positions in
  /// v_Y_plus of its runs, its first and last instant \p a and \p b (the

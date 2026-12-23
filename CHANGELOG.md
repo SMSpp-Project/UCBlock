@@ -15,29 +15,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removes a state when another one is not larger than it plus
   epsilon / T, the state that removes it being then removed only exactly,
   so that the schedule costs at most the optimum plus epsilon; `get_lb()`
-  is its value less epsilon / T for each instant at which a state has been
-  so removed (counted in `DPStats::slack` and `slack_inst` of
+  is its value less, for each instant at which a state has been so removed
+  (counted in `DPStats::slack` and `slack_inst` of
   `ThermalUnitExtDPSolver`; in `ThermalUnitDPSolver` by its economic
-  dispatches with labels), and `get_ub()` its value; a change of its value
-  asks for the run again.
+  dispatches with labels), the largest excess over it of the state that
+  removed one there, at most epsilon / T (`DPStats::slack_cost`, computed
+  by `ThermalUnitDPSolverBase::max_excess()`), and `get_ub()` its value; a
+  change of its value asks for the run again.
 - `dblDomAcc` of `ThermalUnitDPSolverBase`, 0 by default: theta > 0 makes
   the error of the domination the larger of `dblDomEps` and theta times
   the accuracy asked, the larger of `dblAbsAcc` and of `dblRelAcc` times
   the value of the last schedule (at least 1), which a `LagBFunction`
-  passes on from the Solver of its dual.
+  passes on from the Solver of its dual: either accuracy is enough, as in
+  the `:MILPSolver` and in `BranchAndXSolver`.
 - `intDomPieces` of `ThermalUnitExtDPSolver`, 0 by default: with 1, at an
   instant at which no state has been removed within the error sigma, each
   value function of three pieces or more is replaced by its convex
   majorant within sigma made of the chords of the longest runs of pieces
   that stay within sigma of it (`ThermalUnitDPSolverBase::chord_majorant()`),
-  the instant counting as one with a removal, and the schedule is priced
-  again; `DPStats::cut_pieces` counts the pieces removed.
+  the instant counting as one with a removal of sigma, and the schedule is
+  priced again, `get_lb()` starting from the value of the dynamic program;
+  `DPStats::cut_pieces` counts the pieces removed.
 - `intUseCutOff` of `ThermalUnitExtDPSolver`, 0 by default: with 1 a
   finite `dblUpCutOff` bounds the states as an incumbent of that value
   would, and a run that finds no schedule as good returns `kCutOff`, with
   `get_lb()` the cutoff (less the error of `dblDomEps`).
 - `DPStats::bounded_at`, the states removed by the bounding instant by
   instant.
+- `ThermalUnitExtDPSolver::new_var_solution()`, with `intMaxSol`: up to
+  `intMaxSol - 1` schedules besides the optimal one, the backtracks of the
+  other on-states at the last instant by their least value and of the
+  ending off, each feasible and valued by `get_var_value()`, as a
+  `LagBFunction` asks for further linearizations; none when the schedule
+  returned is an incumbent.
+- `ThermalUnitBlock::FormBits` and `NuclearUnitBlock::NuclearFormBits`, the
+  bits of the formulation int that each class reads, which a
+  `static_assert` keeps apart.
+- The unit test checks the relaxations of F5 and F6 against that of F2 on
+  a unit on which L^M cannot bind, and the chain of the relaxations also
+  on 40 such units, whether L^M binds after `set_initial_power()`, an
+  interval of `dblDomEps` narrower than sigma times its instants, and the
+  schedules of `new_var_solution()` (`TUEDPCfg-sols.txt`).
 - The unit test fails, rather than passing with the comparisons skipped,
   where a `Solver` it compares with is not in the build and the option
   `--require-milp` is given, which ctest passes when MILPSolver is built
@@ -438,6 +456,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- F5 and F6 of `NuclearUnitBlock` count the steps of a modulation up to
+  min{L^M, T + 1} also where L^M cannot bind, so that their relaxations
+  satisfy (37) and are not below that of F2; F7 keeps them collapsed.
+- The start-up and shut-down limits of the rows (42) and (45') of
+  `NuclearUnitBlock`, and of the restarts of F5, F6 and F7, are cut at the
+  maximum power of their instant.
+- The incremental domination of `ThermalUnitExtDPSolver` also takes the
+  states reached by a move of window {delta}, the full steps of the
+  modulations, whose domain is that of their predecessor shifted by delta.
+- `NuclearUnitBlock::for_each_rule_variable()` walks the groups of
+  `Variable` of the rules by the indices saved when they are generated
+  (`add_rule_group()`) instead of by their names.
+- The references of `NuclearUnitBlock.h` have the chapter of Bacci,
+  Frangioni and Gentile (2024) on the DP-based MIP formulations, and the
+  DOI of Guan, Pan and Zhou (2018).
 - PBeFS at the commit `f2c68a0` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
 - F2, F3a, F4 and F2A of `NuclearUnitBlock` bound the output after the
   move by the cases of the instant ("ModulationAfter_Nuclear"),
@@ -1149,6 +1182,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it read the missing duals out of bounds. The pieces only the argument
   has are ignored
 
+
+- `NuclearUnitExtDPSolver` and `NuclearUnitDPSolver` reload their data
+  when a new InitialPower or initial state changes whether L^M may bind
+  with the same `max_mod_length()`, where they let a modulation from the
+  initial output run longer than L^M.
+- The closing boxes of `NUBCfg-T-F1S.txt` and `NUBCfg-T-TR-TM-S.txt` are
+  77 columns wide.
 - The setters of the costs of the rules of `NuclearUnitBlock` refuse a
   negative value also under `issueAMod` `eDryRun`, whose meaning stays the
   usual one: the folding of a change of the `Objective`, which takes the

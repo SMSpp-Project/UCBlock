@@ -485,7 +485,7 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
 
  // add the corresponding group to ThermalUnitBlock static Variable, the
  // first of the rules [see for_each_rule_variable()]
- f_rule_group0 = get_number_static_variables();
+ v_rule_groups.clear();
  add_static_variable( v_modulation , "m_thermal" );
 
  // fixing the modulation variable to 0 - - - - - - - - - - - - - - - - - - -
@@ -533,7 +533,7 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   v_modulation_start.resize( f_time_horizon );
   for( auto & var : v_modulation_start )
    var.set_type( ColVariable::kPosUnitary );
-  add_static_variable( v_modulation_start , "m_start_nuclear" );
+  add_rule_group( v_modulation_start , "m_start_nuclear" );
   }
 
  // the band of the output and the end of a modulation, if the output is
@@ -544,11 +544,11 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   v_band.resize( 3 * f_time_horizon );
   for( auto & var : v_band )
    var.set_type( ColVariable::kBinary );
-  add_static_variable( v_band , "band_nuclear" );
+  add_rule_group( v_band , "band_nuclear" );
   v_modulation_end.resize( f_time_horizon );
   for( auto & var : v_modulation_end )
    var.set_type( ColVariable::kPosUnitary );
-  add_static_variable( v_modulation_end , "m_end_nuclear" );
+  add_rule_group( v_modulation_end , "m_end_nuclear" );
   }
 
  // the deep-decrease Variable: at t = 0 there is no deep decrease unless
@@ -589,7 +589,7 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   v_deep_done.resize( f_time_horizon );
   for( auto & var : v_deep_done )
    var.set_type( ColVariable::kPosUnitary );
-  add_static_variable( v_deep_done , "deep_done_nuclear" );
+  add_rule_group( v_deep_done , "deep_done_nuclear" );
   }
 
  // the starts of the downward modulations in the default formulation, if
@@ -598,7 +598,7 @@ void NuclearUnitBlock::generate_abstract_variables( Configuration * stvv ) {
   v_mod_start_dn.resize( f_time_horizon );
   for( auto & var : v_mod_start_dn )
    var.set_type( ColVariable::kPosUnitary );
-  add_static_variable( v_mod_start_dn , "m_start_dn_nuclear" );
+  add_rule_group( v_mod_start_dn , "m_start_dn_nuclear" );
   }
 
  // the Variable of the formulations of the rules other than the default one

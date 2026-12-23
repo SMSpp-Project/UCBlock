@@ -552,11 +552,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// returns a valid lower bound on the optimal objective function value
  /** The value of the path, less the error that the domination within
   * dblDomEps of the economic dispatches with labels may have made: the
-  * sum over the instants of the largest slack \f$ \varepsilon / T \f$
-  * with which a state has been removed there by the last run, which
-  * solves them all again, the runs of a path being disjoint [see
-  * ThermalUnitDPSolverBase::dblDomEps]; the value itself if no state has
-  * been so removed. */
+  * sum over the instants of the largest excess, at most \f$ \varepsilon /
+  * T \f$, over a state of the one that has removed it within the slack
+  * there in the last run, which solves them all again, the runs of a path
+  * being disjoint [see ThermalUnitDPSolverBase::dblDomEps]; the value
+  * itself if no state has been so removed. */
  OFValue get_lb( void ) override;
 
  /// returns a valid upper bound on the optimal objective function value
@@ -966,8 +966,9 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
   /// the error the domination within dblDomEps may have made at each
   /// instant: \p s[ k ] becomes the larger of itself and the largest
-  /// slack with which a state at \f$ k \f$ has been removed by the sweeps
-  /// since clear_slack() (only LabelledEDSolver removes any)
+  /// excess, within the slack, with which a state at \f$ k \f$ has been
+  /// removed by the sweeps since clear_slack() (only LabelledEDSolver
+  /// removes any)
 
   void add_slack( std::vector< double > & s ) const {
    for( Index k = 0 ; k < f_slack.size() ; ++k )

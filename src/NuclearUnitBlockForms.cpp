@@ -280,7 +280,7 @@ void NuclearUnitBlock::generate_form_variables( void )
   for( auto & x : v )
    x.set_type( type );
   if( n )
-   add_static_variable( v , name );
+   add_rule_group( v , name );
   };
 
  if( graph ) {
@@ -326,8 +326,8 @@ void NuclearUnitBlock::generate_form_variables( void )
    v_mod_end_up[ h ].set_type( te );
    v_mod_end_dn[ h ].set_type( te );
    }
-  add_static_variable( v_mod_end_up , "m_end_up_nuclear" );
-  add_static_variable( v_mod_end_dn , "m_end_dn_nuclear" );
+  add_rule_group( v_mod_end_up , "m_end_up_nuclear" );
+  add_rule_group( v_mod_end_dn , "m_end_dn_nuclear" );
 
   // the flow on the automaton of the modulations of F2A, which never
   // changes [see automaton_rules()]
@@ -911,12 +911,16 @@ void NuclearUnitBlock::build_compact_rows( void )
     const double lp1 = t ? get_operational_min_power( t - 1 )
                          : power_before();
     Ex su( & v_start_power[ t - it0 ] ) , sd( & v_stop_power[ t - it0 ] );
-    row( gb , su - v_StartUpLimit[ t ] * v( t ) , -INF , 0 );
+    // the limits within the maximum power of their instant; at 0 the output
+    // before the shut-down is the initial one, hence pi^sd_0 = p_{-1} w_0
+    // (with SD_0 >= p_{-1}, else w_0 = 0)
+    const double up1 = t ? get_operational_max_power( t - 1 )
+                         : power_before();
+    row( gb , su - std::min( double( v_StartUpLimit[ t ] ) ,
+                             get_operational_max_power( t ) ) * v( t ) ,
+         -INF , 0 );
     row( gb , su - lp * v( t ) , 0 , INF );
-    // at 0 the output before the shut-down is the initial one, hence
-    // pi^sd_0 = p_{-1} w_0 (with SD_0 >= p_{-1}, else w_0 = 0)
-    const double sdc = t ? v_ShutDownLimit[ t ]
-                         : std::min( v_ShutDownLimit[ 0 ] , power_before() );
+    const double sdc = std::min( double( v_ShutDownLimit[ t ] ) , up1 );
     row( gb , sd - sdc * w( t ) , -INF , 0 );
     row( gb , sd - lp1 * w( t ) , 0 , INF );
     }
@@ -955,9 +959,7 @@ void NuclearUnitBlock::build_compact_rows( void )
    Ex la_ = p( t ) - la( lp , - mrd ) * st - la( lp , Du ) * fu -
             la( lp , 0 ) * f( 0 , t + 1 );
    if( t >= it0 ) {
-    hi.add( w( t ) , - ( t ? v_ShutDownLimit[ t ]
-                           : std::min( v_ShutDownLimit[ 0 ] ,
-                                       power_before() ) ) );
+    hi.add( w( t ) , - ub( v_ShutDownLimit[ t ] ) );
     lo.add( w( t ) , - lp1 );
     ha.add( v( t ) , - std::min( double( v_StartUpLimit[ t ] ) , up ) );
     la_.add( v( t ) , - lp );
@@ -1244,8 +1246,14 @@ void NuclearUnitBlock::build_label_graph( std::vector< LGNode > & nodes ,
  const Index T = f_time_horizon;
  const int form = f_rules_form;
  const bool f7 = ( ! automaton ) && ( form == F7Form );
- const auto R = automaton ? automaton_rules()
-                          : rules_of( form != F5Form );
+ auto R = automaton ? automaton_rules() : rules_of( form != F5Form );
+ // F5 and F6 count the steps also where L^M cannot bind, the outputs of
+ // their nodes being averaged in the relaxation: so their flows satisfy
+ // (37); the paths of F7 are schedules, on which L^M cannot bind
+ if( ( ! automaton ) && ( ! f7 ) && ( ! R.len_binds() ) ) {
+  R.mod_length = std::min( R.mod_length , T + 1 );
+  R.finalize();
+  }
  const Index tp = std::max( f_MinUpTime , Index( 1 ) );
  const Index tm = std::max( f_MinDownTime , Index( 1 ) );
  const double INF = Inf< double >();
@@ -1698,7 +1706,8 @@ void NuclearUnitBlock::build_graph_rows( void )
    }
   if( a.kind == 1 ) {
    const double lo = std::max( get_operational_min_power( t ) , a.lo );
-   const double hi = std::min( v_StartUpLimit[ t ] , a.hi );
+   const double hi = std::min( { double( v_StartUpLimit[ t ] ) ,
+                                 get_operational_max_power( t ) , a.hi } );
    Ex pl( & v_arc_land[ a.pland ] );
    row( ga , pl - Ex( y , lo ) , 0 , INF );
    row( ga , pl - Ex( y , hi ) , -INF , 0 );
@@ -2201,7 +2210,7 @@ void NuclearUnitBlock::generate_copy_variables( void )
   v.resize( n );
   for( auto & x : v )
    x.set_type( type );
-  add_static_variable( v , name );
+  add_rule_group( v , name );
   };
  make( v_cp_mod_up , ColVariable::kPosUnitary , "cp_m_up_nuclear" );
  make( v_cp_mod_dn , ColVariable::kPosUnitary , "cp_m_dn_nuclear" );

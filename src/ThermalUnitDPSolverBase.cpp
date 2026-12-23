@@ -856,6 +856,48 @@ bool ThermalUnitDPSolverBase::is_dominated_by( const PQFun & F1 ,
 
 /*--------------------------------------------------------------------------*/
 
+double ThermalUnitDPSolverBase::max_excess( const PQFun & F1 ,
+                                            const PQFun & F2 )
+{
+ double e = - TUEDPINF;
+ std::size_t j = 0;
+ for( const auto & f : F1 ) {
+  // the pieces of F2 that meet [ f.left , f.right ], whose union must
+  // cover it
+  while( ( j > 0 ) && ( F2[ j - 1 ].right >= f.left ) )
+   --j;
+  double p = f.left;
+  for( std::size_t k = j ; ( k < F2.size() ) && ( F2[ k ].left <= f.right ) ;
+       ++k ) {
+   const auto & q = F2[ k ];
+   if( q.right < p )
+    continue;
+   if( q.left > p + 1e-12 )
+    return( TUEDPINF );
+   const double l = std::max( p , q.left );
+   const double r = std::min( f.right , q.right );
+   // the largest of q - f on [ l , r ]: at an end, or at the vertex if it
+   // is concave there
+   const double a = q.alfa - f.alfa , b = q.beta - f.beta ,
+                c = q.gamma - f.gamma;
+   const auto D = [ & ]( double x ) { return( ( a * x + b ) * x + c ); };
+   e = std::max( { e , D( l ) , D( r ) } );
+   if( a < 0 ) {
+    const double v = - b / ( 2 * a );
+    if( ( v > l ) && ( v < r ) )
+     e = std::max( e , D( v ) );
+    }
+   p = r;
+   j = k;
+   }
+  if( p < f.right - 1e-12 )
+   return( TUEDPINF );
+  }
+ return( e );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void ThermalUnitDPSolverBase::sliding_min(
  Scratch & scr , const PQFun & F , double ramp_up , double ramp_down ,
  double lo , double hi , PQFun & out )

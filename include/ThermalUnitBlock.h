@@ -326,6 +326,11 @@ class ThermalUnitBlock : public UnitBlock
   * 22) and SUTypes (23) read in the same int, which leaves it free. */
  static constexpr int DPRestr = 1 << 24;
 
+ /// the bits of the formulation int that ThermalUnitBlock reads, which a
+ /// derived class that reads others of the same int leaves free
+ static constexpr int FormBits = FormMsk | PCuts | ZWCont | TRes | SUTypes |
+                                 DPRestr;
+
  /// the "three binaries" (3bin) formulation is used
  static constexpr unsigned char tbinForm = 0;
 

@@ -450,6 +450,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   *   function has been replaced by a majorant with fewer pieces
   *   [see intDomPieces];
   *
+  * - slack_cost: the error these instants may have made, the sum over
+  *   them of the largest excess over its state of a state that removes
+  *   it within sigma, and of sigma where majorants are taken;
+  *
   * - cut_pieces: the pieces the majorants have removed. */
 
  struct DPStats {
@@ -466,6 +470,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   unsigned long long slack_inst = 0;
   unsigned long long cut_pieces = 0;
   double sigma = 0;
+  double slack_cost = 0;
   std::vector< unsigned long long > pieces_at;
   std::vector< unsigned long long > bounded_at;
   };
@@ -492,18 +497,20 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  bool has_var_solution( void ) override { return( f_solved ); }
 
  /// returns a valid lower bound on the optimal objective function value
- /** The value of the schedule, less the error that the domination within
-  * dblDomEps may have made in the last run: sigma times the instants at
-  * which it has removed a state or cut pieces [see DPStats], and less what
-  * pricing the schedule again has added to the value of the dynamic
-  * program [see intDomPieces]; dblUpCutOff if the run has stopped there
+ /** The value of the dynamic program, less the error that the domination
+  * within dblDomEps may have made in the last run, at each instant at
+  * which it has removed a state or cut pieces the largest excess of a
+  * removal there, at most sigma, or sigma [see slack_cost of DPStats]:
+  * along the chain of the removals of an instant one step at most is
+  * within sigma [see prune_states()]. The value of the schedule, priced
+  * again, is not larger than that of the dynamic program with the
+  * majorants [see intDomPieces]; dblUpCutOff if the run has stopped there
   * [see intUseCutOff]. */
  OFValue get_lb( void ) override {
   if( f_cut_off )
-   return( f_up_cut - f_stats.sigma * f_stats.slack_inst );
+   return( f_up_cut - f_stats.slack_cost );
   return( ( f_best_cost < TUEDPINF ) && f_stats.slack_inst ?
-          f_best_cost - f_stats.sigma * f_stats.slack_inst - f_maj_gap
-          : f_best_cost );
+          f_best_cost + f_maj_gain - f_stats.slack_cost : f_best_cost );
   }
 
  /// returns a valid upper bound on the optimal objective function value
@@ -511,8 +518,20 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 
  /// returns the value of the current solution, if any
  OFValue get_var_value( void ) override {
-  return( f_best_cost );
+  return( f_alt_sols > 1 ? f_alt_val : f_best_cost );
   }
+
+ /// computes another schedule, if any, out of the last run
+ /** Up to intMaxSol - 1 schedules besides the optimal one, out of the
+  * on-states at the last instant in increasing order of their least value,
+  * and of the ending off, as LagBFunction asks for further linearizations:
+  * each is the backtrack of a different final state, hence a feasible
+  * schedule, written by get_var_solution() and valued by get_var_value(),
+  * while get_lb() and get_ub() stay at those of the run; the next
+  * compute() goes back to the optimal schedule. None when the schedule
+  * returned is an incumbent rather than a path of the run, or with a
+  * design decision; each costs a backtrack, \f$ O( T ) \f$. */
+ bool new_var_solution( void ) override;
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- THE PARAMETERS ---------------------------------*/
@@ -605,6 +624,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intTrimDomination ): f_trim_dom = ( value != 0 ); return;
    case( intBoundPrune ): f_bound_prune = ( value != 0 ); return;
    case( intDomination ): f_dom_young = ( value != 0 ); return;
+   case( intMaxSol ): f_max_sol = value; return;
    case( intDomPieces ):
    case( intUseCutOff ): {
     // another use of the error or of the cutoff asks for the run again
@@ -638,6 +658,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intDomination ): return( f_dom_young ? 1 : 0 );
    case( intDomPieces ): return( f_dom_pieces ? 1 : 0 );
    case( intUseCutOff ): return( f_use_cut ? 1 : 0 );
+   case( intMaxSol ): return( f_max_sol );
    }
   return( Solver::get_int_par( par ) );
   }
@@ -789,8 +810,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// run the forward recursion (1)-(5) of the file comment
  void run_DP( void );
 
- /// recover the optimal schedule by walking the recursion backwards
- void build_solution( void );
+ /// recover the optimal schedule by walking the recursion backwards, or
+ /// that of the on-state \p term at the last instant (of the ending off if
+ /// off_term()) [see new_var_solution()]
+ void build_solution( std::size_t term = std::size_t( -1 ) );
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- THE BOUND OF THE COMPLETION ----------------------*/
@@ -910,11 +933,21 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  bool f_use_cut{ false };     ///< intUseCutOff
  /// the run has replaced value functions by majorants [see intDomPieces]
  bool f_majorized{ false };
- /// how much the value of the schedule priced again exceeds that of the
- /// dynamic program [see get_lb()]
- double f_maj_gap{ 0 };
+ /// the value of the dynamic program with the majorants less that of the
+ /// schedule priced again [see get_lb()]
+ double f_maj_gain{ 0 };
  /// the run has stopped at dblUpCutOff [see intUseCutOff]
  bool f_cut_off{ false };
+ int f_max_sol{ 1 };          ///< intMaxSol [see new_var_solution()]
+ int f_alt_sols{ 1 };         ///< the schedules given out of the run
+ double f_alt_val{ 0 };       ///< the value of the last of them
+ /// the final states of the other schedules, in the order they are given
+ /// (the ending off as off_term()), and the next one
+ std::vector< std::size_t > v_alt;
+ std::size_t f_alt_next{ 0 };
+ static constexpr std::size_t off_term( void ) {
+  return( std::size_t( -2 ) );
+  }
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >

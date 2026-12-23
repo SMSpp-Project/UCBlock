@@ -18379,6 +18379,50 @@ static void test_nuclear_startup_stability_rows( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* The relaxations of F5 and F6 are not below that of F2 when L^M cannot
+ * bind: P^mn = 10, P^mx = 13, ramps of 2 up and 1 down and L^M = 4, so that
+ * a modulation has at most floor( 3 / 1 ) + 1 = 4 steps, B = 2, the unit on
+ * throughout from InitialPower 12.8, costs of the output, of the downward
+ * steps and of the downward modulations. With the steps not counted, the
+ * flows could run along modulations of 5 steps, and the relaxation of F6
+ * was 56.971 against 57.2 of F2 (both less 5000). */
+
+static void test_nuclear_graph_long_modulation( void )
+{
+ NURules d;
+ d.T = 5;
+ d.minP = 10;
+ d.maxP = 13;
+ d.ru = 2;
+ d.rd = 1;
+ d.su = d.sd = 13;
+ d.initUD = 10;
+ d.initP = 12.8;
+ d.modT = 3;
+ d.initMod = 3;
+ d.L = 4;
+ d.mru = d.mrd = 0;
+ d.lin = { 3 , -3 , 3 , -1 , 3 };
+ d.downc_t = { 2 , 1 , 2 , 1 , 0 };
+ d.scost_t = { 0 , 0 , 1 , 2 , 0 };
+ d.cnst.assign( d.T , -1000 );
+ d.suc.assign( d.T , 0 );
+ std::map< std::string , double > lp;
+ for( const std::string f : { "F2" , "F5" , "F6" } ) {
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , "NUBCfg-T-" + f + ".txt" );
+  lp[ f ] = relaxation_value( nub );
+  delete nub;
+  }
+ if( std::isnan( lp[ "F2" ] ) )
+  return;  // no :MILPSolver of LPRelaxBSCfg.txt in the build
+ for( const std::string f : { "F5" , "F6" } )
+  check( lp[ f ] >= lp[ "F2" ] - 1e-6 , "L^M not binding: the relaxation "
+         "of " + f + " is " + str( lp[ f ] ) + ", below " + str( lp[ "F2" ] ) +
+         " of F2" );
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The chain of the continuous relaxations of the formulations, under the
  * basic rules (no band, no deep decrease) and for random linear costs: the
  * relaxation of F2 is at least as tight as those of F1 and F1T, those of
@@ -18390,7 +18434,9 @@ static void test_nuclear_startup_stability_rows( void )
  * minimum over all the commitments of the relaxation of F2 at a fixed
  * commitment: equal under the assumptions of Theorem F8 (no daily limit,
  * tau^- + max{ B^v , 1 } >= B), not above it otherwise; and F2 at the
- * optimal commitment is not above the optimum. */
+ * optimal commitment is not above the optimum. The cases from the 41st on
+ * are the first 40 with L^M at the smallest value that cannot bind, so that
+ * the labels of F5 and F6 count steps that no schedule can take. */
 
 static void test_nuclear_forms_LP_chain( void )
 {
@@ -18418,8 +18464,12 @@ static void test_nuclear_forms_LP_chain( void )
  // the gap of the relaxation of each formulation from the optimum,
  // relative to | optimum |, summed over the cases compared
  std::map< std::string , double > rgap;
- for( int i = 0 ; i < 40 ; ++i ) {
-  auto d = random_rules( 1000 + i , true );
+ for( int i = 0 ; i < 80 ; ++i ) {
+  auto d = random_rules( 1000 + ( i % 40 ) , true );
+  if( i >= 40 )
+   d.L = unsigned( std::floor( ( std::max( d.maxP , d.initP ) -
+                                 std::min( d.minP , d.initP ) ) /
+                               std::min( d.ru , d.rd ) ) ) + 1;
   const auto what = "LP chain, random " + std::to_string( i ) + " (" +
                     describe( d ) + ")";
   auto ref = new_rules_NU( d );
@@ -25011,6 +25061,70 @@ static void test_nuclear_len_binds_initial_power( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* Whether L^M binds follows set_initial_power(): P^mn = 0, P^mx = 100,
+ * ramps of 60 and L^M = 2, so that from InitialPower 50 a modulation has at
+ * most 2 steps and L^M cannot bind, while from InitialPower 140 the steps
+ * 140 -> 80 -> 20 -> 0 are 3. The output costs 10 a MW: after the change
+ * of InitialPower from 50 to 140 the optimum is 80, 20, then 20 at 2, the
+ * stability after the modulation, and 0 at 3, -2800 in all, as for a fresh
+ * unit with InitialPower 140 (with L^M still taken as not binding, the
+ * dynamic programs went down to 0 at 2, -3000, violating the rows of the
+ * longest modulation). */
+
+static void test_nuclear_len_binds_set_initial_power( void )
+{
+ NURules d;
+ d.T = 4;
+ d.minP = 0;
+ d.maxP = 200;
+ d.av.assign( d.T , 0.5 );
+ d.ru = d.rd = 60;
+ d.su = d.sd = 30;
+ d.initUD = 5;
+ d.initP = 140;
+ d.mru = d.mrd = 0;
+ d.L = 2;
+ d.lin.assign( d.T , 10 );
+ d.cnst.assign( d.T , -1000 );
+ d.suc.assign( d.T , 0 );
+ auto ref = new_rules_NU( d );
+ generate_from_file( ref , "TUBCfg-T.txt" );
+ const double v0 = rules_DP_value( ref );
+ delete ref;
+ check( close( v0 , -2800 ) , "L^M after set_initial_power(): the dynamic "
+        "program of a fresh unit gives " + str( v0 ) + " instead of -2800" );
+
+ d.initP = 50;
+ for( const auto & sn : NUCLEAR_DP ) {
+  const std::string what = "L^M after set_initial_power(), " + sn;
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , "TUBCfg-T.txt" );
+  auto slv = new_DP( sn );
+  nub->register_Solver( slv );
+  double v = std::nan( "" );
+  try {
+   slv->compute();
+   std::vector< double > ip = { 140 };
+   nub->set_initial_power( Block::MF_dbl_sp( ip ) , Range( 0 , 1 ) );
+   if( slv->compute() == Solver::kOK ) {
+    v = slv->get_ub();
+    slv->get_var_solution();
+    SimpleConfiguration< double > tol( 1e-7 );
+    check( nub->is_feasible( true , & tol ) , what + ": the schedule is "
+           "not feasible, " + violated_row( nub , 1e-7 ) );
+    }
+   }
+  catch( std::exception & e ) {
+   check( false , what + ": throws " + e.what() );
+   }
+  check( close( v , v0 ) , what + ": the DP gives " + str( v ) +
+         " instead of " + str( v0 ) );
+  nub->unregister_Solver( slv , true );
+  delete nub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The Solution of a NuclearUnitBlock carries every Variable of the rules,
  * so that a convex combination of Solutions written back is the convex
  * combination of the points [see NuclearUnitBlockSolution::read()]: two
@@ -25393,8 +25507,11 @@ static void test_DP_chord_majorant( void )
  * functions are also replaced by majorants with fewer pieces
  * (TUEDPCfg-pieces.txt), with dblDomAcc 1 the error is the absolute
  * accuracy asked, 20 (TUEDPCfg-acc.txt): the interval between get_lb() and
- * the value contains the optimum and is at most 20 wide, the value is that
- * of the schedule, which is feasible, and the majorants have cut pieces.
+ * the value contains the optimum and is at most 20 wide, and narrower than
+ * sigma times the instants with a removal within the slack or with
+ * majorants (the excess of each removal being taken in place of sigma),
+ * the value is that of the schedule, which is feasible, and the majorants
+ * have cut pieces.
  * Then a cutoff of -100 (TUEDPCfg-cut.txt) on a unit worth -200 on
  * throughout, which it has to find, and on one worth -40, at which it stops
  * with kCutOff and a lower bound not above the optimum. */
@@ -25432,6 +25549,10 @@ static void test_nuclear_DP_dom_uses( void )
    }
   const auto & s = static_cast< ThermalUnitExtDPSolver * >(
                                                     slv )->get_dp_stats();
+  const double sm = s.sigma * s.slack_inst;
+  check( ( s.slack_inst > 0 ) && ( ub - lb < sm - tol ) , what + ": the "
+         "interval is " + str( ub - lb ) + " wide, sigma times the " +
+         std::to_string( s.slack_inst ) + " instants " + str( sm ) );
   if( sn.find( "pieces" ) != std::string::npos )
    check( ( s.cut_pieces > 0 ) && ( s.pieces < pieces0 ) , what + ": " +
           std::to_string( s.cut_pieces ) + " pieces cut, " +
@@ -25472,6 +25593,62 @@ static void test_nuclear_DP_dom_uses( void )
   cub->unregister_Solver( slv , true );
   delete cub;
   }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The schedules of NuclearUnitExtDPSolver after the optimal one, on the
+ * unit of 96 instants [see eps_unit()], with intMaxSol 3
+ * (TUEDPCfg-sols.txt): new_var_solution() gives one or two more (the
+ * final states that the bounds have left), each feasible, valued by
+ * get_var_value() as the Objective values it, not below the optimum and
+ * different from the others, and no more; get_lb() and
+ * get_ub() stay at the optimum, and the next compute() goes back to the
+ * optimal schedule. */
+
+static void test_nuclear_DP_more_schedules( void )
+{
+ auto nub = new_rules_NU( eps_unit() );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ auto slv = new_DP( "NuclearUnitExtDPSolver TUEDPCfg-sols.txt" );
+ nub->register_Solver( slv );
+ auto obj = static_cast< FRealObjective * >( nub->get_objective() );
+ SimpleConfiguration< double > ftol( 1e-7 );
+ const auto power = [ & ]( void ) {
+  std::vector< double > p( nub->get_time_horizon() );
+  auto it = nub->get_active_power( 0 );
+  for( auto & x : p )
+   x = ( it++ )->get_value();
+  return( p );
+  };
+ const auto st = slv->compute();
+ const double z = slv->get_ub();
+ const double tol = 1e-6 * std::max( 1.0 , std::abs( z ) );
+ slv->get_var_solution();
+ std::vector< std::vector< double > > seen = { power() };
+ int more = 0;
+ while( slv->new_var_solution() ) {
+  const auto what = "schedule " + std::to_string( ++more + 1 ) + " of a run";
+  slv->get_var_solution();
+  obj->compute();
+  const double v = slv->get_var_value();
+  check( nub->is_feasible( true , & ftol ) && close( obj->value() , v ) &&
+         ( v >= z - tol ) , what + ": value " + str( v ) + ", the Objective "
+         + str( obj->value() ) + ", the optimum " + str( z ) +
+         ", or it is not feasible" );
+  const auto p = power();
+  check( std::find( seen.begin() , seen.end() , p ) == seen.end() , what +
+         ": the same as an earlier one" );
+  seen.push_back( p );
+  check( close( slv->get_ub() , z ) , what + ": get_ub() moves" );
+  }
+ check( ( st == Solver::kOK ) && ( more >= 1 ) && ( more <= 2 ) , "more "
+        "schedules of a run: " + std::to_string( more ) +
+        " instead of 1 or 2" );
+ slv->compute();
+ check( close( slv->get_var_value() , z ) , "more schedules of a run: after "
+        "compute() the value is " + str( slv->get_var_value() ) );
+ nub->unregister_Solver( slv , true );
+ delete nub;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -25628,6 +25805,7 @@ int main( int argc , char ** argv )
   try {
    test_nuclear_forms_DP();
    test_nuclear_forms_LP_chain();
+  test_nuclear_graph_long_modulation();
    test_nuclear_forms_local_hull();
    test_nuclear_band_persp();
    test_nuclear_case_persp();
@@ -25871,6 +26049,7 @@ int main( int argc , char ** argv )
   test_nuclear_forms_DP();
   test_nuclear_startup_stability_rows();
   test_nuclear_forms_LP_chain();
+  test_nuclear_graph_long_modulation();
   test_nuclear_forms_local_hull();
   test_nuclear_band_persp();
   test_nuclear_case_persp();
@@ -25890,11 +26069,13 @@ int main( int argc , char ** argv )
   test_nuclear_DP_dom_eps();
   test_nuclear_DP_dom_eps_change();
   test_nuclear_DP_dom_uses();
+  test_nuclear_DP_more_schedules();
   test_nuclear_DP_rollout_fixings();
   test_ext_DP_shutdown_cost_at_0();
   test_DP_chord_majorant();
   test_nuclear_landing_one_sided();
   test_nuclear_len_binds_initial_power();
+  test_nuclear_len_binds_set_initial_power();
   test_nuclear_solution_combination();
   test_nuclear_deep_fixed_one();
   test_nuclear_negative_costs_round_trip();

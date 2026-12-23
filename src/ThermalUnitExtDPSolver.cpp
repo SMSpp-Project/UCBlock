@@ -89,6 +89,13 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
 
  process_modifications();
 
+ // back to the optimal schedule after the others [see new_var_solution()]
+ if( f_alt_sols > 1 ) {
+  if( stage == sol_OK )
+   stage = dp_OK;
+  f_alt_sols = 1;
+  }
+
  if( stage < dp_OK ) {
   run_DP();
   if( f_log ) {  // the counters of the run [see get_dp_stats()]
@@ -115,12 +122,12 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
   build_solution();
   // the majorants make the value of the dynamic program that of the
   // schedule found or more: the schedule is priced again, and get_lb()
-  // takes the difference off [see intDomPieces]
+  // starts from the value of the dynamic program [see intDomPieces]
   if( f_majorized && f_solved && ( ! has_design ) ) {
    const double raw = f_raw_value;
    const double v = schedule_cost( P , U , U_move );
    if( v < TUEDPINF ) {
-    f_maj_gap = std::max( v - raw , 0.0 );
+    f_maj_gain = raw - v;
     f_best_cost = design_value( v );
     }
    }
@@ -372,7 +379,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
  f_stats = DPStats();
  f_stats.sigma = dom_slack();
  f_majorized = f_cut_off = false;
- f_maj_gap = 0;
+ f_maj_gain = 0;
  if( time_horizon == 0 ) {
   f_best_cost = 0;
   stage = dp_OK;
@@ -791,6 +798,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   if( cut ) {
    f_stats.cut_pieces += cut;
    ++f_stats.slack_inst;
+   f_stats.slack_cost += sig;
    f_majorized = true;
    }
   };
@@ -804,10 +812,11 @@ void ThermalUnitExtDPSolver::run_DP( void )
    std::swap( m_shrunk , m_shrunk_prev );
    return;
    }
-  // the incremental domination: a state reached by a move of window { 0 }
-  // out of a state at t - 1 whose domain it keeps is the value function of
-  // the latter plus a function that only depends on p and on the tag of the
-  // move. Hence two such states with the same tag, whose predecessors
+  // the incremental domination: a state reached by a move of window
+  // { delta } out of a state at t - 1 whose domain it keeps, shifted by
+  // delta, is the value function of the latter at p - delta plus a function
+  // that only depends on p and on the tag of the move. Hence two such
+  // states with the same tag and the same delta, whose predecessors
   // could be compared at t - 1 and were not trimmed there, compare as their
   // predecessors did at the end of the pruning at t - 1, i.e., neither
   // removes nor trims the other (a state is only restricted afterwards as
@@ -818,12 +827,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
   m_carried.assign( v_F.size() , 0 );
   for( std::size_t i = 0 ; t && ( i < v_F.size() ) ; ++i ) {
    const auto & lk = v_link[ i ];
-   if( ( lk.back == BAD ) || ( lk.win_up != 0 ) || ( lk.win_down != 0 ) ||
+   if( ( lk.back == BAD ) || ( lk.win_up != - lk.win_down ) ||
        m_shrunk_prev[ lk.back ] )
     continue;
    const PQFun & G = f_F[ t - 1 ][ lk.back ];
-   m_carried[ i ] = ( v_F[ i ].front().left == G.front().left ) &&
-                    ( v_F[ i ].back().right == G.back().right );
+   m_carried[ i ] = ( v_F[ i ].front().left == G.front().left + lk.win_up ) &&
+                    ( v_F[ i ].back().right == G.back().right + lk.win_up );
    }
   const std::size_t nc = m_carried.size();
   PruneCount cnt;
@@ -844,7 +853,8 @@ void ThermalUnitExtDPSolver::run_DP( void )
 		[ & ]( std::size_t j , std::size_t i ) {
 		 if( ( j >= nc ) || ( i >= nc ) || ( ! m_carried[ j ] ) ||
 		     ( ! m_carried[ i ] ) || m_shrunk[ i ] ||
-		     ( v_link[ j ].move != v_link[ i ].move ) )
+		     ( v_link[ j ].move != v_link[ i ].move ) ||
+		     ( v_link[ j ].win_up != v_link[ i ].win_up ) )
 		  return( false );
 		 const std::size_t pj = v_link[ j ].back;
 		 const std::size_t pi = v_link[ i ].back;
@@ -857,6 +867,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   f_stats.split += cnt.split;
   f_stats.slack += cnt.slack;
   f_stats.slack_inst += ( cnt.slack > 0 );
+  f_stats.slack_cost += cnt.excess;
   const auto & keep = m_prune.keep;
   // compact in-place, preserving order
   std::size_t out = 0;
@@ -1689,8 +1700,9 @@ double ThermalUnitExtDPSolver::schedule_cost(
 // When the horizon terminates *off* (best_off < best_on), the chain is
 // bootstrapped from f_any_pred[n-1] instead of an end-of-horizon on-state.
 
-void ThermalUnitExtDPSolver::build_solution( void )
+void ThermalUnitExtDPSolver::build_solution( std::size_t term )
 {
+ const bool alt = term != std::size_t( -1 );
  std::fill( P.begin() , P.end() , 0.0 );
  std::fill( U.begin() , U.end() , false );
  std::fill( U_lab.begin() , U_lab.end() , 0 );
@@ -1711,14 +1723,14 @@ void ThermalUnitExtDPSolver::build_solution( void )
  const Index E = std::max( off_labels() , Index( 1 ) );
 
  // the incumbent of the last schedule is that schedule, which is kept
- if( f_inc.used && ( f_inc.kind == Incumbent::ePrevious ) ) {
+ if( ( ! alt ) && f_inc.used && ( f_inc.kind == Incumbent::ePrevious ) ) {
   P = f_prev_P;
   U = f_prev_U;
   U_move = f_prev_move;
   stage = sol_OK;
   return;
   }
- if( f_inc.used && ( f_inc.kind == Incumbent::eRollout ) ) {
+ if( ( ! alt ) && f_inc.used && ( f_inc.kind == Incumbent::eRollout ) ) {
   P = f_roll_P;
   U = f_roll_U;
   for( Index t = 0 ; t < n ; ++t ) {
@@ -1739,6 +1751,13 @@ void ThermalUnitExtDPSolver::build_solution( void )
    best_i = i;
    }
  double best_off = c_off_any[ n - 1 ];
+ if( alt ) {
+  best_i = term;
+  if( term == off_term() )
+   best_on = TUEDPINF;
+  else
+   best_off = TUEDPINF;
+  }
 
  // walk_on: steps one on-run back from (t, tau, p) reached through the link
  // lk, writing P[] / U[] as it goes, and returns the time at which the run
@@ -1820,7 +1839,7 @@ void ThermalUnitExtDPSolver::build_solution( void )
   };
 
  // bootstrap the alternating on/off walk
- if( f_inc.used && ( f_inc.kind == Incumbent::eHold ) ) {
+ if( ( ! alt ) && f_inc.used && ( f_inc.kind == Incumbent::eHold ) ) {
   // the incumbent holds the output p of the state i of t to the end, by
   // the move that keeps it [see can_hold()]
   const Index t = f_inc.t;
@@ -1838,7 +1857,7 @@ void ThermalUnitExtDPSolver::build_solution( void )
   on_acap = -1.0;
   have_on = true;
   }
- else if( f_inc.used && ( f_inc.kind == Incumbent::eOff ) ) {
+ else if( ( ! alt ) && f_inc.used && ( f_inc.kind == Incumbent::eOff ) ) {
   // the incumbent is off from the instant t of the off-trail on
   const int h = f_any_pred[ f_inc.t ];
   if( h >= 0 )
@@ -1888,14 +1907,64 @@ void ThermalUnitExtDPSolver::build_solution( void )
 
  // the schedule, as the DP has it (the unit built), for the bound of the
  // next run [see run_DP()]
- f_prev_P = P;
- f_prev_U = U;
- f_prev_move = U_move;
- f_prev_ok = true;
+ if( ! alt ) {
+  f_prev_P = P;
+  f_prev_U = U;
+  f_prev_move = U_move;
+  f_prev_ok = true;
+  }
 
  stage = sol_OK;
 
  }  // end( ThermalUnitExtDPSolver::build_solution )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitExtDPSolver::new_var_solution( void )
+{
+ std::lock_guard< Solver > guard( *this );
+
+ const Index n = time_horizon;
+ if( ( stage != sol_OK ) || ( ! f_solved ) || f_inc.used || has_design ||
+     f_cut_off || ( n == 0 ) || ( f_alt_sols >= f_max_sol ) )
+  return( false );
+
+ // the other final states, by their least value, the one of the optimal
+ // schedule excluded
+ if( f_alt_sols == 1 ) {
+  const auto & last = f_on[ n - 1 ];
+  std::size_t bi = last.size();
+  double bv = TUEDPINF;
+  for( std::size_t i = 0 ; i < last.size() ; ++i )
+   if( last[ i ].min_val < bv ) {
+    bv = last[ i ].min_val;
+    bi = i;
+    }
+  const bool off_best = c_off_any[ n - 1 ] < bv;
+  v_alt.clear();
+  for( std::size_t i = 0 ; i < last.size() ; ++i )
+   if( ( off_best || ( i != bi ) ) && ( last[ i ].min_val < TUEDPINF ) )
+    v_alt.push_back( i );
+  std::sort( v_alt.begin() , v_alt.end() ,
+             [ & ]( std::size_t a , std::size_t b ) {
+              return( last[ a ].min_val < last[ b ].min_val ); } );
+  if( ( ! off_best ) && ( c_off_any[ n - 1 ] < TUEDPINF ) )
+   v_alt.insert( std::upper_bound( v_alt.begin() , v_alt.end() ,
+                                   c_off_any[ n - 1 ] ,
+                                   [ & ]( double v , std::size_t a ) {
+                                    return( v < last[ a ].min_val ); } ) ,
+                 off_term() );
+  f_alt_next = 0;
+  }
+ if( f_alt_next >= v_alt.size() )
+  return( false );
+
+ build_solution( v_alt[ f_alt_next++ ] );
+ f_alt_val = design_value( schedule_cost( P , U , U_move ) );
+ ++f_alt_sols;
+ return( true );
+
+ }  // end( ThermalUnitExtDPSolver::new_var_solution )
 
 /*--------------------------------------------------------------------------*/
 /*-------------- End File ThermalUnitExtDPSolver.cpp -----------------------*/
