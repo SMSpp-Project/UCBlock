@@ -25125,6 +25125,44 @@ static void test_nuclear_len_binds_set_initial_power( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* A formulation int with a bit that no class reads, or negative, is refused
+ * before anything is generated: bit 26, and -1, on a ThermalUnitBlock and on
+ * a NuclearUnitBlock, and a bit of the rules (TightRules) on a
+ * ThermalUnitBlock; the same bit on a NuclearUnitBlock is accepted. */
+
+static void test_form_bits_refused( void )
+{
+ const auto refused = [ & ]( Block * b , int wf ) {
+  bool thrown = false;
+  try {
+   generate_all_wf( b , wf );
+   }
+  catch( std::logic_error & ) {
+   thrown = true;
+   }
+  return( thrown && ( b->get_number_static_variables() == 0 ) );
+  };
+ TUData td;
+ NURules nd;
+ for( int wf : { 1 | ( 1 << 26 ) , -1 , 1 | NuclearUnitBlock::TightRules } ) {
+  auto tub = new_TU( td );
+  check( refused( tub , wf ) , "the formulation " + std::to_string( wf ) +
+         " is not refused by a ThermalUnitBlock" );
+  delete tub;
+  }
+ for( int wf : { 1 | ( 1 << 26 ) , -1 } ) {
+  auto nub = new_rules_NU( nd );
+  check( refused( nub , wf ) , "the formulation " + std::to_string( wf ) +
+         " is not refused by a NuclearUnitBlock" );
+  delete nub;
+  }
+ auto nub = new_rules_NU( nd );
+ check( ! refused( nub , 1 | NuclearUnitBlock::TightRules ) ,
+        "the formulation T with TightRules is refused by a NuclearUnitBlock" );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The Solution of a NuclearUnitBlock carries every Variable of the rules,
  * so that a convex combination of Solutions written back is the convex
  * combination of the points [see NuclearUnitBlockSolution::read()]: two
@@ -26076,6 +26114,7 @@ int main( int argc , char ** argv )
   test_nuclear_landing_one_sided();
   test_nuclear_len_binds_initial_power();
   test_nuclear_len_binds_set_initial_power();
+  test_form_bits_refused();
   test_nuclear_solution_combination();
   test_nuclear_deep_fixed_one();
   test_nuclear_negative_costs_round_trip();

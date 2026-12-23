@@ -295,13 +295,13 @@ class ThermalUnitBlock : public UnitBlock
 
 /*----------------------------- CONSTANTS ----------------------------------*/
 
- /// mask for the first three bits of AR, i.e., the formulation code
+ /// mask for the bits 0 - 2 of AR, i.e., the formulation code
  static constexpr unsigned char FormMsk = 7;
 
- /// mask for the 4th bit of AR, == 1 if the perspective cuts are used
+ /// mask for the bit 3 (8) of AR, == 1 if the perspective cuts are used
  static constexpr unsigned char PCuts = 8;
 
- /// mask for the 5th bit of AR, == 1 if v_t and w_t are continuous
+ /// mask for the bit 4 (16) of AR, == 1 if v_t and w_t are continuous
  static constexpr unsigned char ZWCont = 16;
 
  /// bit 18 of the formulation int, that puts the reserves in the rows of
@@ -322,8 +322,10 @@ class ThermalUnitBlock : public UnitBlock
   * it is given, with their powers and their rows. The bit is not kept in
   * AR; it requires the DP formulation and a unit without start-up tiers
   * (and, in a NuclearUnitBlock, none of the rows of the runs, see
-  * RunReach). It is the first bit above those that NuclearUnitBlock (8 to
-  * 22) and SUTypes (23) read in the same int, which leaves it free. */
+  * RunReach). NuclearUnitBlock reads the bits 5 - 17, 19 - 22 and 25 of
+  * the same int, ThermalUnitBlock the bits 0 - 4, 18, 23 and 24 [see
+  * FormBits and NuclearUnitBlock::NuclearFormBits, which a static_assert
+  * keeps apart]. */
  static constexpr int DPRestr = 1 << 24;
 
  /// the bits of the formulation int that ThermalUnitBlock reads, which a
@@ -646,19 +648,19 @@ class ThermalUnitBlock : public UnitBlock
   *
   * - 6 (SUSDForm), the "start-up shut-down" (SUSD) formulation,
   *
-  * a value 7 being rejected with an exception; the bit 8 (PCuts) adds the
+  * a value 7 being rejected with an exception; the bit 3 (8, PCuts) adds the
   * perspective reformulation of the quadratic cost, with its variables;
-  * the bit 16 (ZWCont) declares the start-up and shut-down variables
+  * the bit 4 (16, ZWCont) declares the start-up and shut-down variables
   * continuous in \f$ [ 0 , 1 ] \f$ instead of binary, which does not change
   * the optimum (the rows force them to be integer when the commitment is)
-  * but may change the behavior of a Solver; the bit 262144 (TRes), allowed
+  * but may change the behavior of a Solver; the bit 18 (262144, TRes), allowed
   * only with the T formulation (an exception is thrown otherwise), puts
   * the spinning reserves in the rows of the T formulation that bound the
   * active power, which tightens the continuous relaxation and does not
-  * change the optimum; the bit 8388608 (SUTypes) gives the start-up tiers
+  * change the optimum; the bit 23 (8388608, SUTypes) gives the start-up tiers
   * of the 3bin and T formulations by the start-up type indicators instead
   * of the matching variables, and the other formulations ignore it; the
-  * bit 16777216 (DPRestr), allowed only with the DP formulation and for a
+  * bit 24 (16777216, DPRestr), allowed only with the DP formulation and for a
   * unit without start-up tiers (an exception is thrown otherwise), makes
   * the DP formulation restricted: its arc variables \f$ y_\pm^{hk} \f$,
   * the powers \f$ p_t^{hk} \f$, with PCuts the \f$ z_t^{hk} \f$, and the
@@ -668,8 +670,10 @@ class ThermalUnitBlock : public UnitBlock
   * out, and a path by the first run out of the source that some power
   * satisfies added if none of theirs is, so that the restricted
   * formulation is feasible whenever the DP one is), and
-  * generate_dynamic_variables() adds the others. The rows of
-  * each formulation are given in generate_abstract_constraints().
+  * generate_dynamic_variables() adds the others. A negative value, or a
+  * bit that neither this class nor a derived one reads, is refused with an
+  * exception [see form_bits()]. The rows of each formulation are given in
+  * generate_abstract_constraints().
   *
   * Let \f$ \tau_0 \f$, \f$ \tau^+ \f$ and \f$ \tau^- \f$ be InitUpDownTime,
   * MinUpTime and MinDownTime (see deserialize()). The first instant
@@ -3481,6 +3485,14 @@ class ThermalUnitBlock : public UnitBlock
   * abstract one. */
 
  virtual Index objective_tail( void ) const { return( 0 ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the bits of the formulation int that the class reads [see FormBits]
+ /** generate_abstract_variables() refuses a formulation int that is
+  * negative or has a bit outside these, which a derived class that reads
+  * other bits of the same int extends. */
+
+ virtual int form_bits( void ) const { return( FormBits ); }
 
 /*--------------------------------------------------------------------------*/
  /// the index of the first Variable appended by a derived class

@@ -594,16 +594,23 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
  if( variables_generated() )  // variables have already been generated
   return;                     // nothing to do
 
- UnitBlock::generate_abstract_variables( stvv );
-
  // read Configuration to set the formulation - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
- 
+ // a negative value, or a bit that neither this class nor the derived one
+ // reads [see form_bits()], is refused before anything is generated
+
  Index wf = 1;  // T formulation
  if( ( ! stvv ) && f_BlockConfig )
   stvv = f_BlockConfig->f_static_variables_Configuration;
- if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) )
+ if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) ) {
+  if( ( sci->f_value < 0 ) || ( sci->f_value & ~ form_bits() ) )
+   throw( std::invalid_argument( "ThermalUnitBlock::generate_abstract_"
+                                 "variables: unknown formulation " +
+                                 std::to_string( sci->f_value ) ) );
   wf = sci->f_value;
+  }
+
+ UnitBlock::generate_abstract_variables( stvv );
 
  init_t = first_free_instant( f_InitUpDownTime );
 

@@ -49,7 +49,10 @@
  * \f$ (no start-up within the horizon is longer off), e.g., \f$ L_S \f$
  * if the last two tiers cost differently, and \f$ \tau^- \f$ with a
  * single tier, and \f$ \tau^- \geq 1 \f$ (ThermalUnitBlock takes a
- * minimum down time 0 as 1) [see su_layer_cost]:
+ * minimum down time 0 as 1); a unit off since at least \f$ L_S > T \f$
+ * instants has instead at most \f$ T - \tau^- + 1 \f$, the durations up
+ * to \f$ T - 1 \f$ and one for the cold start of the run before the
+ * horizon [see su_layer_cost]:
  * \f$ c^{rdy}_t( o ) \f$ is then \f$ c^{rdy}_t( o , l ) \f$, the schedule
  * being off since exactly \f$ \tau^- + l \f$ instants for
  * \f$ l < L_r - 1 \f$ and since at least \f$ L \f$ for

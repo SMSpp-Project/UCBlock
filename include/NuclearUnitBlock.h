@@ -337,7 +337,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
 /*----------------------------- CONSTANTS ----------------------------------*/
 
- /// mask for the 6th bit of the formulation code, == 1 if the tight rows
+ /// bit 5 (32) of the formulation int, == 1 if the tight rows
  /** The int Configuration that selects the formulation of the
   * ThermalUnitBlock [see ThermalUnitBlock::generate_abstract_variables()]
   * also selects, with this bit, the formulation of the operating rules: the
@@ -353,7 +353,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  static constexpr unsigned char TightRules = 32;
 
- /// mask for the 7th bit of the formulation code, == 1 if the tight big-M
+ /// bit 6 (64) of the formulation int, == 1 if the tight big-M
  /** With this bit the rows of the full ramp of a modulation use one
   * coefficient per case rather than one for all of them: see (12), (13) in
   * generate_abstract_constraints(). It is independent from TightRules, so
@@ -362,7 +362,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
 
  static constexpr unsigned char TightRamp = 64;
 
- /// mask for the 8th bit of the formulation code, == 1 if the tight rows of
+ /// bit 7 (128) of the formulation int, == 1 if the tight rows of
  /// TightRules are separated rather than written
  /** The tight rows of TightRules are \f$ O( n \tau^M ) \f$, which at a long
   * horizon is a model several times larger than the default one; since they
@@ -1229,8 +1229,8 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * the third one implies it), and with \f$ L^M = 2 \f$ it is \f$ h_t \leq
  * \delta_{t-1} \f$, which makes the third one redundant, and that is then
  * not written for \f$ t \geq 2 \f$. Where the starts \f$ s^-_t \f$ of the
- * downward modulations exist (in F1 and F4 if DownModulationStartCost is
- * given, and in F0, F2, F3a, F2A and JZ), the first two rows are the single
+ * downward modulations exist (in F1 if DownModulationStartCost is given,
+ * and in F0, F2, F3a, F4, F2A and JZ), the first two rows are the single
  * \f$ h_t \leq d_t - s^-_t \f$, which implies both (by (14') or (34)) and
  * says that a modulation that has had its deep decrease did not start at
  * \f$ t \f$. Conversely, for \f$ t \geq 1 \f$ (in the same group)
@@ -2683,6 +2683,12 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /*--------------------------------------------------------------------------*/
  /// the number of Variable appended to the Objective [see generate_objective]
  Index objective_tail( void ) const override { return( f_obj_ntail ); }
+
+ /// the bits of the formulation int that ThermalUnitBlock and this class
+ /// read
+ int form_bits( void ) const override {
+  return( FormBits | NuclearFormBits );
+  }
 
  /// the Variable appended to the Objective with the costs of the rules
  DQuadFunction::v_coeff_triple objective_tail_terms( void ) override;

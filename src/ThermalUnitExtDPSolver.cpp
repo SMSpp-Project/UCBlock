@@ -1042,15 +1042,13 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    }
   // when init_up_down_time >= min_up_time the min-up-time is already
-  // satisfied at t = 0, and the unit could equivalently have been shut
-  // down at the end of t = -1 (a pre-horizon decision, hence "free"
-  // within the horizon) and be off at t = 0. We must seed the OFF-side
-  // values accordingly, otherwise the DP misses any schedule that
-  // starts off and pays no cost: with high linear costs this is
-  // typically the cheapest option, and overlooking it makes f_best_cost
-  // too large (the on-only schedules are forced to pay f_t at t = 0).
+  // satisfied at t = 0, and the unit may shut down at t = 0, paying the
+  // shut-down cost c^sd_0 of that instant, and be off at t = 0: the
+  // OFF-side values are seeded accordingly, otherwise the DP misses every
+  // schedule that starts off (with high linear costs typically the
+  // cheapest one).
   //
-  // This "free pre-horizon shutdown" is forbidden, however, when the unit
+  // This shut-down at t = 0 is forbidden, however, when the unit
   // could not actually have shut down at the end of t = -1, i.e. when it is
   // still inside a start-up or a shut-down trajectory at t = 0:
   //  - START-UP: initial_power < min_power[0] (the unit is below minimum
@@ -1091,8 +1089,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
   bool can_restart_t0 = ( Index( - init_up_down_time ) >= mdt ) &&
                         ( e0 != NO_LABEL );
   if( can_restart_t0 && ( ! fixed_off( 0 ) ) ) {
-   // F^1_0(p) = f_0(p) + SUC[0] on [P, min(Pbar, SU)]: the restart arc
-   // pays the start-up cost and constrains p by the start-up ramp limit
+   // F^1_0(p) = f_0(p) + SUC[0] + kappa_{s(-tau_0)} on [P, min(Pbar, SU)]:
+   // the restart arc pays the start-up cost and the tier of the time off,
+   // and constrains p by the start-up ramp limit
    double lo = min_power[ 0 ];
    double hi = std::min( max_power[ 0 ] , bound_on[ 0 ] );
    start_labels( 0 , e0 , m_start_labs );

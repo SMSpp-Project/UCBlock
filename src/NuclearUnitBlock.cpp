@@ -359,6 +359,9 @@ void NuclearUnitBlock::check_form_bits( int wf )
 {
  static const std::string fn =
                        "NuclearUnitBlock::generate_abstract_variables: ";
+ if( ( wf < 0 ) || ( wf & ~ ( FormBits | NuclearFormBits ) ) )
+  throw( std::invalid_argument( fn + "unknown formulation " +
+                                std::to_string( wf ) ) );
  const int form = wf & RulesFormMsk;
  if( form > JZForm )
   throw( std::logic_error( fn + "unknown formulation of the operating rules " +

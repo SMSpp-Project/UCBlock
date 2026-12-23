@@ -223,7 +223,7 @@ NuclearRules NuclearUnitBlock::rules_of( bool counters ) const
  r.deep_grad = v_deep_gradient;
  r.deep_cost = v_deep_cost;
  r.inf = Inf< double >();
- r.power_before = ( f_InitUpDownTime > 0 ) ? f_InitialPower : -1;
+ r.init_output = ( f_InitUpDownTime > 0 ) ? f_InitialPower : -1;
  std::vector< double > pmin( f_time_horizon ) , pmax( f_time_horizon );
  for( Index t = 0 ; t < f_time_horizon ; ++t ) {
   pmin[ t ] = get_operational_min_power( t );

@@ -65,21 +65,36 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
 {
  // the minimum up and down times space the start-ups, which canon() uses
  // to tell when the counters of the start-ups can no longer bind; the
- // initial output, which the initial state says whether there is, decides
- // whether L^M may bind [see NuclearRules::len_binds()], hence the moves and
- // the size of the labels: if either changes everything is reloaded; the
- // base processes the rest of the change
+ // initial output, which the initial state says whether there is (which
+ // only changes if the formulation is not generated [see
+ // ThermalUnitBlock::set_init_updown_time()]), decides whether L^M may bind
+ // [see NuclearRules::len_binds()], hence the moves and the size of the
+ // labels: if this changes everything is reloaded; the base processes the
+ // rest of the change
  if( auto tmod = memo_cast< ThermalUnitBlockMod * >( mod ) )
   if( ( tmod->type() == ThermalUnitBlockMod::eSetInitUD ) ||
       ( tmod->type() == ThermalUnitBlockMod::eSetInitP ) ) {
    auto b = static_cast< NuclearUnitBlock * >( f_Block );
    f_rules.min_up = b->get_min_up_time();
    f_rules.min_down = b->get_min_down_time();
-   const NuclearRules r = b->rules_of();
-   if( ( r.max_mod_length() != f_rules.max_mod_length() ) ||
-       ( r.len_binds() != f_rules.len_binds() ) )
+   // the bounds of rules_of(), read in place: L^M binds or not with the
+   // initial output, which only changes f_max_mod_length with it
+   struct Op {
+    const NuclearUnitBlock * b;
+    bool mx;
+    double operator[]( Index t ) const {
+     return( mx ? b->get_operational_max_power( t )
+                : b->get_operational_min_power( t ) );
+     }
+    };
+   const double p0 = ( b->get_init_up_down_time() > 0 ) ?
+                     b->get_initial_power() : -1;
+   if( f_rules.len_binds_for( p0 , Op{ b , false } , Op{ b , true } ,
+                              b->get_delta_ramp_up() ,
+                              b->get_delta_ramp_down() ) !=
+       f_rules.len_binds() )
     return( true );
-   f_rules.power_before = r.power_before;
+   f_rules.init_output = p0;
    }
 
  if( auto tmod = memo_cast< NuclearUnitBlockMod * >( mod ) ) {

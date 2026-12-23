@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitBlock::form_bits()`, the bits of the formulation int that the
+  class reads, extended by `NuclearUnitBlock`: a formulation int that is
+  negative or has another bit is refused with `std::invalid_argument`
+  before anything is generated, where its bits were ignored.
+- `NuclearRules::len_binds_for()`, whether L^M may bind with a given
+  initial output, without changing the rules.
+- The unit test checks the refusal of a formulation int with unknown
+  bits.
 - `dblDomEps` of `ThermalUnitDPSolverBase`, hence of
   `ThermalUnitExtDPSolver`, `ThermalUnitDPSolver` and of the nuclear ones,
   0 by default: with epsilon > 0 the domination of the on-states also
@@ -456,6 +464,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `NuclearUnitExtDPSolver` and `NuclearUnitDPSolver` tell whether L^M may
+  bind after a change of InitialPower or of the initial state by
+  `NuclearRules::len_binds_for()` on the data of the unit, instead of
+  building all the rules again under the lock of the `Modification`s.
+- `NuclearRules::power_before` is `init_output`, which is negative for a
+  unit off before the horizon, unlike `NuclearUnitBlock::power_before()`.
+- The documentation of `ThermalUnitBlock` and `NuclearUnitBlock` numbers
+  the bits of the formulation int from 0, says which bits each class
+  reads, and that F4 has the starts of the downward modulations whenever
+  the deep decreases are counted once; that of `ThermalUnitExtDPSolver`
+  gives the off layers of a unit off since at least L_S > T instants, and
+  its comments the costs of the shut-down and of the restart at 0.
 - F5 and F6 of `NuclearUnitBlock` count the steps of a modulation up to
   min{L^M, T + 1} also where L^M cannot bind, so that their relaxations
   satisfy (37) and are not below that of F2; F7 keeps them collapsed.

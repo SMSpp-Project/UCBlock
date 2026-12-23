@@ -177,9 +177,52 @@ class NuclearRules
   * \f$ steps, \f$ W \f$ being the widest band and \f$ r \f$ the
   * smallest ramp: a longer \f$ L^M \f$ cannot bind, and the labels need
   * not count the steps, which then stay at 1. The bands and the range of
-  * the output include the initial output [see power_before], which may
+  * the output include the initial output [see init_output], which may
   * be outside \f$ [ P^{mn}_t , P^{mx}_t ] \f$. */
  bool len_binds( void ) const { return( f_len_binds ); }
+
+ /// whether \f$ L^M \f$ may bind with the initial output \p p0 (negative
+ /// if the unit is off before the horizon), out of the bounds \p pmin,
+ /// \p pmax (indexed by the instant) and the ramps \p ru, \p rd, the other
+ /// data being these [see len_binds()]
+ template< class V1 , class V2 , class V3 , class V4 >
+ bool len_binds_for( double p0 , const V1 & pmin , const V2 & pmax ,
+                     const V3 & ru , const V4 & rd ) const {
+  if( ( std::max( mod_length , Index( 1 ) ) <= 1 ) || ru.empty() ||
+      rd.empty() )
+   return( true );
+  double W = 0 , r = inf;
+  // without bands a monotone sequence of full ramps may go from the highest
+  // maximum power to the lowest minimum power, whatever instants they are of
+  double hmax = 0 , lmin = inf;
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   hmax = std::max( hmax , double( pmax[ t ] ) );
+   lmin = std::min( lmin , double( pmin[ t ] ) );
+   }
+  // the first modulation may start from the initial output, which may lie
+  // outside the bounds of every instant (and the band it is in widens)
+  if( p0 >= 0 ) {
+   hmax = std::max( hmax , p0 );
+   lmin = std::min( lmin , p0 );
+   if( bands.size() >= 2 ) {
+    const Index b = band_of( p0 );
+    W = ( b == 0 ) ? bands[ 0 ] - p0 :
+        ( ( b == 2 ) ? p0 - bands[ 1 ] : 0.0 );
+    }
+   }
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   const double lo = pmin[ t ] , hi = pmax[ t ];
+   if( bands.size() < 2 )
+    W = std::max( W , hmax - lmin );
+   else
+    W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
+                    hi - bands[ 1 ] } );
+   r = std::min( { r , double( ru[ t ] ) , double( rd[ t ] ) } );
+   }
+  return( ! ( ( r > 0 ) && ( r < inf ) &&
+              ( double( std::max( mod_length , Index( 1 ) ) ) >=
+                std::floor( W / r * ( 1 + Eps ) ) + 1 ) ) );
+  }
 
  /// the \f$ L^M \f$ of the labels: mod_length, or 2 if it cannot bind
  Index max_mod_length( void ) const { return( f_max_mod_length ); }
@@ -887,7 +930,7 @@ class NuclearRules
  /// the output at instant -1 of a unit on before the horizon, from which
  /// its first modulation may start [see len_binds()]; negative if the unit
  /// is off before the horizon
- double power_before{ -1 };
+ double init_output{ -1 };
 
  /// the fixed Variable \f$ m_t \f$, \f$ d_t \f$ and \f$ \delta_t \f$ of the
  /// operating rules: -1 where free, 0 or 1 where fixed, empty if none of
@@ -955,44 +998,8 @@ class NuclearRules
  template< class V1 , class V2 , class V3 , class V4 >
  void set_len_binds( const V1 & pmin , const V2 & pmax , const V3 & ru ,
                      const V4 & rd ) {
-  f_len_binds = true;
-  f_max_mod_length = std::max( mod_length , Index( 1 ) );
-  if( ( f_max_mod_length <= 1 ) || ru.empty() || rd.empty() )
-   return;
-  double W = 0 , r = inf;
-  // without bands a monotone sequence of full ramps may go from the highest
-  // maximum power to the lowest minimum power, whatever instants they are of
-  double hmax = 0 , lmin = inf;
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   hmax = std::max( hmax , double( pmax[ t ] ) );
-   lmin = std::min( lmin , double( pmin[ t ] ) );
-   }
-  // the first modulation may start from the initial output, which may lie
-  // outside the bounds of every instant (and the band it is in widens)
-  if( power_before >= 0 ) {
-   hmax = std::max( hmax , power_before );
-   lmin = std::min( lmin , power_before );
-   if( bands.size() >= 2 ) {
-    const Index b = band_of( power_before );
-    W = ( b == 0 ) ? bands[ 0 ] - power_before :
-        ( ( b == 2 ) ? power_before - bands[ 1 ] : 0.0 );
-    }
-   }
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   const double lo = pmin[ t ] , hi = pmax[ t ];
-   if( bands.size() < 2 )
-    W = std::max( W , hmax - lmin );
-   else
-    W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
-                    hi - bands[ 1 ] } );
-   r = std::min( { r , double( ru[ t ] ) , double( rd[ t ] ) } );
-   }
-  if( ( r > 0 ) && ( r < inf ) &&
-      ( double( f_max_mod_length ) >=
-        std::floor( W / r * ( 1 + Eps ) ) + 1 ) ) {
-   f_len_binds = false;
-   f_max_mod_length = 2;
-   }
+  f_len_binds = len_binds_for( init_output , pmin , pmax , ru , rd );
+  f_max_mod_length = f_len_binds ? std::max( mod_length , Index( 1 ) ) : 2;
   }
 
 /*-------------------------- PRIVATE FIELDS --------------------------------*/
