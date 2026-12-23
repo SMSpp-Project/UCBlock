@@ -15,7 +15,12 @@ its minimum down time, the StartUpCost becomes c / 2 and the tiers are
     StartUpTierCost  = 0 , 0.3 c , 0.5 c
 
 i.e., a hot start costs c / 2, a warm one 0.8 c and a cold one c, the first
-tier being free; a unit whose StartUpCost is 0, as the nuclear ones, takes
+tier being free; the units of 96 instants are also written with a first
+delay below the minimum down time, as in the units of the fleets with
+tiers, i.e., with no StartUpCost and
+    StartUpTierDelay = 1 , tau^- + 2 , tau^- + 6
+    StartUpTierCost  = 0.44 c , 0.7 c , c
+(in 96below); a unit whose StartUpCost is 0, as the nuclear ones, takes
 as c the cost of 4 instants at its maximum power and at the absolute value
 of its mean LinearTerm.
 
@@ -35,7 +40,7 @@ def value(cdl, name):
     return [float(v) for v in m.group(1).replace("\n", " ").split(",")]
 
 
-def tiers(cdl, off):
+def tiers(cdl, off, below=False):
     suc = value(cdl, "StartUpCost")
     tm = int(value(cdl, "MinDownTime")[0])
     if not any(suc):
@@ -43,7 +48,9 @@ def tiers(cdl, off):
         suc = [4 * value(cdl, "MaxPower")[0] * abs(sum(lin)) / len(lin)]
     c = suc[0]
     cdl = re.sub(r"^(\s*StartUpCost = )[^;]+;",
-                 lambda m: m.group(1) + ", ".join(repr(v / 2) for v in suc)
+                 lambda m: m.group(1) + ", ".join(repr(0.0 if below
+                                                       else v / 2)
+                                                  for v in suc)
                  + " ;", cdl, flags=re.M)
     if off:
         cdl = re.sub(r"^(\s*InitUpDownTime = )[^;]+;",
@@ -55,18 +62,24 @@ def tiers(cdl, off):
                  r"\1\tuint StartUpTierDelay(NumberStartUpTiers) ;\n"
                  r"\tdouble StartUpTierCost(NumberStartUpTiers) ;\n",
                  cdl, count=1, flags=re.M)
-    data = ("\n StartUpTierDelay = %d, %d, %d ;\n"
-            "\n StartUpTierCost = 0, %r, %r ;\n" % (tm, tm + 2, tm + 6,
-                                                     0.3 * c, 0.5 * c))
+    if below:
+        data = ("\n StartUpTierDelay = 1, %d, %d ;\n"
+                "\n StartUpTierCost = %r, %r, %r ;\n" % (tm + 2, tm + 6,
+                                                         0.44 * c, 0.7 * c,
+                                                         c))
+    else:
+        data = ("\n StartUpTierDelay = %d, %d, %d ;\n"
+                "\n StartUpTierCost = 0, %r, %r ;\n" % (tm, tm + 2, tm + 6,
+                                                         0.3 * c, 0.5 * c))
     return cdl.replace("} // group Block_0", data + "} // group Block_0")
 
 
-def write(src, dst, off=False):
+def write(src, dst, off=False, below=False):
     cdl = subprocess.run(["ncdump", str(src)], check=True,
                          capture_output=True, text=True).stdout
     dst.parent.mkdir(parents=True, exist_ok=True)
     cdlf = dst.with_suffix(".cdl")
-    cdlf.write_text(tiers(cdl, off))
+    cdlf.write_text(tiers(cdl, off, below))
     subprocess.run(["ncgen", "-k", "nc4", "-o", str(dst), str(cdlf)],
                    check=True)
     cdlf.unlink()
@@ -83,6 +96,9 @@ def main():
                 if i == 24:
                     write(src / str(i) / (name + ".nc4"),
                           out / str(i) / (name + "_off.nc4"), off=True)
+                else:
+                    write(src / str(i) / (name + ".nc4"),
+                          out / "96below" / (name + ".nc4"), below=True)
     for fam in ("e5", "e7"):
         name = "sb_10u_day_nores_noreac_seed1_NUB0_%s.nc4" % fam
         write(src / "nuclear" / "48" / name, out / "nuclear" / name)

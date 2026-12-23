@@ -223,6 +223,7 @@ NuclearRules NuclearUnitBlock::rules_of( bool counters ) const
  r.deep_grad = v_deep_gradient;
  r.deep_cost = v_deep_cost;
  r.inf = Inf< double >();
+ r.power_before = ( f_InitUpDownTime > 0 ) ? f_InitialPower : -1;
  std::vector< double > pmin( f_time_horizon ) , pmax( f_time_horizon );
  for( Index t = 0 ; t < f_time_horizon ; ++t ) {
   pmin[ t ] = get_operational_min_power( t );
@@ -394,7 +395,7 @@ void NuclearUnitBlock::generate_form_variables( void )
   // dynamic programs [see NuclearRules::on_moves()]
   v_split_t.clear();
   if( has_deep_decrease() && ( ! f_deep_f1 ) ) {
-   const Index t0 = ( f_InitUpDownTime > 0 ) ? 0 : 1;
+   const Index t0 = first_deep_instant();
    for( Index t = t0 ; t < T ; ++t )
     if( NuclearRules::may_be_deep( v_DeltaRampDown[ t ] ,
                                    v_deep_gradient[ t ] ) )
@@ -881,6 +882,7 @@ void NuclearUnitBlock::build_compact_rows( void )
   StagedRows ge;
   StagedRows gb;
   StagedRows gl;
+  StagedRows ga;
   for( int t = 0 ; t < iT ; ++t ) {
    const double Du = v_DeltaRampUp[ t ] , Dd = v_DeltaRampDown[ t ];
    Ex e = p( t ) - p( t - 1 );
@@ -917,18 +919,14 @@ void NuclearUnitBlock::build_compact_rows( void )
                          : std::min( v_ShutDownLimit[ 0 ] , power_before() );
     row( gb , sd - sdc * w( t ) , -INF , 0 );
     row( gb , sd - lp1 * w( t ) , 0 , INF );
-    // the largest output, at a start-up the start-up limit (where the
-    // deep decreases are split, the rows of the landing say it)
-    if( split[ t ] < 0 )
-     row( gb , p( t ) - v_StartUpLimit[ t ] * v( t ) -
-               get_operational_max_power( t ) * ( u( t ) - v( t ) ) ,
-          -INF , 0 );
     }
 
-   // the output before the move, by the cases of t: in each case the
-   // range of p_t and the window of the move bound p_{t-1}, whence the
-   // convex hull of the disjunction in ( p_{t-1} , cases ) by the lemma of
-   // Balas, the start-up and the off case with p_{t-1} = 0
+   // the output before and after the move, by the cases of t: in each
+   // case the range of p_t and the window of the move bound p_{t-1}, and
+   // the range of p_{t-1} and the window bound p_t, whence the convex hull
+   // of the disjunction in ( p_{t-1} , p_t , cases ) by the lemma of Balas,
+   // the start-up with p_{t-1} = 0, the shut-down and the off case with
+   // p_t = 0
    const double up = get_operational_max_power( t );
    const double lp = get_operational_min_power( t );
    const double up1 = t ? get_operational_max_power( t - 1 )
@@ -937,6 +935,14 @@ void NuclearUnitBlock::build_compact_rows( void )
                         : power_before();
    auto ub = [ & ]( double b ) { return( std::min( up1 , b ) ); };
    auto lb = [ & ]( double a ) { return( std::max( lp1 , a ) ); };
+   // the same for p_t, of the case of range [ a , b ] whose window is
+   // [ da , db ]
+   auto ua = [ & ]( double b , double db ) {
+    return( std::min( b , up1 + db ) );
+    };
+   auto la = [ & ]( double a , double da ) {
+    return( std::max( a , lp1 + da ) );
+    };
    const double mru = v_modulation_ramp_up[ t ];
    const double mrd = v_modulation_ramp_down[ t ];
    const Ex fu = md( 0 , t ) - f( 0 , t + 1 );
@@ -944,40 +950,60 @@ void NuclearUnitBlock::build_compact_rows( void )
            ub( up ) * f( 0 , t + 1 );
    Ex lo = p( t - 1 ) - lb( lp - mru ) * st - lb( lp - Du ) * fu -
            lb( lp - Du ) * f( 0 , t + 1 );
+   Ex ha = p( t ) - ua( up , mru ) * st - ua( up , Du ) * fu -
+           ua( up , Du ) * f( 0 , t + 1 );
+   Ex la_ = p( t ) - la( lp , - mrd ) * st - la( lp , Du ) * fu -
+            la( lp , 0 ) * f( 0 , t + 1 );
    if( t >= it0 ) {
     hi.add( w( t ) , - ( t ? v_ShutDownLimit[ t ]
                            : std::min( v_ShutDownLimit[ 0 ] ,
                                        power_before() ) ) );
     lo.add( w( t ) , - lp1 );
+    ha.add( v( t ) , - std::min( double( v_StartUpLimit[ t ] ) , up ) );
+    la_.add( v( t ) , - lp );
     }
    if( const int k = split[ t ] ; k < 0 ) {
     hi.add( md( 1 , t ) , - ub( up + Dd ) );
     lo.add( md( 1 , t ) - f( 1 , t + 1 ) , - lb( lp + Dd ) );
     lo.add( f( 1 , t + 1 ) , - lb( lp ) );
+    ha.add( md( 1 , t ) - f( 1 , t + 1 ) , - ua( up , - Dd ) );
+    ha.add( f( 1 , t + 1 ) , - ua( up , 0 ) );
+    la_.add( md( 1 , t ) , - la( lp , - Dd ) );
     }
    else {
-    // the threshold within [ P^mn_t , P^mx_t ], as in the landing
-    const double pd = std::min( std::max( v_deep_threshold[ t ] , lp ) ,
-                                up );
+    // the threshold on the side that tightens each row: the output is at
+    // most min{ p~_t , P^mx_t } after a deep decrease, at least
+    // max{ p~_t , P^mn_t } after a downward step that is not deep
+    const double pdh = std::min( double( v_deep_threshold[ t ] ) , up );
+    const double pdl = std::max( double( v_deep_threshold[ t ] ) , lp );
     const double dg = v_deep_gradient[ t ];
     ColVariable * phd = & v_full_deep[ k ];
     ColVariable * phn = & v_full_nodeep[ k ];
     ColVariable * gd = & v_last_deep[ k ];
     ColVariable * gh = & v_last_high[ k ];
     ColVariable * gs = & v_last_small[ k ];
-    hi.add( phd , - ub( pd + Dd ) ).add( gd , - ub( pd + Dd ) ).add(
+    hi.add( phd , - ub( pdh + Dd ) ).add( gd , - ub( pdh + Dd ) ).add(
             phn , - ub( up + Dd ) ).add( gh , - ub( up + Dd ) ).add(
             gs , - ub( up + dg ) );
-    lo.add( phd , - lb( lp + Dd ) ).add( phn , - lb( pd + Dd ) ).add(
-            gd , - lb( lp + dg ) ).add( gh , - lb( pd + dg ) ).add(
+    lo.add( phd , - lb( lp + Dd ) ).add( phn , - lb( pdl + Dd ) ).add(
+            gd , - lb( lp + dg ) ).add( gh , - lb( pdl + dg ) ).add(
             gs , - lb( lp ) );
+    ha.add( phd , - ua( pdh , - Dd ) ).add( phn , - ua( up , - Dd ) ).add(
+            gd , - ua( pdh , - dg ) ).add( gh , - ua( up , - dg ) ).add(
+            gs , - ua( up , 0 ) );
+    la_.add( phd , - la( lp , - Dd ) ).add( phn , - la( pdl , - Dd ) ).add(
+             gd , - la( lp , - Dd ) ).add( gh , - la( pdl , - Dd ) ).add(
+             gs , - la( lp , - dg ) );
     }
    row( gl , std::move( hi ) , -INF , 0 );
    row( gl , std::move( lo ) , 0 , INF );
+   row( ga , std::move( ha ) , -INF , 0 );
+   row( ga , std::move( la_ ) , 0 , INF );
    }
   add_form_rows( std::move( ge ) , "ModulationMove_Nuclear" );
   add_form_rows( std::move( gb ) , "ModulationCases_Nuclear" );
   add_form_rows( std::move( gl ) , "ModulationBefore_Nuclear" );
+  add_form_rows( std::move( ga ) , "ModulationAfter_Nuclear" );
   }
 
  // the reach of the output from a start-up and towards a shut-down - - - -
@@ -1038,7 +1064,6 @@ void NuclearUnitBlock::build_compact_rows( void )
    // deep decrease elsewhere
    StagedRows gs;
    StagedRows gx;
-   StagedRows gp;
    for( int t = 0 ; t < iT ; ++t ) {
     const int k = split[ t ];
     if( k < 0 ) {
@@ -1047,11 +1072,6 @@ void NuclearUnitBlock::build_compact_rows( void )
      }
     const double Dd = v_DeltaRampDown[ t ];
     const double dg = v_deep_gradient[ t ];
-    const double lp = get_operational_min_power( t );
-    const double up = get_operational_max_power( t );
-    // the threshold within [ P^mn_t , P^mx_t ], so that the rows of the
-    // landing are never weaker than those of the box
-    const double pd = std::min( std::max( v_deep_threshold[ t ] , lp ) , up );
     ColVariable * phd = & v_full_deep[ k ];
     ColVariable * phn = & v_full_nodeep[ k ];
     ColVariable * gd = & v_last_deep[ k ];
@@ -1077,18 +1097,9 @@ void NuclearUnitBlock::build_compact_rows( void )
     row( gx , Ex( & v_xi_deep[ k ] ).add( gd , - Dd ) , -INF , 0 );
     row( gx , Ex( & v_xi_high[ k ] ).add( gh , - dg ) , 0 , INF );
     row( gx , Ex( & v_xi_high[ k ] ).add( gh , - Dd ) , -INF , 0 );
-
-    // the landing: below the threshold if deep, above it if a full step
-    // or a large last step that is not deep
-    row( gp , p( t ) - lp * u( t ) + ( lp - pd ) * Ex( phn ).add( gh ) ,
-         0 , INF );
-    row( gp , p( t ) + ( up - pd ) * Ex( phd ).add( gd ) -
-              v_StartUpLimit[ t ] * v( t ) - up * ( u( t ) - v( t ) ) ,
-         -INF , 0 );
     }
    add_form_rows( std::move( gs ) , "DeepSplit_Nuclear" );
    add_form_rows( std::move( gx ) , "DeepStep_Nuclear" );
-   add_form_rows( std::move( gp ) , "DeepLanding_Nuclear" );
    build_deep_once_rows();
 
    if( f_deep_decreases_per_day >= 0 ) {
@@ -1134,9 +1145,7 @@ void NuclearUnitBlock::build_compact_rows( void )
  // time that changes at the last steps, the start-ups and the shut-downs
  if( f_band_config && has_power_bands() ) {
   const int n0 = iT - it0;
-  const double B1 = v_power_bands[ 0 ] , B2 = v_power_bands[ 1 ];
-  const int b0 = ( f_InitialPower <= B1 ) ? 0 :
-                 ( ( f_InitialPower <= B2 ) ? 1 : 2 );
+  const int b0 = initial_band();
   auto x = [ & ]( int mu , int k , int t ) {
    return( Ex( & v_band_cfg[ ( 3 * mu + k ) * iT + t ] ) );
    };
@@ -1930,9 +1939,7 @@ void NuclearUnitBlock::set_form_solution( void )
  // the configurations of F3b from the bands, the steps and the ends
  if( ! v_band_cfg.empty() ) {
   const int n0 = iT - it0;
-  const double B1 = v_power_bands[ 0 ] , B2 = v_power_bands[ 1 ];
-  const int b0 = ( f_InitialPower <= B1 ) ? 0 :
-                 ( ( f_InitialPower <= B2 ) ? 1 : 2 );
+  const int b0 = initial_band();
   auto bd = [ & ]( int t ) -> int {
    if( t < 0 )
     return( ( f_InitUpDownTime > 0 ) ? b0 : -1 );

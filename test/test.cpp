@@ -149,7 +149,8 @@ static std::mt19937 rg( 20260926 );  // fixed seed
 
 static const std::vector< std::string > THERMAL_DP = {
  "ThermalUnitDPSolver" , "ThermalUnitExtDPSolver" ,
- "ThermalUnitExtDPSolver TUEDPCfg-w0.txt" };
+ "ThermalUnitExtDPSolver TUEDPCfg-w0.txt" ,
+ "ThermalUnitExtDPSolver TUEDPCfg-trim.txt" };
 
 // the DP Solvers of a NuclearUnitBlock, each as the name of the Solver
 // followed, after a space, by the file of its ComputeConfig, if any [see
@@ -157,14 +158,21 @@ static const std::vector< std::string > THERMAL_DP = {
 // every horizon, TUDPCfg-b1.txt and NUDPCfg-b2.txt the search of the graph
 // by the bounds in topological order and best first, NUDPCfg-b2-8.txt the
 // latter by the batch A* on 8 threads; TUEDPCfg-w0.txt has the run-length
-// DP build its cost-to-go at once, also in THERMAL_DP
+// DP build its cost-to-go at once, also in THERMAL_DP, TUEDPCfg-wctg2.txt
+// also the one per label, TUEDPCfg-wctg0.txt none, TUEDPCfg-vanilla.txt
+// no bound and the domination of Wuijts et al.; TUEDPCfg-trim.txt, in
+// THERMAL_DP, the domination that trims the domains of a thermal unit and
+// the bound of the completion from 3 states on
 static const std::vector< std::string > NUCLEAR_DP = {
  "NuclearUnitExtDPSolver" , "NuclearUnitDPSolver" ,
  "NuclearUnitDPSolver NUDPCfg-1.txt" , "NuclearUnitDPSolver NUDPCfg-2.txt" ,
  "NuclearUnitDPSolver NUDPCfg-8.txt" , "NuclearUnitDPSolver TUDPCfg-b1.txt" ,
  "NuclearUnitDPSolver NUDPCfg-b2.txt" ,
  "NuclearUnitDPSolver NUDPCfg-b2-8.txt" ,
- "NuclearUnitExtDPSolver TUEDPCfg-w0.txt" };
+ "NuclearUnitExtDPSolver TUEDPCfg-w0.txt" ,
+ "NuclearUnitExtDPSolver TUEDPCfg-wctg2.txt" ,
+ "NuclearUnitExtDPSolver TUEDPCfg-wctg0.txt" ,
+ "NuclearUnitExtDPSolver TUEDPCfg-vanilla.txt" };
 
 /*--------------------------------------------------------------------------*/
 /// the Configuration in the file name of the directory of the test files
@@ -257,6 +265,34 @@ static bool close( double a , double b , double eps = 1e-6 )
  if( ( a == INF ) || ( b == INF ) )
   return( a == b );
  return( std::abs( a - b ) <= eps * std::max( 1.0 , std::abs( b ) ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the comparisons skipped for want of a Solver of the build, which main()
+/// reports, and which fail with the option --require-milp
+
+static unsigned long n_skipped = 0;
+static bool require_milp = false;
+
+/// records that the comparison what is skipped [see n_skipped]
+static void skipped( const std::string & what )
+{
+ if( ! n_skipped++ )
+  std::cout << "SKIPPED: " << what << ", for want of a Solver of the build "
+            << "(the others are counted at the end)" << std::endl;
+ }
+
+/// true if every Solver of bsc is in the build, otherwise false, the
+/// comparison what being skipped [see skipped()]
+static bool have_solvers( const BlockSolverConfig * bsc ,
+                          const std::string & what )
+{
+ for( const auto & s : bsc->get_SolverNames() )
+  if( ! Solver::has_Solver( s ) ) {
+   skipped( what + " (" + s + ")" );
+   return( false );
+   }
+ return( true );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1071,11 +1107,10 @@ static BlockSolverConfig * register_from_file( Block * b ,
  auto bsc = dynamic_cast< BlockSolverConfig * >( read_test_cfg( name ) );
  if( ! bsc )
   return( nullptr );
- for( const auto & s : bsc->get_SolverNames() )
-  if( ! Solver::has_Solver( s ) ) {
-   delete bsc;
-   return( nullptr );
-   }
+ if( ! have_solvers( bsc , name ) ) {
+  delete bsc;
+  return( nullptr );
+  }
  bsc->apply( b );
  bsc->clear();
  return( bsc );
@@ -1586,7 +1621,9 @@ struct DPBaseProbe : public ThermalUnitDPSolverBase {
  using ThermalUnitDPSolverBase::PQFun;
  using ThermalUnitDPSolverBase::Scratch;
  using ThermalUnitDPSolverBase::eval;
+ using ThermalUnitDPSolverBase::eval_piece;
  using ThermalUnitDPSolverBase::sliding_min;
+ using ThermalUnitDPSolverBase::chord_majorant;
  };
 
 // a piece of F narrower than the rounding of its minimiser, which the
@@ -11479,8 +11516,7 @@ static void test_thermal_cost_order( void )
  * of 0); a NuclearUnitBlock with PowerBands that cannot shut down at an
  * outage is on there at p = 0, in the lowest band, as for the DP Solver
  * (20, the rows with the nominal MinPower being infeasible); a deep decrease
- * fixed to 1 is refused by NuclearUnitExtDPSolver, and one fixed to 0 is
- * not. */
+ * fixed to 0 or to 1 is not refused by the dynamic programs. */
 
 static void test_thermal_DP_as_rows( void )
 {
@@ -11566,9 +11602,8 @@ static void test_thermal_DP_as_rows( void )
    catch( std::logic_error & ) {
     thrown = true;
     }
-   check( thrown == ( val == 1 ) , "nuclear, deep decrease fixed to " +
-          std::to_string( val ) + ", " + sn +
-          ( val ? ": not refused" : ": refused" ) );
+   check( ! thrown , "nuclear, deep decrease fixed to " +
+          std::to_string( val ) + ", " + sn + ": refused" );
    nub->unregister_Solver( slv , true );
    }
   delete nub;
@@ -12095,19 +12130,19 @@ static void test_nuclear_modulation_ramps_change( void )
 
 /*--------------------------------------------------------------------------*/
 /* A fixing of a Variable of the operating rules that the
- * NuclearUnitExtDPSolver refuses (a modulation fixed to 0.5, a deep
- * decrease fixed to 1) makes compute() throw, and the read lock that
- * load_fixings() takes on the unit has to be released all the same. */
+ * NuclearUnitExtDPSolver refuses (a modulation fixed to 0.5, a deep drop
+ * fixed to 1) makes compute() throw, and the read lock that load_fixings()
+ * takes on the unit has to be released all the same. */
 
 static void test_nuclear_DP_fixing_unlocks( void )
 {
  const std::vector< double > base( 6 , 5 );
  for( int c = 0 ; c < 2 ; ++c ) {
-  const std::string what = c ? "deep decrease fixed to 1" :
+  const std::string what = c ? "deep drop fixed to 1" :
                                "modulation fixed to 0.5";
   auto nub = new_ramp_NU( 1 , base , base , c == 1 );
   generate_all_wf( nub , 1 );
-  ColVariable * v = c ? nub->get_deep_decrease() : nub->get_modulation();
+  ColVariable * v = c ? nub->get_deep_drop() : nub->get_modulation();
   if( ! v ) {
    check( false , what + ": Variable missing" );
    delete nub;
@@ -14523,11 +14558,10 @@ static double relaxation_value( ThermalUnitBlock * tub ,
  auto bsc = dynamic_cast< BlockSolverConfig * >( read_test_cfg( bscf ) );
  if( ! bsc )
   return( std::nan( "" ) );
- for( const auto & s : bsc->get_SolverNames() )
-  if( ! Solver::has_Solver( s ) ) {
-   delete bsc;
-   return( std::nan( "" ) );
-   }
+ if( ! have_solvers( bsc , std::string( "the relaxation of " ) + bscf ) ) {
+  delete bsc;
+  return( std::nan( "" ) );
+  }
  bsc->apply( tub );
  bsc->clear();
  double v = std::nan( "" );
@@ -17330,7 +17364,38 @@ struct NURules {
  std::vector< double > cnst;     // ConstTerm
  std::vector< double > suc;      // StartUpCost
  std::vector< double > av;       // Availability
+ // the data above by instant, if not empty: the ramps, the stability ramps,
+ // the threshold and the gradient of the deep decreases and the three costs
+ // of the rules (a cost given by instant is written even if 0 everywhere)
+ std::vector< double > ru_t , rd_t , mru_t , mrd_t , thr_t , grad_t ,
+                       downc_t , dcost_t , scost_t;
  };
+
+/*--------------------------------------------------------------------------*/
+/// the value at t of a datum of NURules given as the scalar c or by instant
+/// in v
+
+static double at_t( const std::vector< double > & v , double c , Index t )
+{
+ return( v.empty() ? c : v[ t ] );
+ }
+
+/// true if a stable instant of the data d may have a deep decrease, its
+/// ramp down exceeding the gradient somewhere [see
+/// NuclearRules::may_be_deep()]
+
+static bool stable_deep( const NURules & d )
+{
+ if( d.thr < 0 )
+  return( false );
+ for( Index t = 0 ; t < d.T ; ++t ) {
+  const double mrd = at_t( d.mrd_t , d.mrd , t );
+  if( ( mrd >= 0 ) &&
+      NuclearRules::may_be_deep( mrd , at_t( d.grad_t , d.grad , t ) ) )
+   return( true );
+  }
+ return( false );
+ }
 
 /*--------------------------------------------------------------------------*/
 /// the NuclearUnitBlock with the data d
@@ -17338,9 +17403,14 @@ struct NURules {
 static NuclearUnitBlock * new_rules_NU( const NURules & d )
 {
  auto cst = [ & ]( double v ) { return( std::vector< double >( d.T , v ) ); };
+ // the datum by instant if given, the scalar otherwise
+ auto vt = [ & ]( const std::vector< double > & v , double c ) {
+  return( v.empty() ? cst( c ) : v );
+  };
  std::vector< std::pair< std::string , std::vector< double > > > vecs = {
   { "MinPower" , cst( d.minP ) } , { "MaxPower" , cst( d.maxP ) } ,
-  { "DeltaRampUp" , cst( d.ru ) } , { "DeltaRampDown" , cst( d.rd ) } };
+  { "DeltaRampUp" , vt( d.ru_t , d.ru ) } ,
+  { "DeltaRampDown" , vt( d.rd_t , d.rd ) } };
  if( d.su >= 0 )
   vecs.push_back( { "StartUpLimit" , cst( d.su ) } );
  if( d.sd >= 0 )
@@ -17355,18 +17425,18 @@ static NuclearUnitBlock * new_rules_NU( const NURules & d )
  opt( "StartUpCost" , d.suc );
  opt( "Availability" , d.av );
  if( d.mru >= 0 )
-  vecs.push_back( { "ModulationDeltaRampUp" , cst( d.mru ) } );
+  vecs.push_back( { "ModulationDeltaRampUp" , vt( d.mru_t , d.mru ) } );
  if( d.mrd >= 0 )
-  vecs.push_back( { "ModulationDeltaRampDown" , cst( d.mrd ) } );
- if( d.downc > 0 )
-  vecs.push_back( { "DownModulationCost" , cst( d.downc ) } );
- if( d.scost > 0 )
-  vecs.push_back( { "DownModulationStartCost" , cst( d.scost ) } );
+  vecs.push_back( { "ModulationDeltaRampDown" , vt( d.mrd_t , d.mrd ) } );
+ if( ( d.downc > 0 ) || ( ! d.downc_t.empty() ) )
+  vecs.push_back( { "DownModulationCost" , vt( d.downc_t , d.downc ) } );
+ if( ( d.scost > 0 ) || ( ! d.scost_t.empty() ) )
+  vecs.push_back( { "DownModulationStartCost" , vt( d.scost_t , d.scost ) } );
  if( d.thr >= 0 ) {
-  vecs.push_back( { "DeepDecreaseThreshold" , cst( d.thr ) } );
-  vecs.push_back( { "DeepDecreaseGradient" , cst( d.grad ) } );
-  if( d.dcost > 0 )
-   vecs.push_back( { "DeepDecreaseCost" , cst( d.dcost ) } );
+  vecs.push_back( { "DeepDecreaseThreshold" , vt( d.thr_t , d.thr ) } );
+  vecs.push_back( { "DeepDecreaseGradient" , vt( d.grad_t , d.grad ) } );
+  if( ( d.dcost > 0 ) || ( ! d.dcost_t.empty() ) )
+   vecs.push_back( { "DeepDecreaseCost" , vt( d.dcost_t , d.dcost ) } );
   }
  std::vector< std::pair< std::string , double > > dbls;
  if( d.initUD > 0 )
@@ -17419,7 +17489,54 @@ static std::string describe( const NURules & d )
   s << ", bands " << d.bands[ 0 ] << "/" << d.bands[ 1 ];
  if( ! d.av.empty() )
   s << ", availability " << d.av[ 0 ] << "...";
+ if( ! d.rd_t.empty() )
+  s << ", data by instant";
  return( s.str() );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// draws by instant the ramps, the stability ramps, the threshold and the
+/// gradient of the deep decreases and the costs of the rules of d around
+/// their values, the stability ramps within the ramps, the gradient not
+/// below the stability ramp down, as F2 needs, and a cost not below 1, so
+/// that the unit has its term
+
+static void vary_rules( NURules & d )
+{
+ const auto around = [ & ]( double c , int lo , int hi , int dv ) {
+  std::vector< double > v( d.T );
+  for( auto & x : v )
+   x = std::min( std::max( c + rnd( - dv , dv ) , double( lo ) ) ,
+                 double( hi ) );
+  return( v );
+  };
+ d.ru_t = around( d.ru , 1 , 1000 , 2 );
+ d.rd_t = around( d.rd , 1 , 1000 , 2 );
+ if( d.mru >= 0 ) {
+  d.mru_t = around( d.mru , 0 , 1000 , 1 );
+  for( Index t = 0 ; t < d.T ; ++t )
+   d.mru_t[ t ] = std::min( d.mru_t[ t ] , d.ru_t[ t ] );
+  }
+ if( d.mrd >= 0 ) {
+  d.mrd_t = around( d.mrd , 0 , 1000 , 1 );
+  for( Index t = 0 ; t < d.T ; ++t )
+   d.mrd_t[ t ] = std::min( d.mrd_t[ t ] , d.rd_t[ t ] );
+  }
+ if( d.thr >= 0 ) {
+  d.thr_t = around( d.thr , 0 , 1000 , 5 );
+  d.grad_t.resize( d.T );
+  for( Index t = 0 ; t < d.T ; ++t ) {
+   const int g0 = std::max( d.mrd_t.empty() ? int( d.mrd )
+                                            : int( d.mrd_t[ t ] ) , 0 );
+   d.grad_t[ t ] = rnd( std::max( g0 , 1 ) , int( d.rd_t[ t ] ) + 2 );
+   }
+  if( d.dcost > 0 )
+   d.dcost_t = around( d.dcost , 1 , 1000 , 2 );
+  }
+ if( d.downc > 0 )
+  d.downc_t = around( d.downc , 1 , 1000 , 1 );
+ if( d.scost > 0 )
+  d.scost_t = around( d.scost , 1 , 1000 , 2 );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -17501,6 +17618,10 @@ static NURules random_rules( int i , bool basic )
    if( rnd( 0 , 1 ) )
     d.week = d.day * unsigned( rnd( 1 , 2 ) );
    }
+  // and on half of the seeds the data of the rules by instant, so that an
+  // instant taken for another in the rows or in the moves shows
+  if( rnd( 0 , 1 ) )
+   vary_rules( d );
   }
  return( d );
  }
@@ -17536,6 +17657,31 @@ static std::string violated_row( Block * b , double tol )
    if( cv && r.empty() && ( ! cv->is_feasible( tol ) ) )
     r = g.get_name() + "[ " + std::to_string( i ) + " ] = " +
         str( cv->get_value() );
+   ++i;
+   } );
+  } );
+ return( r );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the first row of b that the values of the Variable violate by more than
+/// tol (relatively), as violated_row() says it, the bounds and the
+/// integrality of the Variable not checked
+
+static std::string violated_rows_only( Block * b , double tol )
+{
+ std::string r;
+ b->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
+  Index i = 0;
+  g.for_each( [ & ]( Constraint & c ) {
+   auto rc = dynamic_cast< RowConstraint * >( & c );
+   if( rc && r.empty() ) {
+    rc->compute();
+    if( rc->rel_viol() > tol )
+     r = g.get_name() + "[ " + std::to_string( i ) + " ]: [ " +
+         str( rc->get_lhs() ) + " , " + str( rc->get_rhs() ) +
+         " ] violated by " + str( rc->abs_viol() );
+    }
    ++i;
    } );
   } );
@@ -17596,7 +17742,8 @@ static void copy_schedule( NuclearUnitBlock * from , NuclearUnitBlock * to )
 /*--------------------------------------------------------------------------*/
 /// the formulations of the operating rules, each with the BlockConfig file
 /// that selects it (the thermal part in the T formulation, unless the name
-/// says DP, SU, SD, SUSD or pt; RU the bit RunRules, RC RunReach, BP
+/// says DP, SU, SD, SUSD or pt; F1S and F1TS F1 and F1T with the bit
+/// F1Strong; RU the bit RunRules, RC RunReach, BP
 /// BandPersp, which writes nothing without the bands, and F3b is F2 with
 /// the bit BandConfig, which is F2 without the bands; WC the bit TightCuts,
 /// whose rows the :MILPSolver separates as lazy constraints; CS the bit
@@ -17606,6 +17753,8 @@ static void copy_schedule( NuclearUnitBlock * from , NuclearUnitBlock * to )
 static const std::vector< std::pair< std::string , std::string > >
  NU_FORMS = { { "F1" , "TUBCfg-T.txt" } ,
               { "F1T" , "NUBCfg-T-TR-TM.txt" } ,
+              { "F1S" , "NUBCfg-T-F1S.txt" } ,
+              { "F1TS" , "NUBCfg-T-TR-TM-S.txt" } ,
               { "F0" , "NUBCfg-T-F0.txt" } ,
               { "F2" , "NUBCfg-T-F2.txt" } ,
               { "F2-SS" , "NUBCfg-T-F2-SS.txt" } ,
@@ -17762,12 +17911,11 @@ static bool check_rules_form( const NURules & d , const std::string & form ,
 
  auto bsc = dynamic_cast< BlockSolverConfig * >( read_test_cfg(
                 lazy ? "LPCmpBSCfg-nuc-cuts.txt" : "LPCmpBSCfg-nuc.txt" ) );
- for( const auto & s : bsc->get_SolverNames() )
-  if( ! Solver::has_Solver( s ) ) {
-   delete bsc;
-   delete nub;
-   return( true );
-   }
+ if( ! have_solvers( bsc , what ) ) {
+  delete bsc;
+  delete nub;
+  return( true );
+  }
  bsc->apply( nub );
  bsc->clear();
  auto slvs = nub->get_registered_solvers();
@@ -17838,8 +17986,7 @@ static void check_rules_forms( const NURules & d , const std::string & what ,
   // variants of F2 but F2-DF1)
   const bool f2 = ( f.first.compare( 0 , 2 , "F2" ) == 0 ) &&
                   ( f.first != "F2-DF1" );
-  const bool refuse = ( d.thr >= 0 ) &&
-                      NuclearRules::may_be_deep( d.mrd , d.grad ) &&
+  const bool refuse = stable_deep( d ) &&
                       ( f2 || ( f.first.compare( 0 , 2 , "F3" ) == 0 ) ||
                         ( f.first == "F4" ) );
   const bool done = check_rules_form( d , f.second , dpv ,
@@ -18822,9 +18969,6 @@ static double brute_force_rules( const NURules & d ,
  const int T = int( d.T );
  const int up = std::max( 1u , d.minUp );
  const int down = std::max( 1u , d.minDown );
- const int sru = int( std::min( d.ru , d.mru ) );
- const int srd = int( std::min( d.rd , d.mrd ) );
- const int ru = int( d.ru ) , rd = int( d.rd );
  const int day = d.day ? int( d.day ) : T;
  const int week = d.week ? int( d.week ) : ( d.day ? 7 * int( d.day ) : T );
  const bool deep = d.thr >= 0;
@@ -18890,6 +19034,16 @@ static double brute_force_rules( const NURules & d ,
    return;
    }
 
+  // the data of t, the step being t - 1 -> t
+  const int ru = int( at_t( d.ru_t , d.ru , t ) );
+  const int rd = int( at_t( d.rd_t , d.rd , t ) );
+  const int sru = int( std::min( double( ru ) ,
+                                 at_t( d.mru_t , d.mru , t ) ) );
+  const int srd = int( std::min( double( rd ) ,
+                                 at_t( d.mrd_t , d.mrd , t ) ) );
+  const double thr = at_t( d.thr_t , d.thr , t );
+  const double grad = at_t( d.grad_t , d.grad , t );
+
   // on at t - 1 and at t: the stable move and the steps, each with the
   // deep decreases it may have; wmax is the largest decrease of its window
   const auto move = [ & ]( int p , bool stp , int dir , bool exact ,
@@ -18919,9 +19073,9 @@ static double brute_force_rules( const NURules & d ,
    // the deep decrease: none, or counted (and paid), or free in a downward
    // run that has had it
    const int dec = s.p - p;
-   const bool strict = deep && ( dec > d.grad ) && ( p < d.thr );
-   const bool closed = deep && ( wmax > d.grad ) && ( dec >= d.grad ) &&
-                       ( p <= d.thr );
+   const bool strict = deep && ( dec > grad ) && ( p < thr );
+   const bool closed = deep && ( wmax > grad ) && ( dec >= grad ) &&
+                       ( p <= thr );
    const bool once = d.once && ( d.L > 1 ) && stp && ( dir < 0 );
    if( once && ( ! first ) && s.had ) {
     go( t + 1 , n , cc );
@@ -18977,7 +19131,7 @@ static double brute_force_rules( const NURules & d ,
 /*--------------------------------------------------------------------------*/
 /// writes the costs of the rules cdn, cdd and csm of the unit nub in its
 /// Objective, as a decomposition does, which may make them negative [see
-/// NuclearUnitBlock::objective_tail_change()]
+/// NuclearUnitBlock::objective_tail_change()]; an empty one is left alone
 
 static void fold_rule_costs( NuclearUnitBlock * nub ,
                              const std::vector< double > & cdn ,
@@ -18988,6 +19142,8 @@ static void fold_rule_costs( NuclearUnitBlock * nub ,
            static_cast< FRealObjective * >( nub->get_objective() )->
                                                            get_function() );
  const auto put = [ & ]( ColVariable * v , const std::vector< double > & c ) {
+  if( c.empty() || ( ! v ) )   // a cost that is not folded
+   return;
   DQuadFunction::Vec_FunctionValue val( c.begin() , c.end() );
   Subset nms( c.size() );
   for( Index t = 0 ; t < c.size() ; ++t )
@@ -19058,7 +19214,7 @@ static void check_signed_rule_costs( const NURules & d ,
   "NUBCfg-T-F3a.txt" , "NUBCfg-T-F4.txt" , "NUBCfg-T-F5.txt" ,
   "NUBCfg-T-F2A.txt" , "NUBCfg-T-JZ.txt" };
  // F2, F3a and F4 need a stability ramp down that is not a deep decrease
- const bool by_dir = ( d.mrd < 0 ) || ( d.mrd <= d.grad );
+ const bool by_dir = ! stable_deep( d );
  for( const auto & form : forms ) {
   if( ( ! by_dir ) && ( form != "TUBCfg-T.txt" ) &&
       ( form != "NUBCfg-T-F0.txt" ) && ( form != "NUBCfg-T-JZ.txt" ) &&
@@ -19197,6 +19353,9 @@ static void test_nuclear_signed_rule_costs( void )
    cdd[ t ] = neg ? rnd( -8 , 4 ) : rnd( 0 , 6 );
    csm[ t ] = neg ? rnd( -4 , 4 ) : rnd( 0 , 4 );
    }
+  // the data of the rules by instant on the odd seeds, drawn last
+  if( i % 2 )
+   vary_rules( d );
   check_signed_rule_costs( d , cdn , cdd , csm , "signed rule costs " +
                            std::to_string( i ) + " (" + describe( d ) +
                            ")" );
@@ -19204,9 +19363,8 @@ static void test_nuclear_signed_rule_costs( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/* The fixings that the dynamic programs refuse: a deep decrease fixed to 1,
- * which their moves do not filter, and a fixed indicator of (29)-(31),
- * start or end of a modulation, which the labels do not read. */
+/* The fixings that the dynamic programs refuse: a fixed indicator of
+ * (29)-(31), start or end of a modulation, which the labels do not read. */
 
 static void test_nuclear_refused_fixings( void )
 {
@@ -19224,7 +19382,6 @@ static void test_nuclear_refused_fixings( void )
 
  using Get = ColVariable * ( NuclearUnitBlock::* )( void );
  const std::vector< std::tuple< Get , double , std::string > > fixed = {
-  { & NuclearUnitBlock::get_deep_decrease , 1 , "a deep decrease to 1" } ,
   { & NuclearUnitBlock::get_deep_drop , 0 , "a deep drop" } ,
   { & NuclearUnitBlock::get_deep_low , 0 , "a deep low" } ,
   { & NuclearUnitBlock::get_modulation_start , 0 , "a modulation start" } ,
@@ -19334,9 +19491,7 @@ static void test_nuclear_forms_setters( void )
   generate_from_file( nub , f.second );
   auto bsc = dynamic_cast< BlockSolverConfig * >(
                                       read_test_cfg( "LPCmpBSCfg-nuc.txt" ) );
-  bool have = true;
-  for( const auto & s : bsc->get_SolverNames() )
-   have = have && Solver::has_Solver( s );
+  const bool have = have_solvers( bsc , what );
   if( have ) {
    bsc->apply( nub );
    bsc->clear();
@@ -20418,6 +20573,37 @@ static void test_nuclear_DP_bounding( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the nuclear unit of 96 instants whose dynamic programs remove states
+/// within the error 20 [see test_nuclear_DP_dom_eps()]
+
+static NURules eps_unit( void )
+{
+ NURules d;
+ d.T = 96;
+ d.minP = 100;
+ d.maxP = 400;
+ d.ru = d.rd = 10;
+ d.su = d.sd = 150;
+ d.initUD = 10;
+ d.initP = 300;
+ d.minUp = 8;
+ d.minDown = 8;
+ d.modT = 4;
+ d.initMod = 4;
+ d.L = 3;
+ d.day = 48;
+ d.C = 2;
+ d.mru = d.mrd = 2;
+ d.downc = 2;
+ d.quad.assign( d.T , 1e-3 );
+ d.suc.assign( d.T , 1000 );
+ d.lin.resize( d.T );
+ for( Index t = 0 ; t < d.T ; ++t )
+  d.lin[ t ] = -1 + 3 * std::sin( 2 * std::numbers::pi * t / 48.0 );
+ return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The domination within dblDomEps [see ThermalUnitDPSolverBase]: (i) the
  * parameter by name, 0 by default, negative taken as 0; (ii) on random
  * units with the operating rules and on a unit of 96 instants with many
@@ -20451,7 +20637,7 @@ static void test_nuclear_DP_dom_eps( void )
  auto run = [ & ]( const NURules & d , const std::string & what ) {
   auto nub = new_rules_NU( d );
   generate_from_file( nub , "TUBCfg-T.txt" );
-  auto ex = new NuclearUnitExtDPSolver();
+  auto ex = Solver::new_Solver( "NuclearUnitExtDPSolver" );
   nub->register_Solver( ex );
   if( ex->compute() != Solver::kOK ) {
    nub->unregister_Solver( ex , true );
@@ -20491,29 +20677,7 @@ static void test_nuclear_DP_dom_eps( void )
   run( d , "random " + std::to_string( i ) + " (" + describe( d ) + ")" );
   }
 
- NURules d;
- d.T = 96;
- d.minP = 100;
- d.maxP = 400;
- d.ru = d.rd = 10;
- d.su = d.sd = 150;
- d.initUD = 10;
- d.initP = 300;
- d.minUp = 8;
- d.minDown = 8;
- d.modT = 4;
- d.initMod = 4;
- d.L = 3;
- d.day = 48;
- d.C = 2;
- d.mru = d.mrd = 2;
- d.downc = 2;
- d.quad.assign( d.T , 1e-3 );
- d.suc.assign( d.T , 1000 );
- d.lin.resize( d.T );
- for( Index t = 0 ; t < d.T ; ++t )
-  d.lin[ t ] = -1 + 3 * std::sin( 2 * std::numbers::pi * t / 48.0 );
- run( d , "96 instants" );
+ run( eps_unit() , "96 instants" );
 
  check( compared > 40 , "dblDomEps: only " + std::to_string( compared ) +
         " units compared" );
@@ -21175,11 +21339,10 @@ static double cfg_value( Block * b , const std::string & cfg )
  auto bsc = dynamic_cast< BlockSolverConfig * >( read_test_cfg( cfg ) );
  if( ! bsc )
   return( std::nan( "" ) );
- for( const auto & s : bsc->get_SolverNames() )
-  if( ! Solver::has_Solver( s ) ) {
-   delete bsc;
-   return( std::nan( "" ) );
-   }
+ if( ! have_solvers( bsc , cfg ) ) {
+  delete bsc;
+  return( std::nan( "" ) );
+  }
  bsc->apply( b );
  bsc->clear();
  double v = std::nan( "" );
@@ -23834,6 +23997,64 @@ static void test_balance_in_father( void )
 /*--------------------------------------------------------------------------*/
 
 /*--------------------------------------------------------------------------*/
+/* The start-up tiers whose first delay is below the minimum down time, as
+ * in the units of the batteries with the tiers 1, 20 and 160 and a minimum
+ * down time of 8: random units of 40 instants with a minimum up time 4, a
+ * minimum down time 8 and the tiers 1, 10 and 20 (3738, 5874, 8437), on
+ * since 100 instants or off since 104, 12 and 5, with random prices and a
+ * quadratic cost, in 3bin and T, with the matching variables and with the
+ * indicators of SUTypes, and every DP Solver, against
+ * ThermalUnitExtDPSolver. */
+
+static void test_startup_tiers_below_min_down( void )
+{
+ const std::vector< int > forms = { 0 , ThermalUnitBlock::SUTypes , 1 ,
+                                    1 | ThermalUnitBlock::SUTypes };
+ const std::vector< int > init = { 100 , -104 , -12 , -5 };
+ for( int i = 0 ; i < 24 ; ++i ) {
+  rg.seed( 20261223 + unsigned( i ) );
+  TUData d;
+  d.T = 40;
+  d.minP = 30;
+  d.maxP = 100;
+  d.ru = d.rd = 30;
+  d.su = d.sd = 50;
+  d.minUp = 4;
+  d.minDown = 8;
+  d.initUD = init[ i % init.size() ];
+  d.initP = d.initUD > 0 ? 60 : 0;
+  d.tierL = { 1 , 10 , 20 };
+  d.tierK = { 3738 , 5874 , 8437 };
+  d.lin.resize( d.T );
+  d.quad.assign( d.T , 0.01 );
+  for( Index t = 0 ; t < d.T ; ++t )
+   d.lin[ t ] = rnd( -120 , 40 );
+  auto tub = new_TU( d );
+  generate_all_wf( tub , 1 );
+  auto ex = new_DP( "ThermalUnitExtDPSolver" );
+  tub->register_Solver( ex );
+  const double z = ( ex->compute() == Solver::kOK ) ? ex->get_ub()
+                                                    : std::nan( "" );
+  tub->unregister_Solver( ex , true );
+  delete tub;
+  const auto what = "start-up tiers below the minimum down time, random " +
+                    std::to_string( i ) + ", initial " +
+                    std::to_string( d.initUD );
+  check_all_forms( [ & ]() { return( new_TU( d ) ); } , z , what , forms );
+  // and with GRBMILPSolver, whatever the first :MILPSolver of the build
+  if( Solver::has_Solver( "GRBMILPSolver" ) )
+   for( int wf : forms ) {
+    auto u = new_TU( d );
+    generate_all_wf( u , wf );
+    const double v = milp_value( u , "GRBMILPSolver MILPCfg-quiet.txt" );
+    check( close( v , z ) , what + ", wf " + std::to_string( wf ) +
+           ": GRBMILPSolver gives " + str( v ) + " instead of " + str( z ) );
+    delete u;
+    }
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The start-up tiers: a start-up after d instants off costs the StartUpCost
  * of its instant plus the cost of the tier of d [see ThermalUnitBlock]. The
  * unit is wanted on at 0 and at 4 and costs 5 at the minimum power in
@@ -24537,12 +24758,11 @@ static void test_nuclear_feasible_all_rows( void )
  }
 
 /*--------------------------------------------------------------------------*/
-/* The rows (45) of the landing of a deep decrease of F2 take the threshold
- * within [ P^mn_t , P^mx_t ]: with the availability that brings P^mx_1 to 25,
- * below the threshold 30, the row of the upper side gives the cases of the
- * split a nonnegative coefficient, so that it is never weaker than the
- * upper bound of the box, and so does the lower side with the opposite
- * sign. */
+/* The rows (45) of the output after the move of F2 are never weaker than
+ * the box: with the availability that brings P^mx_1 to 25, below the
+ * threshold 30, the row of the upper side at 1 gives every case of the move
+ * a coefficient not below - P^mx_1, the threshold taken as P^mx_1 in the
+ * deep cases, and the row of the lower side one not above - P^mn_1. */
 
 static void test_nuclear_deep_landing_box( void )
 {
@@ -24557,34 +24777,46 @@ static void test_nuclear_deep_landing_box( void )
  auto nub = new_rules_NU( d );
  generate_from_file( nub , "NUBCfg-T-F2.txt" );
  const ColVariable * P = nub->get_active_power( 0 );
- const ColVariable * U = nub->get_commitment( 0 );
- const ColVariable * V = nub->get_start_up();
- auto thermal = [ & ]( const ColVariable * x ) {
-  for( const ColVariable * b : { P , U , V } )
-   if( b && ( x >= b ) && ( x < b + d.T ) )
-    return( true );
+ const double up = nub->get_operational_max_power( 1 );
+ const double lp = nub->get_operational_min_power( 1 );
+ // the Variable of the cases of the split of the downward steps
+ auto split = [ & ]( const ColVariable * x ) {
+  for( const std::string nm : { "full_deep_nuclear" , "full_not_deep_nuclear" ,
+                                "last_deep_nuclear" , "last_high_nuclear" ,
+                                "last_small_nuclear" } )
+   if( auto g = nub->get_static_variable_v< ColVariable >( nm ) )
+    if( ( ! g->empty() ) && ( x >= g->data() ) &&
+        ( x < g->data() + g->size() ) )
+     return( true );
   return( false );
   };
  Index n = 0;
  nub->for_each_constraint_group( [ & ]( const BaseGroup & g ) {
-  if( g.get_name() != "DeepLanding_Nuclear" )
+  if( g.get_name() != "ModulationAfter_Nuclear" )
    return;
   g.for_each( [ & ]( Constraint & c ) {
    auto rc = dynamic_cast< FRowConstraint * >( & c );
    if( ! rc )
     return;
+   auto lf = static_cast< LinearFunction * >( rc->get_function() );
+   bool at1 = false;
+   for( const auto & [ x , coeff ] : lf->get_v_var() )
+    if( x == P + 1 )
+     at1 = true;
+   if( ! at1 )
+    return;
    ++n;
    const bool upper = ( rc->get_lhs() == -INF );
-   auto lf = static_cast< LinearFunction * >( rc->get_function() );
    for( const auto & [ x , coeff ] : lf->get_v_var() )
-    if( ! thermal( static_cast< const ColVariable * >( x ) ) )
-     check( upper ? ( coeff >= 0 ) : ( coeff <= 0 ) , "landing of the deep "
-            "decrease: the threshold above P^mx_t gives a case of the "
-            "split the coefficient " + str( coeff ) + " in the row of the " +
-            ( upper ? "upper" : "lower" ) + " side" );
+    if( split( static_cast< const ColVariable * >( x ) ) )
+     check( upper ? ( coeff >= - up - 1e-9 ) : ( coeff <= - lp + 1e-9 ) ,
+            "the output after the move: a case has the coefficient " +
+            str( coeff ) + " in the row of the " +
+            ( upper ? "upper" : "lower" ) + " side at 1" );
    } );
   } );
- check( n > 0 , "landing of the deep decrease: no row" );
+ check( n == 2 , "the output after the move: " + std::to_string( n ) +
+        " rows at 1 instead of 2" );
  delete nub;
  }
 
@@ -24673,6 +24905,710 @@ static void test_nuclear_stability_back_and_before( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* The threshold of the landing of a deep decrease is taken on the side that
+ * tightens each row. A unit on before the horizon at 100, with the
+ * availability that brings P^mx_0 to 80, below the threshold 90, and no
+ * shut-down at 0: the drop of at least 20 at 0, larger than the gradient 5,
+ * lands below the threshold, a deep decrease that costs 1000, which F2,
+ * F3a, F4 and F2A have to count as the dynamic programs do (with the
+ * threshold taken as P^mx_0 in the row of the steps that are not deep, the
+ * drop was not). And a threshold 5 below P^mn = 10, where no decrease is
+ * deep, with a deep decrease worth -1000 through the Objective: from 30,
+ * the formulations must not find one (with the threshold taken as P^mn in
+ * the row of the deep cases, they did in the drop to the output 10). */
+
+static void test_nuclear_landing_one_sided( void )
+{
+ NURules d;
+ d.T = 2;
+ d.minP = 10;
+ d.maxP = 100;
+ d.av = { 0.8 , 1 };
+ d.ru = d.rd = 30;
+ d.su = d.sd = 30;
+ d.initUD = 5;
+ d.initP = 100;
+ d.mru = d.mrd = 0;
+ d.thr = 90;
+ d.grad = 5;
+ d.dcost = 1000;
+ d.lin.assign( d.T , 0 );
+ d.cnst.assign( d.T , 0 );
+ d.suc.assign( d.T , 0 );
+ static const std::vector< std::string > forms = {
+  "NUBCfg-T-F2.txt" , "NUBCfg-T-F3a.txt" , "NUBCfg-T-F4.txt" ,
+  "NUBCfg-T-F2A.txt" };
+ auto ref = new_rules_NU( d );
+ generate_from_file( ref , "TUBCfg-T.txt" );
+ const double dpv = rules_DP_value( ref );
+ delete ref;
+ check( dpv >= 1000 - 1e-6 , "landing above P^mx: the dynamic program "
+        "gives " + str( dpv ) + ", without the deep decrease" );
+ for( const auto & f : forms )
+  check_rules_form( d , f , dpv , "landing above P^mx, " + f );
+
+ NURules e = d;
+ e.av.clear();
+ e.initP = 30;
+ e.thr = 5;
+ e.dcost = 1;
+ const std::vector< double > none , neg( e.T , -1000 );
+ auto ex = new_rules_NU( e );
+ generate_from_file( ex , "TUBCfg-T.txt" );
+ fold_rule_costs( ex , none , neg , none );
+ const double ev = rules_DP_value( ex );
+ delete ex;
+ const auto sname = milp_solver( false );
+ for( const auto & f : forms ) {
+  auto nub = new_rules_NU( e );
+  generate_from_file( nub , f );
+  fold_rule_costs( nub , none , neg , none );
+  if( sname.empty() )
+   skipped( "landing below P^mn, " + f );
+  else {
+   const double v = milp_value( nub , sname );
+   check( close( v , ev ) , "landing below P^mn, " + f + ": the MILP gives " +
+          str( v ) + " instead of " + str( ev ) );
+   }
+  delete nub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* L^M binds when a modulation from the initial output can be longer than
+ * one within the bounds of the instants: P^mn = 0, P^mx = 100 (a maximum
+ * power of 200 at half availability), ramps of 40, L^M = 3, so that within
+ * [ 0 , 100 ] a modulation has at most 3 steps, but from InitialPower 140 the
+ * steps 140 -> 100 -> 60 -> 20 -> 0 are 4. The output costs 10 a MW: the
+ * optimum is 100, 60, 20, then 20 at 3, the modulation having ended,
+ * 2000 in all; every formulation and every dynamic program has to find it
+ * (with L^M taken as not binding, the dynamic programs went down to 0 at 3,
+ * 1800). */
+
+static void test_nuclear_len_binds_initial_power( void )
+{
+ NURules d;
+ d.T = 4;
+ d.minP = 0;
+ d.maxP = 200;
+ d.av.assign( d.T , 0.5 );
+ d.ru = d.rd = 40;
+ d.su = d.sd = 30;
+ d.initUD = 5;
+ d.initP = 140;
+ d.mru = d.mrd = 0;
+ d.L = 3;
+ d.lin.assign( d.T , 10 );
+ d.cnst.assign( d.T , -1000 );
+ d.suc.assign( d.T , 0 );
+ auto ref = new_rules_NU( d );
+ generate_from_file( ref , "TUBCfg-T.txt" );
+ const double dpv = rules_DP_value( ref );
+ delete ref;
+ check( close( dpv , 2000 - 4000 ) , "L^M from the initial output: the "
+        "dynamic program gives " + str( dpv ) + " instead of -2000" );
+ check_rules_forms( d , "L^M from the initial output" , false );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The Solution of a NuclearUnitBlock carries every Variable of the rules,
+ * so that a convex combination of Solutions written back is the convex
+ * combination of the points [see NuclearUnitBlockSolution::read()]: two
+ * schedules of a unit with the starts of the downward modulations costed,
+ * one that modulates down at 1 and one that modulates up, combined with the
+ * weights 0.4 and 0.6, satisfy every row of the formulation (s^-_1 >= d_1 -
+ * d_0 = 0.4 among them, which s^-_1 derived as d_1 ( 1 - d_0 ) rounded
+ * violates) and cost 0.4 and 0.6 of the two. The Solution of the dynamic
+ * program has the shape of that of the Block, and the two are summed. */
+
+static void test_nuclear_solution_combination( void )
+{
+ NURules d;
+ d.T = 4;
+ d.initUD = 5;
+ d.initP = 30;
+ d.mru = d.mrd = 0;
+ d.downc = 1;
+ d.scost = 2;
+ d.cnst.assign( d.T , -100 );
+ d.suc.assign( d.T , 0 );
+ for( const std::string form : { "TUBCfg-T.txt" , "NUBCfg-T-F2.txt" ,
+                                 "NUBCfg-T-F4.txt" , "NUBCfg-T-F6.txt" } ) {
+  const auto what = "convex combination, " + form;
+  auto nub = new_rules_NU( d );
+  generate_from_file( nub , form );
+  auto slv = new_DP( "NuclearUnitExtDPSolver" );
+  nub->register_Solver( slv );
+  auto obj = static_cast< FRealObjective * >( nub->get_objective() );
+  std::vector< Solution * > sol;
+  std::vector< double > val;
+  for( double c : { 5.0 , -5.0 } ) {
+   const std::vector< double > lin = { 0 , c , c , c };
+   nub->set_linear_term( Block::MF_dbl_sp( lin ) , Range( 0 , d.T ) );
+   slv->compute();
+   slv->get_var_solution();
+   obj->compute();
+   val.push_back( obj->value() );
+   sol.push_back( static_cast< Block * >( nub )->get_Solution( nullptr ,
+                                                               false ) );
+   }
+  // the combination, valued at the costs of the second schedule, which
+  // are those of the unit now, as the first one is
+  auto s0 = sol[ 0 ]->scale( 0.4 );
+  s0->sum( sol[ 1 ] , 0.6 );
+  sol[ 0 ]->write( nub );
+  obj->compute();
+  const double v0 = obj->value();
+  s0->write( nub );
+  obj->compute();
+  check( close( obj->value() , 0.4 * v0 + 0.6 * val[ 1 ] ) , what +
+         ": the combination costs " + str( obj->value() ) + " instead of " +
+         str( 0.4 * v0 + 0.6 * val[ 1 ] ) );
+  const auto row = violated_rows_only( nub , 1e-7 );
+  check( row.empty() , what + ": the combination violates " + row );
+  // the Solution of the dynamic program sums with that of the Block
+  auto sdp = slv->get_Solution();
+  bool summed = sdp != nullptr;
+  try {
+   if( sdp )
+    s0->sum( sdp , 0.0 );
+   }
+  catch( std::exception & ex ) {
+   summed = false;
+   std::cout << ex.what() << std::endl;
+   }
+  check( summed , what + ": the Solution of the dynamic program does not "
+         "sum with that of the Block" );
+  delete sdp;
+  delete s0;
+  for( auto s : sol )
+   delete s;
+  nub->unregister_Solver( slv , true );
+  delete nub;
+  }
+ }
+/*--------------------------------------------------------------------------*/
+/* A change of dblDomEps asks for the run again: the dynamic programs that
+ * have solved the unit of 96 instants within the error 20 [see
+ * eps_unit()], given the ComputeConfig of TUDPCfg-eps0.txt that sets it
+ * back to 0, have to return the optimum with get_lb() equal to it, and not
+ * the schedule and the bound of the run within the error. */
+
+static void test_nuclear_DP_dom_eps_change( void )
+{
+ auto nub = new_rules_NU( eps_unit() );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ auto ex = new_DP( "NuclearUnitExtDPSolver" );
+ nub->register_Solver( ex );
+ ex->compute();
+ const double z = ex->get_ub();
+ nub->unregister_Solver( ex , true );
+ auto cc = dynamic_cast< ComputeConfig * >(
+                                      read_test_cfg( "TUDPCfg-eps0.txt" ) );
+ check( cc , "dblDomEps back to 0: TUDPCfg-eps0.txt is not read" );
+ for( const std::string sn : { "NuclearUnitExtDPSolver TUEDPCfg-eps.txt" ,
+                               "NuclearUnitDPSolver NUDPCfg-eps.txt" } ) {
+  const auto what = "dblDomEps back to 0, " + sn;
+  auto slv = new_DP( sn );
+  nub->register_Solver( slv );
+  slv->compute();
+  check( slv->get_lb() < slv->get_ub() - 1e-6 , what + ": the error has "
+         "removed nothing, and the test nothing to check" );
+  if( cc )
+   slv->set_ComputeConfig( cc );
+  const auto st = slv->compute();
+  check( ( st == Solver::kOK ) && close( slv->get_ub() , z ) &&
+         close( slv->get_lb() , z ) , what + ": [ " + str( slv->get_lb() ) +
+         " , " + str( slv->get_ub() ) + " ] instead of the optimum " +
+         str( z ) );
+  nub->unregister_Solver( slv , true );
+  }
+ delete cc;
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The schedule of the rollout [see ThermalUnitExtDPSolver::rollout()] is the
+ * incumbent from the first instant also when neither staying off nor
+ * holding the output gives one: a nuclear unit on before the horizon, the
+ * output costly, with the commitment fixed on at 1 and at T - 1 and off at
+ * 7, and a minimum down time of 3. Staying off is never possible (on at T -
+ * 1) nor holding the output (off at 7) before 7, while the rollout, which
+ * has to stay on at 0 (a shut-down there would be off at 1, fixed on), has
+ * a schedule: the states are bounded before 7, and the value is that of
+ * the dynamic program with no bound. */
+
+static void test_nuclear_DP_rollout_fixings( void )
+{
+ NURules d;
+ d.T = 12;
+ d.minP = 10;
+ d.maxP = 50;
+ d.ru = d.rd = 10;
+ d.su = d.sd = 30;
+ d.initUD = 5;
+ d.initP = 30;
+ d.minUp = 1;
+ d.minDown = 3;
+ d.mru = d.mrd = 2;
+ d.L = 2;
+ d.thr = 25;
+ d.grad = 4;
+ d.dcost = 3;
+ d.downc = 1;
+ d.lin.resize( d.T );
+ for( Index t = 0 ; t < d.T ; ++t )
+  d.lin[ t ] = 20 + 3 * std::sin( double( t ) );
+ d.cnst.assign( d.T , 0 );
+ d.suc.assign( d.T , 50 );
+ auto nub = new_rules_NU( d );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ auto U = nub->get_commitment( 0 );
+ for( const auto & [ t , u ] : std::vector< std::pair< Index , double > >{
+       { 1 , 1 } , { 7 , 0 } , { d.T - 1 , 1 } } ) {
+  U[ t ].set_value( u );
+  U[ t ].is_fixed( true );
+  }
+ auto ref = new_DP( "NuclearUnitExtDPSolver TUEDPCfg-vanilla.txt" );
+ nub->register_Solver( ref );
+ const auto sr = ref->compute();
+ const double z = ref->get_ub();
+ nub->unregister_Solver( ref , true );
+ auto slv = new_DP( "NuclearUnitExtDPSolver TUEDPCfg-w0.txt" );
+ nub->register_Solver( slv );
+ const auto st = slv->compute();
+ check( ( sr == Solver::kOK ) && ( st == Solver::kOK ) &&
+        close( slv->get_ub() , z ) , "rollout with fixings: the value " +
+        str( slv->get_ub() ) + " instead of " + str( z ) );
+ unsigned long long early = 0;
+ if( auto e = dynamic_cast< ThermalUnitExtDPSolver * >( slv ) ) {
+  const auto & b = e->get_dp_stats().bounded_at;
+  for( Index t = 0 ; ( t < 7 ) && ( t < b.size() ) ; ++t )
+   early += b[ t ];
+  }
+ check( early > 0 , "rollout with fixings: no state bounded before the "
+        "instant fixed off" );
+ nub->unregister_Solver( slv , true );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the protected methods of ThermalUnitExtDPSolver that the test calls
+
+struct ExtDPProbe : public NuclearUnitExtDPSolver {
+ using ThermalUnitExtDPSolver::schedule_cost;
+ };
+
+/* The shut-down at 0 of a unit on before the horizon is charged with its
+ * sign also in the cost of a schedule that bounds the states [see
+ * ThermalUnitExtDPSolver::schedule_cost()], as the dynamic program does: a
+ * unit worth off, with a shut-down cost of -50 at 0, whose schedule off
+ * throughout costs -50 for both. */
+
+static void test_ext_DP_shutdown_cost_at_0( void )
+{
+ NURules d;
+ d.T = 3;
+ d.initUD = 5;
+ d.initP = 20;
+ d.su = d.sd = 30;
+ d.lin.assign( d.T , 10 );
+ d.cnst.assign( d.T , 0 );
+ d.suc.assign( d.T , 0 );
+ auto nub = new_rules_NU( d );
+ nub->set_shutdown_costs( Block::MF_dbl_sp(
+                             std::vector< double >{ -50 , 0 , 0 } ) ,
+                          Range( 0 , d.T ) );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ auto slv = new ExtDPProbe();
+ nub->register_Solver( slv );
+ const auto st = slv->compute();
+ const std::vector< double > P( d.T , 0 );
+ const std::vector< bool > U( d.T , false );
+ const std::vector< int > M( d.T , -1 );
+ const double v = slv->schedule_cost( P , U , M );
+ check( ( st == Solver::kOK ) && close( slv->get_ub() , -50 ) &&
+        close( v , -50 ) , "shut-down cost at 0: the dynamic program gives " +
+        str( slv->get_ub() ) + " and the schedule off costs " + str( v ) +
+        " instead of -50" );
+ nub->unregister_Solver( slv , true );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* A deep decrease fixed to 1 is a fixing as the others [see
+ * NuclearUnitRules::load_extra_fixings()]: the rows (69) and (70) bound
+ * delta_t by the move, so that it forces a deep decrease at t, which the
+ * dynamic programs give by keeping only the deep moves there. On random
+ * data with deep decreases, delta_t fixed to 1 at each instant in turn, every
+ * dynamic program gives the value of the :MILPSolver in F1 and in F2
+ * (INF if the fixing makes the unit infeasible). */
+
+static void test_nuclear_deep_fixed_one( void )
+{
+ const auto sname = milp_solver( false );
+ int compared = 0;
+ for( int i = 0 ; ( i < 200 ) && ( compared < 40 ) ; ++i ) {
+  const auto d = random_rules( 7000 + i , false );
+  if( d.thr < 0 )
+   continue;
+  for( Index t = 1 ; t < d.T ; t += 2 ) {
+   const auto what = "deep decrease fixed to 1, random " +
+                     std::to_string( i ) + " at " + std::to_string( t ) +
+                     " (" + describe( d ) + ")";
+   auto fix = [ & ]( NuclearUnitBlock * nub ) {
+    auto x = nub->get_deep_decrease();
+    x[ t ].set_value( 1 );
+    x[ t ].is_fixed( true );
+    };
+   auto nub = new_rules_NU( d );
+   generate_from_file( nub , "TUBCfg-T.txt" );
+   fix( nub );
+   const double dpv = rules_DP_value( nub );
+   delete nub;
+   check( ! std::isnan( dpv ) , what + ": the DP gives no value" );
+   ++compared;
+   if( sname.empty() ) {
+    skipped( what );
+    continue;
+    }
+   for( const std::string form : { "TUBCfg-T.txt" , "NUBCfg-T-F2.txt" } ) {
+    if( stable_deep( d ) && ( form != "TUBCfg-T.txt" ) )
+     continue;
+    auto fub = new_rules_NU( d );
+    generate_from_file( fub , form );
+    fix( fub );
+    const double v = milp_value( fub , sname );
+    check( ( v == dpv ) || close( v , dpv ) , what + ", " + form + ": the "
+           "MILP gives " + str( v ) + " and the DP " + str( dpv ) );
+    delete fub;
+    }
+   }
+  }
+ check( compared >= 40 , "deep decrease fixed to 1: only " +
+        std::to_string( compared ) + " cases" );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* A unit whose costs of the rules a decomposition has made negative through
+ * the Objective [see NuclearUnitBlock::objective_tail_change()] is saved
+ * with them and read back. */
+
+static void test_nuclear_negative_costs_round_trip( void )
+{
+ NURules d;
+ d.T = 4;
+ d.L = 2;
+ d.thr = 30;
+ d.grad = 4;
+ d.downc = d.dcost = d.scost = 1;
+ d.lin.assign( d.T , 0 );
+ d.cnst.assign( d.T , -50 );
+ d.suc.assign( d.T , 0 );
+ auto nub = new_rules_NU( d );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ const std::vector< double > cdn = { -1 , 2 , -3 , 0 } ,
+                             cdd = { 0 , -5 , 1 , -2 } ,
+                             csm = { -4 , 0 , 0 , 1 };
+ fold_rule_costs( nub , cdn , cdd , csm );
+ auto g = new_group( "NEG" );
+ Block * b = nullptr;
+ try {
+  nub->serialize( g );
+  b = Block::new_Block( g );
+  }
+ catch( std::exception & e ) {
+  check( false , "negative costs of the rules: the unit saved is not read "
+         "back, " + std::string( e.what() ) );
+  }
+ auto rb = dynamic_cast< NuclearUnitBlock * >( b );
+ check( rb && ( rb->get_down_modulation_cost() == cdn ) &&
+        ( rb->get_deep_decrease_cost() == cdd ) &&
+        ( rb->get_down_modulation_start_cost() == csm ) ,
+        "negative costs of the rules: not those saved" );
+ delete b;
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* The convex majorant of a convex PQFun within an error [see
+ * ThermalUnitDPSolverBase::chord_majorant()]: on random convex piecewise
+ * quadratic functions of many pieces, it is not below the function, not
+ * above it plus the error, convex, continuous, on the same domain, and with
+ * fewer pieces where the error allows. */
+
+static void test_DP_chord_majorant( void )
+{
+ using PQFun = DPBaseProbe::PQFun;
+ rg.seed( 20261223 );
+ int cut = 0;
+ for( int k = 0 ; k < 200 ; ++k ) {
+  // the sum of max{ 0 , a ( x - b )^2 }-like pieces: a convex function
+  // made of tangent-continuous quadratic pieces of growing curvature
+  const int n = rnd( 3 , 40 );
+  PQFun F;
+  double x = 0 , v = 0 , s = - rnd( 1 , 50 );
+  for( int i = 0 ; i < n ; ++i ) {
+   const double a = rnd( 0 , 3 ) ? 0.01 * rnd( 0 , 100 ) : 0.0;
+   const double w = 0.1 * rnd( 1 , 30 );
+   // a ( p - x )^2 + s ( p - x ) + v on [ x , x + w ]
+   F.push_back( { a , s - 2 * a * x , a * x * x - s * x + v , x , x + w } );
+   v += a * w * w + s * w;
+   s += 2 * a * w + 0.1 * rnd( 0 , 20 );   // a kink up
+   x += w;
+   }
+  // the kinks break the continuity of the values: none, by construction
+  const double tol = 0.01 * rnd( 1 , 200 );
+  PQFun G = F;
+  const auto r = DPBaseProbe::chord_majorant( G , tol );
+  cut += ( r > 0 );
+  const auto what = "chord majorant " + std::to_string( k );
+  check( ( G.size() + r == F.size() ) && ( G.front().left == F.front().left )
+         && ( G.back().right == F.back().right ) , what + ": the domain or "
+         "the count of the pieces" );
+  for( std::size_t i = 1 ; i < G.size() ; ++i )
+   check( ( std::abs( G[ i ].left - G[ i - 1 ].right ) <= 1e-12 ) &&
+          close( DPBaseProbe::eval_piece( G[ i ] , G[ i ].left ) ,
+                 DPBaseProbe::eval_piece( G[ i - 1 ] , G[ i ].left ) ,
+                 1e-9 ) &&
+          ( 2 * G[ i - 1 ].alfa * G[ i ].left + G[ i - 1 ].beta <=
+            2 * G[ i ].alfa * G[ i ].left + G[ i ].beta + 1e-9 ) ,
+          what + ": not convex or not continuous at " + str( G[ i ].left ) );
+  for( int j = 0 ; j <= 500 ; ++j ) {
+   const double p = F.front().left +
+                    ( F.back().right - F.front().left ) * j / 500;
+   const double f = DPBaseProbe::eval( F , p );
+   const double g = DPBaseProbe::eval( G , p );
+   check( ( g >= f - 1e-9 ) && ( g <= f + tol + 1e-9 ) , what + ": at " +
+          str( p ) + " the majorant is " + str( g ) + ", the function " +
+          str( f ) + ", the error " + str( tol ) );
+   }
+  }
+ check( cut > 50 , "chord majorant: pieces cut in " + std::to_string( cut ) +
+        " cases only" );
+ }
+/*--------------------------------------------------------------------------*/
+/* The uses of the error of the domination of NuclearUnitExtDPSolver on the
+ * unit of 96 instants [see eps_unit()]: with intDomPieces 1 the value
+ * functions are also replaced by majorants with fewer pieces
+ * (TUEDPCfg-pieces.txt), with dblDomAcc 1 the error is the absolute
+ * accuracy asked, 20 (TUEDPCfg-acc.txt): the interval between get_lb() and
+ * the value contains the optimum and is at most 20 wide, the value is that
+ * of the schedule, which is feasible, and the majorants have cut pieces.
+ * Then a cutoff of -100 (TUEDPCfg-cut.txt) on a unit worth -200 on
+ * throughout, which it has to find, and on one worth -40, at which it stops
+ * with kCutOff and a lower bound not above the optimum. */
+
+static void test_nuclear_DP_dom_uses( void )
+{
+ auto nub = new_rules_NU( eps_unit() );
+ generate_from_file( nub , "TUBCfg-T.txt" );
+ auto ex = new_DP( "NuclearUnitExtDPSolver" );
+ nub->register_Solver( ex );
+ ex->compute();
+ const double z = ex->get_ub();
+ const auto pieces0 = static_cast< ThermalUnitExtDPSolver * >(
+                                          ex )->get_dp_stats().pieces;
+ nub->unregister_Solver( ex , true );
+ auto obj = static_cast< FRealObjective * >( nub->get_objective() );
+ SimpleConfiguration< double > ftol( 1e-7 );
+ for( const std::string sn : { "NuclearUnitExtDPSolver TUEDPCfg-pieces.txt" ,
+                               "NuclearUnitExtDPSolver TUEDPCfg-acc.txt" } ) {
+  const auto what = "dblDomEps, " + sn;
+  auto slv = new_DP( sn );
+  nub->register_Solver( slv );
+  const auto st = slv->compute();
+  const double lb = slv->get_lb() , ub = slv->get_ub();
+  const double tol = 1e-6 * std::max( 1.0 , std::abs( z ) );
+  check( ( st == Solver::kOK ) && ( lb <= z + tol ) && ( z <= ub + tol ) &&
+         ( ub - lb <= 20 + tol ) , what + ": [ " + str( lb ) + " , " +
+         str( ub ) + " ] with the optimum " + str( z ) );
+  if( st == Solver::kOK ) {
+   slv->get_var_solution();
+   obj->compute();
+   check( nub->is_feasible( true , & ftol ) && close( obj->value() , ub ) ,
+          what + ": the schedule costs " + str( obj->value() ) + " for the "
+          "value " + str( ub ) + ", or it is not feasible" );
+   }
+  const auto & s = static_cast< ThermalUnitExtDPSolver * >(
+                                                    slv )->get_dp_stats();
+  if( sn.find( "pieces" ) != std::string::npos )
+   check( ( s.cut_pieces > 0 ) && ( s.pieces < pieces0 ) , what + ": " +
+          std::to_string( s.cut_pieces ) + " pieces cut, " +
+          std::to_string( s.pieces ) + " pieces kept against " +
+          std::to_string( pieces0 ) );
+  if( print_stats )
+   std::cout << what << ": pieces " << s.pieces << " (exact " << pieces0
+             << "), cut " << s.cut_pieces << ", states built " << s.built
+             << ", instants " << s.slack_inst << std::endl;
+  nub->unregister_Solver( slv , true );
+  }
+ delete nub;
+
+ for( const double c : { -50.0 , -10.0 } ) {
+  NURules d;
+  d.T = 4;
+  d.initUD = 5;
+  d.mru = d.mrd = 0;
+  d.lin.assign( d.T , 0 );
+  d.cnst.assign( d.T , c );
+  d.suc.assign( d.T , 0 );
+  auto cub = new_rules_NU( d );
+  generate_from_file( cub , "TUBCfg-T.txt" );
+  const double zc = rules_DP_value( cub );
+  auto slv = new_DP( "NuclearUnitExtDPSolver TUEDPCfg-cut.txt" );
+  cub->register_Solver( slv );
+  const auto st = slv->compute();
+  const auto what = "cutoff -100, optimum " + str( zc );
+  if( zc < -100 )
+   check( ( st == Solver::kOK ) && close( slv->get_ub() , zc ) , what +
+          ": status " + std::to_string( st ) + ", value " +
+          str( slv->get_ub() ) );
+  else
+   check( ( st == Solver::kCutOff ) && ( slv->get_lb() <= zc + 1e-6 ) &&
+          ( slv->get_lb() >= -100 - 1e-6 ) && ( slv->get_ub() >= zc - 1e-6 ) ,
+          what + ": status " + std::to_string( st ) + ", [ " +
+          str( slv->get_lb() ) + " , " + str( slv->get_ub() ) + " ]" );
+  cub->unregister_Solver( slv , true );
+  delete cub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/* Each change of data after the generation, one at a time, in each
+ * formulation of the rules, on a unit worth on that lowers its output by
+ * the stability ramp in the lockout at 0, modulates down (with a deep
+ * decrease) at 1 and 2, raises it by the stability ramp at 3 and modulates
+ * up at 4 and 5: MaxPower and Availability,
+ * InitialPower, the stability ramps, the costs of the downward steps, of
+ * the deep decreases and of the downward modulations (by the setter and
+ * through the Objective), the linear term. Every change moves the optimum
+ * (checked on the units generated afresh), and the :MILPSolver and the
+ * dynamic programs attached before it, solved before it, have to find the
+ * new one, so that a change that one of them ignores shows. */
+
+static void test_nuclear_forms_setters_each( void )
+{
+ NURules d;
+ d.T = 6;
+ d.L = 2;
+ d.modT = 2;
+ d.initMod = 1;
+ d.mru = d.mrd = 2;
+ d.thr = 25;
+ d.grad = 6;
+ d.dcost = 1;
+ d.downc = 1;
+ d.scost = 1;
+ d.once = 1;
+ d.day = 3;
+ d.C = 1;
+ d.lin = { 60 , 60 , 60 , -5 , -20 , -20 };
+ d.cnst.assign( d.T , -5000 );
+
+ using Change = std::function< void( NuclearUnitBlock * ) >;
+ const std::vector< double > all50( d.T , 50 );
+ const std::vector< std::pair< std::string , Change > > changes = {
+  { "MaxPower" , []( NuclearUnitBlock * b ) {
+    b->set_maximum_power( Block::MF_dbl_sp( std::vector< double >( 6 , 30 ) ) ,
+                          Range( 0 , 6 ) ); } } ,
+  { "Availability" , []( NuclearUnitBlock * b ) {
+    b->set_availability( Block::MF_dbl_sp( std::vector< double >( 6 , 0.6 ) ) ,
+                         Range( 0 , 6 ) ); } } ,
+  { "InitialPower" , []( NuclearUnitBlock * b ) {
+    b->set_initial_power( Block::MF_dbl_sp( std::vector< double >{ 40 } ) ,
+                          Range( 0 , 1 ) ); } } ,
+  { "ModulationDeltaRampUp" , []( NuclearUnitBlock * b ) {
+    b->set_modulation_ramp_up( Block::MF_dbl_sp(
+                                  std::vector< double >( 6 , 0 ) ) ,
+                               Range( 0 , 6 ) ); } } ,
+  { "ModulationDeltaRampDown" , []( NuclearUnitBlock * b ) {
+    b->set_modulation_ramp_down( Block::MF_dbl_sp(
+                                    std::vector< double >( 6 , 0 ) ) ,
+                                 Range( 0 , 6 ) ); } } ,
+  { "DownModulationCost" , [ & ]( NuclearUnitBlock * b ) {
+    b->set_down_modulation_costs( Block::MF_dbl_sp( all50 ) ,
+                                  Range( 0 , 6 ) ); } } ,
+  { "DeepDecreaseCost" , [ & ]( NuclearUnitBlock * b ) {
+    b->set_deep_decrease_costs( Block::MF_dbl_sp( all50 ) ,
+                                Range( 0 , 6 ) ); } } ,
+  { "DownModulationStartCost" , [ & ]( NuclearUnitBlock * b ) {
+    b->set_down_modulation_start_costs( Block::MF_dbl_sp( all50 ) ,
+                                        Range( 0 , 6 ) ); } } ,
+  { "LinearTerm" , []( NuclearUnitBlock * b ) {
+    b->set_linear_term( Block::MF_dbl_sp( std::vector< double >{ -40 } ) ,
+                        Range( 2 , 3 ) ); } } };
+
+ auto base = new_rules_NU( d );
+ generate_from_file( base , "TUBCfg-T.txt" );
+ const double v0 = rules_DP_value( base );
+ if( print_stats ) {
+  auto slv = new_DP( "NuclearUnitExtDPSolver" );
+  base->register_Solver( slv );
+  slv->compute();
+  slv->get_var_solution();
+  std::cout << "setters one at a time: the optimum " << v0 << ", "
+            << schedule( base ) << std::endl;
+  base->unregister_Solver( slv , true );
+  }
+ delete base;
+ for( const auto & [ cname , change ] : changes ) {
+  // the optimum of the changed data, on a unit changed before generation
+  auto ref = new_rules_NU( d );
+  change( ref );
+  generate_from_file( ref , "TUBCfg-T.txt" );
+  const double v1 = rules_DP_value( ref );
+  delete ref;
+  check( ! close( v1 , v0 ) , "setters one at a time, " + cname + ": the "
+         "optimum does not move (" + str( v0 ) + "), the change is not "
+         "tested" );
+  for( const auto & f : NU_FORMS ) {
+   const auto what = "setters one at a time, " + cname + ", " + f.first;
+   auto nub = new_rules_NU( d );
+   generate_from_file( nub , f.second );
+   std::vector< Solver * > slv;
+   std::vector< std::string > names;
+   // the :MILPSolver of check_rules_form(), which separates the rows of a
+   // formulation with TightCuts
+   const auto n = f.first.size();
+   const bool lazy = ( n >= 3 ) &&
+                     ( f.first.compare( n - 3 , 3 , "-WC" ) == 0 );
+   if( auto bsc = register_from_file( nub , lazy ? "LPCmpBSCfg-nuc-cuts.txt"
+                                                 : "LPCmpBSCfg-nuc.txt" ) ) {
+    // the first Solver is the :MILPSolver, the others go
+    auto reg = nub->get_registered_solvers();
+    for( auto it = std::next( reg.begin() ) ; it != reg.end() ; ++it )
+     nub->unregister_Solver( *it , true );
+    slv.push_back( reg.front() );
+    names.push_back( reg.front()->classname() );
+    delete bsc;
+    }
+   for( const auto & sn : NUCLEAR_DP ) {
+    slv.push_back( new_DP( sn ) );
+    nub->register_Solver( slv.back() );
+    names.push_back( sn );
+    }
+   for( auto s : slv )
+    s->compute();
+   try {
+    change( nub );
+    }
+   catch( std::exception & e ) {
+    check( false , what + ": the change throws " + e.what() );
+    }
+   for( std::size_t k = 0 ; k < slv.size() ; ++k ) {
+    const auto st = slv[ k ]->compute();
+    const double v = ( st == Solver::kOK ) ? slv[ k ]->get_var_value()
+                                           : std::nan( "" );
+    check( close( v , v1 ) , what + ": " + names[ k ] + " gives " + str( v ) +
+           " instead of " + str( v1 ) );
+    nub->unregister_Solver( slv[ k ] , true );
+    }
+   delete nub;
+   }
+  }
+ }
+/*--------------------------------------------------------------------------*/
 
 int main( int argc , char ** argv )
 {
@@ -24685,6 +25621,8 @@ int main( int argc , char ** argv )
    print_stats = true;
   if( a == "--nuclear-forms" )
    only_forms = true;
+  if( a == "--require-milp" )
+   require_milp = true;
   }
  if( only_forms ) {
   try {
@@ -24694,10 +25632,17 @@ int main( int argc , char ** argv )
    test_nuclear_band_persp();
    test_nuclear_case_persp();
    test_nuclear_forms_setters();
+   test_nuclear_forms_setters_each();
    }
   catch( std::exception & e ) {
    std::cout << "uncaught exception: " << e.what() << std::endl;
    ++failures;
+   }
+  if( n_skipped ) {
+   std::cout << "SKIPPED: " << n_skipped << " comparison(s) for want of a "
+             << "Solver of the build" << std::endl;
+   if( require_milp )
+    ++failures;
    }
   std::cout << ( failures ? std::to_string( failures ) +
                             " case(s) FAILED" : "All tests passed!!" )
@@ -24756,6 +25701,7 @@ int main( int argc , char ** argv )
   test_thermal_reactive_bounds();
   test_thermal_short_horizon_min_up_down();
   test_startup_tiers();
+  test_startup_tiers_below_min_down();
   test_startup_tiers_objective();
   test_nuclear_feasible_all_rows();
   test_nuclear_F2_dominates();
@@ -24942,6 +25888,17 @@ int main( int argc , char ** argv )
   test_nuclear_DP_sliver_states();
   test_nuclear_DP_bounding();
   test_nuclear_DP_dom_eps();
+  test_nuclear_DP_dom_eps_change();
+  test_nuclear_DP_dom_uses();
+  test_nuclear_DP_rollout_fixings();
+  test_ext_DP_shutdown_cost_at_0();
+  test_DP_chord_majorant();
+  test_nuclear_landing_one_sided();
+  test_nuclear_len_binds_initial_power();
+  test_nuclear_solution_combination();
+  test_nuclear_deep_fixed_one();
+  test_nuclear_negative_costs_round_trip();
+  test_nuclear_forms_setters_each();
   test_nuclear_base_DP();
 
   test_conversion_reduction_thermal();
@@ -24967,6 +25924,14 @@ int main( int argc , char ** argv )
 
  if( NCID >= 0 )
   nc_close( NCID );
+
+ // the comparisons skipped for want of a Solver fail where it is required
+ if( n_skipped ) {
+  std::cout << "SKIPPED: " << n_skipped << " comparison(s) for want of a "
+            << "Solver of the build" << std::endl;
+  if( require_milp )
+   ++failures;
+  }
 
  if( failures ) {
   std::cout << failures << " check(s) FAILED" << std::endl;

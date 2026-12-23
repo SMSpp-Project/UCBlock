@@ -550,12 +550,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  bool has_var_solution( void ) override { return( f_end.pred ); }
 
  /// returns a valid lower bound on the optimal objective function value
- /** The value of the path, less the largest dblDomEps with which the
-  * economic dispatches with labels have been solved since the data were
-  * loaded [see ThermalUnitDPSolverBase::dblDomEps]. */
- OFValue get_lb( void ) override {
-  return( f_end.lab < TUDPINF ? f_end.lab - f_eps_seen : f_end.lab );
-  }
+ /** The value of the path, less the error that the domination within
+  * dblDomEps of the economic dispatches with labels may have made: the
+  * sum over the instants of the largest slack \f$ \varepsilon / T \f$
+  * with which a state has been removed there by the last run, which
+  * solves them all again, the runs of a path being disjoint [see
+  * ThermalUnitDPSolverBase::dblDomEps]; the value itself if no state has
+  * been so removed. */
+ OFValue get_lb( void ) override;
 
  /// returns a valid upper bound on the optimal objective function value
  OFValue get_ub( void ) override { return( f_end.lab ); }
@@ -962,6 +964,19 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    peak = f_peak;
    }
 
+  /// the error the domination within dblDomEps may have made at each
+  /// instant: \p s[ k ] becomes the larger of itself and the largest
+  /// slack with which a state at \f$ k \f$ has been removed by the sweeps
+  /// since clear_slack() (only LabelledEDSolver removes any)
+
+  void add_slack( std::vector< double > & s ) const {
+   for( Index k = 0 ; k < f_slack.size() ; ++k )
+    s[ k ] = std::max( s[ k ] , f_slack[ k ] );
+   }
+
+  /// forgets the errors of add_slack()
+  void clear_slack( void ) { f_slack.clear(); }
+
 /*--------------------------------------------------------------------------*/
 /*-------------------- PRIVATE FIELDS OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -988,6 +1003,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   unsigned long f_kept{ 0 };          ///< [see states()]
   unsigned long f_peak{ 0 };
   std::vector< Index > f_fin;         ///< the entries of finite()
+  std::vector< double > f_slack;      ///< [see add_slack()]
 
  };  // end( class( EDSolver ) )
 
@@ -1565,8 +1581,6 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  std::vector< node > v_off_nodes;
  Index f_E{ 1 };                   ///< off_labels() at build_graph()
  bool f_labelled{ false };         ///< has_labels() at build_graph()
- double f_eps_seen{ 0 };  ///< the largest dblDomEps of the economic
-                          ///< dispatches with labels since load_parameters()
  bool f_lazy{ false };             ///< whether the last path is lazy_path()
  bool f_reprice{ false };          ///< the arcs need price_arcs()
  std::vector< node * > v_topo;     ///< the nodes in the topological order

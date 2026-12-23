@@ -354,10 +354,14 @@ int ThermalUnitDPSolver::compute( bool changedvars )
    price_arcs();
  const bool bounded = f_bound_prune;
  f_lazy = ( ! bounded ) && f_labelled;
- // the economic dispatches with labels that this run solves may make the
- // error of dblDomEps [see get_lb()]
- if( f_labelled && solved )
-  f_eps_seen = std::max( f_eps_seen , f_dom_eps );
+ // the economic dispatches with labels are all solved again by this run,
+ // with the error of dblDomEps of now [see get_lb()]
+ if( f_labelled && solved ) {
+  if( f_ed )
+   f_ed->clear_slack();
+  for( auto & e : f_wed )
+   e->clear_slack();
+  }
  if( bounded || f_lazy ) {
   if( stage < path_OK ) {
    if( f_lazy )
@@ -2223,9 +2227,30 @@ void ThermalUnitDPSolver::load_parameters( void )
  U_lab.assign( time_horizon , 0 );
  U_move.assign( time_horizon , -1 );
  stage = start;
- f_eps_seen = 0;
+ if( f_ed )
+  f_ed->clear_slack();
+ for( auto & e : f_wed )
+  e->clear_slack();
 
  }  // end( ThermalUnitDPSolver::load_parameters )
+
+/*--------------------------------------------------------------------------*/
+
+Solver::OFValue ThermalUnitDPSolver::get_lb( void )
+{
+ if( ! ( f_end.lab < TUDPINF ) )
+  return( f_end.lab );
+ std::vector< double > s( time_horizon , 0.0 );
+ if( f_ed )
+  f_ed->add_slack( s );
+ for( const auto & e : f_wed )
+  e->add_slack( s );
+ double err = 0;
+ for( const auto x : s )
+  err += x;
+ return( f_end.lab - err );
+
+ }  // end( ThermalUnitDPSolver::get_lb )
 
 /*--------------------------------------------------------------------------*/
 
@@ -3247,6 +3272,7 @@ void ThermalUnitDPSolver::LabelledEDSolver::prune( Index k )
  // solver until the parameters are loaded again, if there are not too many
  // labels
  const Index NL = S->on_labels();
+ const double sigma = S->dom_slack();
  auto * gc = S->label_dom_cache( f_ldom , NL );
  S->prune_states( f_scr , f_nF ,
 		  [ & ]( std::size_t i ) { return( f_nS[ i ].mv.lab ); } ,
@@ -3255,7 +3281,13 @@ void ThermalUnitDPSolver::LabelledEDSolver::prune( Index k )
 		   f_nS.push_back( f_nS[ i ] ); } ,
 		  []( std::size_t , std::pair< double , double > ) {} ,
 		  f_ws , gc , NL , 0.0 ,
-		  S->label_offset( k ) , S->dom_slack() , cnt );
+		  S->label_offset( k ) , sigma , cnt );
+ // the error this may have made at k [see add_slack()]
+ if( cnt.slack ) {
+  if( f_slack.size() < S->time_horizon )
+   f_slack.resize( S->time_horizon , 0.0 );
+  f_slack[ k ] = std::max( f_slack[ k ] , sigma );
+  }
 
  const auto & keep = f_ws.keep;
  std::size_t m = 0;

@@ -250,8 +250,8 @@
  * \f$ t' \f$ is fixed off and \f$ P^{mn}_s \leq p \leq P^{mx}_s \f$ for all
  * \f$ s > t' \f$). When only the costs have changed since the previous run,
  * \f$ U \f$ starts from the cost of the schedule of that run at the current
- * costs [see tag_cost()], the reward of the reserves left out: the schedule
- * is still feasible, and the reward is not positive. Otherwise,
+ * costs [see tag_cost()], with the reserves of that schedule at the
+ * current prices: the schedule is still feasible. Otherwise,
  * \f$ U \f$ also takes, as soon as the cost-to-go below is built, the cost
  * of the schedule of rollout(), feasible by construction, which follows
  * the cost-to-go from the initial state. Then
@@ -440,13 +440,17 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   * - trimmed: the comparisons that removed a part of the domain of a
   *   state, and the states whose domain the bounding has cut;
   *
-  * - bounded: the states removed by the bounding, because no completion
-  *   of theirs costs less than a feasible schedule
-  *   [see the file comment];
+  * - bounded, bounded_at: the states removed by the bounding, because no
+  *   completion of theirs costs less than a feasible schedule [see the
+  *   file comment], in all and instant by instant;
   *
   * - slack, slack_inst: the states removed because another one is not
   *   larger than them plus sigma, the slack of the run [see dblDomEps],
-  *   and the instants at which at least one has been. */
+  *   and the instants at which at least one has been, or at which a value
+  *   function has been replaced by a majorant with fewer pieces
+  *   [see intDomPieces];
+  *
+  * - cut_pieces: the pieces the majorants have removed. */
 
  struct DPStats {
   unsigned long long built = 0;
@@ -460,8 +464,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   unsigned long long bounded = 0;
   unsigned long long slack = 0;
   unsigned long long slack_inst = 0;
+  unsigned long long cut_pieces = 0;
   double sigma = 0;
   std::vector< unsigned long long > pieces_at;
+  std::vector< unsigned long long > bounded_at;
   };
 
  /// the counters of the last run of the dynamic program
@@ -488,10 +494,16 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// returns a valid lower bound on the optimal objective function value
  /** The value of the schedule, less the error that the domination within
   * dblDomEps may have made in the last run: sigma times the instants at
-  * which it has removed a state [see DPStats]. */
+  * which it has removed a state or cut pieces [see DPStats], and less what
+  * pricing the schedule again has added to the value of the dynamic
+  * program [see intDomPieces]; dblUpCutOff if the run has stopped there
+  * [see intUseCutOff]. */
  OFValue get_lb( void ) override {
+  if( f_cut_off )
+   return( f_up_cut - f_stats.sigma * f_stats.slack_inst );
   return( ( f_best_cost < TUEDPINF ) && f_stats.slack_inst ?
-          f_best_cost - f_stats.sigma * f_stats.slack_inst : f_best_cost );
+          f_best_cost - f_stats.sigma * f_stats.slack_inst - f_maj_gap
+          : f_best_cost );
   }
 
  /// returns a valid upper bound on the optimal objective function value
@@ -553,6 +565,31 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    * the minimum up time no later, i.e., either past the minimum up time or
    * of a run-length not smaller; 0: only by one past the minimum up time,
    * the rule of Wuijts et al. (2021). */
+  intDomPieces ,      ///< whether the error of the domination also cuts
+                      ///< pieces
+  /**< 0 (default): the error \f$ \sigma \f$ of an instant [see
+   * dblDomEps] is only spent removing states. 1: at an instant at which no
+   * state has been removed within \f$ \sigma \f$, each value function
+   * with three pieces or more is replaced by a convex majorant within
+   * \f$ \sigma \f$ with fewer pieces, the chords of the longest runs of
+   * pieces that stay within \f$ \sigma \f$ of it [see
+   * ThermalUnitDPSolverBase::chord_majorant()], as in R.E. Burkard, H.W.
+   * Hamacher, G. Rote, "Sandwich approximation of univariate convex
+   * functions with an application to separable convex programming", Naval
+   * Research Logistics 38(6), 911-924, 1991, doi:10.1002/nav.3800380609;
+   * the instant counts as one with a removal, so that get_lb() is the
+   * same bound, and the schedule found is priced again, its value being at
+   * most that of the majorants. Nothing changes with \f$ \sigma = 0
+   * \f$. */
+  intUseCutOff ,      ///< whether dblUpCutOff bounds the states
+  /**< 0 (default): dblUpCutOff is not used. 1: a finite dblUpCutOff
+   * \f$ c \f$ bounds the states as an incumbent of value \f$ c \f$
+   * would [see run_DP()], with no schedule, on a unit with no design
+   * variable; if no schedule of value at most \f$ c \f$ is found, compute()
+   * returns kCutOff, get_lb() is \f$ c \f$ (the optimum is not smaller,
+   * up to the error of dblDomEps), get_ub() the value of the best schedule
+   * found (the incumbent, if any), and the solution is that schedule, if
+   * any. */
   intLastAlgParTUEDPS  ///< 1st allowed new int parameter for derived
                        ///< classes
   };
@@ -568,8 +605,27 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intTrimDomination ): f_trim_dom = ( value != 0 ); return;
    case( intBoundPrune ): f_bound_prune = ( value != 0 ); return;
    case( intDomination ): f_dom_young = ( value != 0 ); return;
+   case( intDomPieces ):
+   case( intUseCutOff ): {
+    // another use of the error or of the cutoff asks for the run again
+    bool & f = ( par == intDomPieces ) ? f_dom_pieces : f_use_cut;
+    if( f != ( value != 0 ) ) {
+     f = ( value != 0 );
+     if( f_Block )
+      invalidate( eCosts );
+     }
+    return;
+    }
    }
   Solver::set_par( par , value );
+  }
+
+ /// dblUpCutOff asks for the run again where it bounds [see intUseCutOff]
+ void set_par( idx_type par , double value ) override {
+  if( ( par == dblUpCutOff ) && f_use_cut && ( value != f_up_cut ) &&
+      f_Block )
+   invalidate( eCosts );
+  ThermalUnitDPSolverBase::set_par( par , value );
   }
 
  [[nodiscard]] int get_int_par( idx_type par ) const override {
@@ -580,6 +636,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intTrimDomination ): return( f_trim_dom ? 1 : 0 );
    case( intBoundPrune ): return( f_bound_prune ? 1 : 0 );
    case( intDomination ): return( f_dom_young ? 1 : 0 );
+   case( intDomPieces ): return( f_dom_pieces ? 1 : 0 );
+   case( intUseCutOff ): return( f_use_cut ? 1 : 0 );
    }
   return( Solver::get_int_par( par ) );
   }
@@ -596,6 +654,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intTrimDomination ): return( 0 );
    case( intBoundPrune ): return( 1 );
    case( intDomination ): return( 1 );
+   case( intDomPieces ): return( 0 );
+   case( intUseCutOff ): return( 0 );
    }
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -614,6 +674,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    return( intBoundPrune );
   if( name == "intDomination" )
    return( intDomination );
+  if( name == "intDomPieces" )
+   return( intDomPieces );
+  if( name == "intUseCutOff" )
+   return( intUseCutOff );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -622,7 +686,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   static const std::string names[] = { "intWCtg" , "intWCtgMinStates" ,
                                        "intCBMinStates" ,
                                        "intTrimDomination" , "intBoundPrune" ,
-                                       "intDomination" };
+                                       "intDomination" , "intDomPieces" ,
+                                       "intUseCutOff" };
   if( ( idx >= intWCtg ) && ( idx < intLastAlgParTUEDPS ) )
    return( names[ idx - intWCtg ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -841,6 +906,15 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  bool f_bound_prune{ true };  ///< intBoundPrune
  bool f_trim_dom{ false };    ///< intTrimDomination
  bool f_dom_young{ true };    ///< intDomination
+ bool f_dom_pieces{ false };  ///< intDomPieces
+ bool f_use_cut{ false };     ///< intUseCutOff
+ /// the run has replaced value functions by majorants [see intDomPieces]
+ bool f_majorized{ false };
+ /// how much the value of the schedule priced again exceeds that of the
+ /// dynamic program [see get_lb()]
+ double f_maj_gap{ 0 };
+ /// the run has stopped at dblUpCutOff [see intUseCutOff]
+ bool f_cut_off{ false };
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >
@@ -898,6 +972,13 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   * exactly, as it does the previous one. */
  bool rollout( std::vector< double > & rP , std::vector< bool > & rU ,
                std::vector< Index > & rL , std::vector< int > & rM ) const;
+
+ /// the cost of the schedule \p sP , \p sU , with the tags \p sM of its
+ /// moves, at the current costs, with its optimal reserves at the current
+ /// prices [see reserve_band()]: that of run_DP() for the same schedule
+ double schedule_cost( const std::vector< double > & sP ,
+                       const std::vector< bool > & sU ,
+                       const std::vector< int > & sM ) const;
 
  /// f_lbsuf[ t ] is a lower bound on the cost of the instants after t of
  /// any schedule, f_hold[ t ] the quadratic cost of holding an output over

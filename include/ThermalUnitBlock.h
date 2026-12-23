@@ -4832,6 +4832,29 @@ class ThermalUnitBlockSolution : public UnitBlockSolution
   output << "ThermalUnitBlockSolution [" << this << "]: " << std::endl;
   }
 
+ /// writes into \p TUB the start-up and shut-down indicators and the
+ /// Variable of the tiers, where they are saved [see get_start_up()]
+ void write_indicators( ThermalUnitBlock * TUB ) const;
+
+ /// copies into \p sol what this Solution has on top of UnitBlockSolution,
+ /// for the clone() of a derived class
+ void guts_of_thermal_clone( ThermalUnitBlockSolution * sol ) const {
+  sol->f_design = f_design;
+  sol->v_start_up = v_start_up;
+  sol->v_shut_down = v_shut_down;
+  sol->v_su_tier = v_su_tier;
+  }
+
+ /// multiplies by \p factor what this Solution has on top of
+ /// UnitBlockSolution, for the scale() of a derived class
+ void guts_of_thermal_scale( double factor ) {
+  if( ! std::isnan( f_design ) )
+   f_design *= factor;
+  for( auto * v : { & v_start_up , & v_shut_down , & v_su_tier } )
+   for( auto & x : *v )
+    x *= factor;
+  }
+
 /*---------------------- PRIVATE PART OF THE CLASS -------------------------*/
 
  private:

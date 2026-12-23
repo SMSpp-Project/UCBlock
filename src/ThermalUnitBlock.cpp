@@ -9011,10 +9011,19 @@ void ThermalUnitBlockSolution::write( Block * block )
  TUB->set_solution();
 
  // ... unless the indicators were saved, in which case they are the ones to
- // use: in a convex combination of Solution they have been averaged like
- // everything else, while deriving them from the averaged commitment gives
- // the start-ups of the average, which are fewer and therefore cheaper than
- // the average of the start-ups
+ // use [see write_indicators()]
+ write_indicators( TUB );
+
+ }  // end( ThermalUnitBlockSolution::write )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlockSolution::write_indicators( ThermalUnitBlock * TUB ) const
+{
+ // in a convex combination of Solution the indicators have been averaged
+ // like everything else, while deriving them from the averaged commitment
+ // gives the start-ups of the average, which are fewer and therefore
+ // cheaper than the average of the start-ups
  if( ! v_start_up.empty() ) {
   const auto nsu = std::min( Index( v_start_up.size() ) ,
                              TUB->get_number_start_up() );
@@ -9032,7 +9041,7 @@ void ThermalUnitBlockSolution::write( Block * block )
   for( Index i = 0 ; i < v_su_tier.size() ; ++i )
    TUB->get_tier_variable( i )->set_value( v_su_tier[ i ] );
 
- }  // end( ThermalUnitBlockSolution::write )
+ }  // end( ThermalUnitBlockSolution::write_indicators )
 
 /*--------------------------------------------------------------------------*/
 

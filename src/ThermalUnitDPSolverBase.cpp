@@ -1172,6 +1172,69 @@ void ThermalUnitDPSolverBase::hull_with_point( PQFun & H , double x0 ,
 
 /*--------------------------------------------------------------------------*/
 
+// The chords of convex F over runs of its pieces, greedily from the left:
+// the excess of the chord over F grows with the run, F being convex, so a
+// run is extended until the excess on one of its pieces passes tol, which
+// on a piece is the maximum of a concave quadratic. A chord of a convex
+// function is not smaller than it, its slope is between the derivatives of
+// F at its two ends, and so the pieces it replaces leave G convex.
+
+std::size_t ThermalUnitDPSolverBase::chord_majorant( PQFun & F , double tol )
+{
+ const std::size_t k = F.size();
+ if( ( k < 3 ) || ( ! ( tol > 0 ) ) )
+  return( 0 );
+ // the largest excess of the line s x + c over the piece pc
+ const auto excess = [ & ]( const PieceQuad & pc , double s , double c ) {
+  const auto d = [ & ]( double x ) {
+   return( s * x + c - eval_piece( pc , x ) );
+   };
+  double m = std::max( d( pc.left ) , d( pc.right ) );
+  if( pc.alfa > 0 ) {
+   const double x = ( s - pc.beta ) / ( 2 * pc.alfa );
+   if( ( x > pc.left ) && ( x < pc.right ) )
+    m = std::max( m , d( x ) );
+   }
+  return( m );
+  };
+ std::size_t o = 0 , i = 0;
+ while( i < k ) {
+  const double x0 = F[ i ].left , y0 = eval_piece( F[ i ] , x0 );
+  std::size_t end = i + 1;   // the pieces [ i , end ) of the run
+  double bs = 0 , bc = 0;
+  for( std::size_t j = i + 2 ; j <= k ; ++j ) {
+   const double x1 = F[ j - 1 ].right;
+   if( ! ( x1 > x0 + 1e-12 ) )
+    break;
+   const double s = ( eval_piece( F[ j - 1 ] , x1 ) - y0 ) / ( x1 - x0 );
+   const double c = y0 - s * x0;
+   bool ok = true;
+   for( std::size_t m = i ; ok && ( m < j ) ; ++m )
+    ok = ( excess( F[ m ] , s , c ) <= tol );
+   if( ! ok )
+    break;
+   end = j;
+   bs = s;
+   bc = c;
+   }
+  if( end >= i + 2 ) {
+   F[ o++ ] = { 0.0 , bs , bc , x0 , F[ end - 1 ].right };
+   i = end;
+   }
+  else {
+   if( o != i )
+    F[ o ] = F[ i ];
+   ++o;
+   ++i;
+   }
+  }
+ F.resize( o );
+ return( k - o );
+
+ }  // end( ThermalUnitDPSolverBase::chord_majorant )
+
+/*--------------------------------------------------------------------------*/
+
 // The convex piecewise linear minorant of a convex PQFun H, in place: the
 // maximum of the tangents of H at WCTG_PIECES + 1 points evenly spaced on
 // its domain, the slope at a breakpoint being that of the piece on its

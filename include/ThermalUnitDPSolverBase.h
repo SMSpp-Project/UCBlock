@@ -254,12 +254,24 @@ class ThermalUnitDPSolverBase : public Solver
    * value \f$ v \f$ of the schedule returned, which get_ub() gives, is at
    * most \f$ z^* + \varepsilon \f$, with \f$ z^* \f$ the optimum:
    * get_lb() gives \f$ v - \varepsilon m / T \f$, \f$ m \f$ being the
-   * instants at which a state has been so removed if the Solver counts them
-   * (ThermalUnitExtDPSolver), \f$ v - \varepsilon \f$ otherwise
-   * (ThermalUnitDPSolver, whose economic dispatches may come from the runs
-   * before). A negative value is 0. It only acts on the states that carry
-   * labels in ThermalUnitDPSolver, i.e., in its economic dispatches with
-   * labels. */
+   * instants at which a state has been so removed (in ThermalUnitDPSolver
+   * by any of its economic dispatches). compute() still returns kOK, the
+   * error showing in get_ub() - get_lb() only, which a LagBFunction takes
+   * as an inexact value [see LagBFunction::get_lower_estimate()]. A
+   * negative value is 0, and a change of the value asks for the run
+   * again. It only acts on the states that carry labels in
+   * ThermalUnitDPSolver, i.e., in its economic dispatches with labels. */
+  dblDomAcc ,  ///< the share of the accuracy asked that the domination uses
+  /**< 0 (default): the error of the domination is dblDomEps. \f$ \theta
+   * > 0 \f$: it is the larger of dblDomEps and \f$ \theta \f$ times the
+   * accuracy asked to the Solver, i.e., the larger of dblAbsAcc (if finite)
+   * and of dblRelAcc times \f$ \max\{ | v | , 1 \} \f$, \f$ v \f$ being
+   * the value of the last schedule (0 before the first one), as a
+   * LagBFunction passes them on from the Solver of its dual [see
+   * LagBFunction::set_inner_parameters()]: with \f$ \theta \leq 1 \f$ the
+   * gap between get_ub() and get_lb() is not larger than the one asked. A
+   * negative value is 0, and a change of the value, or of the accuracy
+   * when it is positive, asks for the run again. */
   dblLastAlgParTUDPSB  ///< 1st allowed new double parameter for derived
                        ///< classes
   };
@@ -267,15 +279,29 @@ class ThermalUnitDPSolverBase : public Solver
  using Solver::set_par;  // keep the others visible
 
  void set_par( idx_type par , double value ) override {
-  if( par == dblDomEps )
-   f_dom_eps = std::max( value , 0.0 );
-  else
-   Solver::set_par( par , value );
+  // another error asks for the run again, the schedule found staying
+  // feasible [see invalidate()]
+  const double eps = dom_eps();
+  switch( par ) {
+   case( dblDomEps ): f_dom_eps = std::max( value , 0.0 ); break;
+   case( dblDomAcc ): f_dom_acc = std::max( value , 0.0 ); break;
+   case( dblRelAcc ): f_rel_acc = value; break;
+   case( dblAbsAcc ): f_abs_acc = value; break;
+   case( dblUpCutOff ): f_up_cut = value; return;
+   default: Solver::set_par( par , value ); return;
+   }
+  if( f_Block && ( dom_eps() != eps ) )
+   invalidate( eCosts );
   }
 
  [[nodiscard]] double get_dbl_par( idx_type par ) const override {
-  if( par == dblDomEps )
-   return( f_dom_eps );
+  switch( par ) {
+   case( dblDomEps ): return( f_dom_eps );
+   case( dblDomAcc ): return( f_dom_acc );
+   case( dblRelAcc ): return( f_rel_acc );
+   case( dblAbsAcc ): return( f_abs_acc );
+   case( dblUpCutOff ): return( f_up_cut );
+   }
   return( Solver::get_dbl_par( par ) );
   }
 
@@ -284,19 +310,25 @@ class ThermalUnitDPSolverBase : public Solver
   }
 
  [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
-  return( par == dblDomEps ? 0.0 : Solver::get_dflt_dbl_par( par ) );
+  return( ( par == dblDomEps ) || ( par == dblDomAcc ) ? 0.0
+          : Solver::get_dflt_dbl_par( par ) );
   }
 
  [[nodiscard]] idx_type dbl_par_str2idx( const std::string & name )
   const override {
-  return( name == "dblDomEps" ? idx_type( dblDomEps )
-                              : Solver::dbl_par_str2idx( name ) );
+  if( name == "dblDomEps" )
+   return( dblDomEps );
+  if( name == "dblDomAcc" )
+   return( dblDomAcc );
+  return( Solver::dbl_par_str2idx( name ) );
   }
 
  [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
   const override {
-  static const std::string name = "dblDomEps";
-  return( idx == dblDomEps ? name : Solver::dbl_par_idx2str( idx ) );
+  static const std::string names[] = { "dblDomEps" , "dblDomAcc" };
+  if( ( idx >= dblDomEps ) && ( idx < dblLastAlgParTUDPSB ) )
+   return( names[ idx - dblDomEps ] );
+  return( Solver::dbl_par_idx2str( idx ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -1588,6 +1620,16 @@ class ThermalUnitDPSolverBase : public Solver
   * its left at the right end of the domain). */
  static void tangent_minorant( PQFun & H );
 
+ /// a convex majorant within \p tol of a convex PQFun, in place
+ /** Replaces each longest run of two or more consecutive pieces of \p F
+  * whose chord, the segment between the values of \p F at the ends of the
+  * run, exceeds \p F by at most \p tol on the run with that chord, the
+  * runs being taken greedily from the left; the result is convex,
+  * continuous, not smaller than \p F and not larger than \p F + \p tol
+  * on the same domain. Returns the number of pieces removed, 0 if \p F has
+  * fewer than three or \p tol is not positive. */
+ static std::size_t chord_majorant( PQFun & F , double tol );
+
  /// the cost-to-go of a relaxation that keeps the ramps
  /** Computes f_wctg and f_wctg_off, the cost-to-go of the relaxation of the
   * problem of the file comment that drops the minimum up and down times
@@ -1923,11 +1965,26 @@ class ThermalUnitDPSolverBase : public Solver
 
  Index time_horizon;          ///< time horizon
  double f_dom_eps = 0;        ///< dblDomEps
+ double f_dom_acc = 0;        ///< dblDomAcc
+ double f_rel_acc = 1e-6;     ///< dblRelAcc [see dblDomAcc]
+ double f_abs_acc = Inf< double >();    ///< dblAbsAcc [see dblDomAcc]
+ double f_up_cut = Inf< double >();     ///< dblUpCutOff
+
+ /// the error that the domination may make [see dblDomEps, dblDomAcc]
+ double dom_eps( void ) const {
+  if( f_dom_acc <= 0 )
+   return( f_dom_eps );
+  const double v = f_raw_value < TUEDPINF ? std::abs( f_raw_value ) : 0.0;
+  double acc = std::max( f_rel_acc , 0.0 ) * std::max( v , 1.0 );
+  if( std::isfinite( f_abs_acc ) )
+   acc = std::max( acc , f_abs_acc );
+  return( std::max( f_dom_eps , f_dom_acc * acc ) );
+  }
 
  /// the error that the domination may make at each instant [see dblDomEps]
  double dom_slack( void ) const {
-  return( ( f_dom_eps > 0 ) && ( time_horizon > 0 ) ?
-          f_dom_eps / time_horizon : 0.0 );
+  const double eps = dom_eps();
+  return( ( eps > 0 ) && ( time_horizon > 0 ) ? eps / time_horizon : 0.0 );
   }
  int init_up_down_time;       ///< initial up/down time (can be < 0)
  Index min_up_time;           ///< minimum up time

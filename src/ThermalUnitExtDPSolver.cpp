@@ -100,17 +100,35 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
           << f_stats.trimmed << " , split " << f_stats.split << " , value "
           << f_best_cost;
    if( f_stats.slack )
-    *f_log << " , within slack " << f_stats.slack << " at "
-           << f_stats.slack_inst << " instants , lower bound " << get_lb();
+    *f_log << " , within slack " << f_stats.slack;
+   if( f_stats.cut_pieces )
+    *f_log << " , pieces cut " << f_stats.cut_pieces;
+   if( f_stats.slack_inst )
+    *f_log << " , at " << f_stats.slack_inst << " instants , lower bound "
+           << get_lb();
    *f_log << std::endl;
    f_log->precision( prec );
    }
   }
 
- if( stage < sol_OK )
+ if( stage < sol_OK ) {
   build_solution();
+  // the majorants make the value of the dynamic program that of the
+  // schedule found or more: the schedule is priced again, and get_lb()
+  // takes the difference off [see intDomPieces]
+  if( f_majorized && f_solved && ( ! has_design ) ) {
+   const double raw = f_raw_value;
+   const double v = schedule_cost( P , U , U_move );
+   if( v < TUEDPINF ) {
+    f_maj_gap = std::max( v - raw , 0.0 );
+    f_best_cost = design_value( v );
+    }
+   }
+  }
 
  assert( stage == sol_OK );
+ if( f_cut_off )
+  return( kCutOff );
  return( f_best_cost >= TUEDPINF ? int( kInfeasible ) : int( kOK ) );
  }
 
@@ -353,6 +371,8 @@ void ThermalUnitExtDPSolver::run_DP( void )
 {
  f_stats = DPStats();
  f_stats.sigma = dom_slack();
+ f_majorized = f_cut_off = false;
+ f_maj_gap = 0;
  if( time_horizon == 0 ) {
   f_best_cost = 0;
   stage = dp_OK;
@@ -372,6 +392,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
 
  const Index n = time_horizon;
  f_stats.pieces_at.assign( n , 0 );
+ f_stats.bounded_at.assign( n , 0 );
  const Index E = std::max( off_labels() , Index( 1 ) );  // off labels
  const Index NL = std::max( on_labels() , Index( 1 ) );  // on labels
  // the off layers by the duration of the off run [see su_layer_cost], and
@@ -505,6 +526,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
   }
  bool cb_ready = false;
  double f_ub = TUEDPINF;
+ // the cutoff, which bounds as an incumbent with no schedule would, on a
+ // unit with no design variable [see intUseCutOff]
+ const double cut = ( f_use_cut && ( ! has_design ) &&
+                      std::isfinite( f_up_cut ) ) ? f_up_cut : TUEDPINF;
  // where the schedule of f_ub comes from [see Incumbent]
  f_inc = Incumbent();
  const auto ub_tol = [ & ]( double u ) {
@@ -519,39 +544,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
  bool w_ready = false;
  // the schedule of the last run is still feasible if only the costs have
  // changed since [see guts_of_process_modifications()]: its cost at the
- // current costs, with the optimal reserves of the schedule at the current
- // prices [see reserve_band()], bounds the optimal value from above; a
- // shut-down at 0 is charged no less than 0, which only weakens the bound
- const auto schedule_cost = [ & ]( const std::vector< double > & sP ,
-                                   const std::vector< bool > & sU ,
-                                   const std::vector< int > & sM ) {
-  double v = 0;
-  bool on = init_up_down_time > 0;
-  long first = init_up_down_time;   // the first instant of the off run
-  for( Index t = 0 ; t < n ; ++t ) {
-   if( sU[ t ] ) {
-    const double p = sP[ t ];
-    v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
-         reactive_delta[ t ] + tag_cost( t , sM[ t ] );
-    if( f_rewarded ) {
-     double pr , sr;
-     v += reserve_alloc_band( t , p , reserve_band( t , sP , sU ) , pr , sr );
-     }
-    if( ( ! on ) && ( ! startup_costs.empty() ) )
-     v += startup_costs[ t ];
-    if( ( ! on ) && ( ! su_layer_cost.empty() ) )
-     v += su_tier( Index( long( t ) - first ) );
-    }
-   else {
-    if( on && ( ! shutdown_costs.empty() ) )
-     v += t ? shutdown_costs[ t ] : std::max( 0.0 , shutdown_costs[ t ] );
-    if( on )
-     first = long( t );
-    }
-   on = sU[ t ];
-   }
-  return( v );
-  };
+ // current costs [see schedule_cost()] bounds the optimal value from above
  if( f_prev_ok && ( f_prev_U.size() == n ) ) {
   f_ub = schedule_cost( f_prev_P , f_prev_U , f_prev_move );
   f_inc.kind = Incumbent::ePrevious;
@@ -609,24 +602,28 @@ void ThermalUnitExtDPSolver::run_DP( void )
                            std::vector< Index > & v_tau ,
                            std::vector< OnSlot > & v_on ,
                            std::vector< OnLink > & v_link ) {
-  if( ( ! f_bound_prune ) || ( f_ub >= TUEDPINF ) ) return;
-  if( ( ! cb_ready ) && ( v_F.size() > completion_bound_after() ) ) {
-   prepare_completion_bound( eff_disc , reactive_delta );
-   cb_ready = true;
-   }
+  if( ! f_bound_prune ) return;
+  // the cost-to-go, from t on only, where it is read, each start-up paying
+  // the tier of its off layer, and the one per label, which keeps the rules
+  // [see intWCtg]; from 0, before an incumbent exists, for the schedule of
+  // rollout(), which may give the first one
   if( ( ! w_ready ) && ( f_wctg_mode > 0 ) &&
+      ( roll || ( f_ub < TUEDPINF ) ) &&
       ( v_F.size() > std::size_t( std::max( f_wctg_min , 0 ) ) ) ) {
-   // from t on only, where it is read, each start-up paying the tier of
-   // its off layer
    build_ramp_ctg( 0 , false , roll ? 0 : t , true );
-   // and the one per label, which keeps the rules [see intWCtg]
    if( has_labels() && ( f_wctg_mode > 1 ) )
     build_ramp_ctg( 0 , true , roll ? 0 : t , true );
    w_ready = true;
    if( roll )
     rollout_ub();
    }
-  const double lev = f_ub + ub_tol( f_ub ) - f_lbsuf[ t ];
+  const double ub = std::min( f_ub , cut );
+  if( ub >= TUEDPINF ) return;
+  if( ( ! cb_ready ) && ( v_F.size() > completion_bound_after() ) ) {
+   prepare_completion_bound( eff_disc , reactive_delta );
+   cb_ready = true;
+   }
+  const double lev = ub + ub_tol( ub ) - f_lbsuf[ t ];
   std::size_t out = 0;
   const double ulev = lev + f_lbsuf[ t ];
   const bool wb = ( ! f_wctg.empty() ) && ( t + 1 < n );
@@ -672,6 +669,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    if( drop ) {
     ++f_stats.bounded;
+    ++f_stats.bounded_at[ t ];
     pool_give( f_scratch , v_F[ i ] );
     continue;
     }
@@ -772,12 +770,37 @@ void ThermalUnitExtDPSolver::run_DP( void )
    d = static_cast< signed char >( label_dominance( a , b ) );
   return( d == 1 );
   };
+ // at an instant with no removal within the slack, the value functions
+ // replaced by majorants within it with fewer pieces [see intDomPieces],
+ // the instant counting as one with a removal; a state so changed does not
+ // keep the order of its predecessor any more [see m_shrunk]
+ const double sig = dom_slack();
+ const auto majorize = [ & ]( std::vector< PQFun > & v_F ,
+                              std::vector< OnSlot > & v_on ,
+                              unsigned long long slack ) {
+  if( ( ! f_dom_pieces ) || ( ! ( sig > 0 ) ) || slack )
+   return;
+  unsigned long long cut = 0;
+  for( std::size_t i = 0 ; i < v_F.size() ; ++i )
+   if( const auto r = chord_majorant( v_F[ i ] , sig ) ) {
+    cut += r;
+    const auto vp = min_over( v_F[ i ] , - TUEDPINF , TUEDPINF );
+    v_on[ i ] = { vp.first , vp.second };
+    m_shrunk[ i ] = 1;
+    }
+  if( cut ) {
+   f_stats.cut_pieces += cut;
+   ++f_stats.slack_inst;
+   f_majorized = true;
+   }
+  };
  auto prune = [ & ]( Index t , std::vector< PQFun > & v_F ,
                      std::vector< Index > & v_tau ,
                      std::vector< OnSlot > & v_on ,
                      std::vector< OnLink > & v_link ) {
   m_shrunk.assign( v_F.size() , 0 );
   if( v_F.size() <= 1 ) {
+   majorize( v_F , v_on , 0 );
    std::swap( m_shrunk , m_shrunk_prev );
    return;
    }
@@ -853,6 +876,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   v_on  .resize( out );
   v_link.resize( out );
   m_shrunk.resize( out );
+  majorize( v_F , v_on , cnt.slack );
   std::swap( m_shrunk , m_shrunk_prev );
   };
 
@@ -1421,12 +1445,18 @@ void ThermalUnitExtDPSolver::run_DP( void )
  f_best_cost = std::min( best_on , best_off );
 
  // the bounding has cut every schedule as good as the incumbent, which only
- // the rounding can do: the incumbent is the solution [see Incumbent]
+ // the rounding and the domination within dblDomEps can do: the incumbent is
+ // the solution [see Incumbent]
  f_inc.used = ( f_inc.kind != Incumbent::eNone ) &&
               ( ( f_best_cost >= TUEDPINF ) ||
                 ( f_best_cost > f_ub + ub_tol( f_ub ) ) );
  if( f_inc.used )
   f_best_cost = f_ub;
+ // the cutoff has cut every schedule as good as it, and the optimum is not
+ // below it: the best schedule found, if any, is the solution
+ f_cut_off = ( cut < TUEDPINF ) &&
+             ( ( f_best_cost >= TUEDPINF ) ||
+               ( f_best_cost > cut + ub_tol( cut ) ) );
 
  // the reactive power and the design decision [see design_value()]
  f_best_cost = design_value( f_best_cost );
@@ -1554,7 +1584,9 @@ bool ThermalUnitExtDPSolver::rollout( std::vector< double > & rP ,
       ( ( ! on ) || ( ( run >= mut ) && ( p <= bound_down[ t ] + 1e-9 ) ) ) ) {
    const Index len = on ? 1 : run + 1;
    const Index k = std::min( t + ( len < mdt ? mdt - len : 0 ) , n - 1 );
-   voff = f_wctg_off[ k ];
+   // off up to k, which no instant fixed on may be in
+   voff = ( f_has_fixings && ( nxt_on[ t ] <= k ) ) ? TUEDPINF
+                                                   : f_wctg_off[ k ];
    if( lw && ( k == t ) && ( f_lwctg_off.size() == std::size_t( n ) * E ) )
     voff = std::max( voff , f_lwctg_off[ std::size_t( t ) * E + ne ] );
    if( ( t == n - 1 ) && ( voff < TUEDPINF ) )
@@ -1587,6 +1619,46 @@ bool ThermalUnitExtDPSolver::rollout( std::vector< double > & rP ,
  return( true );
 
  }  // end( ThermalUnitExtDPSolver::rollout )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitExtDPSolver::schedule_cost(
+                                         const std::vector< double > & sP ,
+                                         const std::vector< bool > & sU ,
+                                         const std::vector< int > & sM ) const
+{
+ // the cost of the schedule at the current costs, with its optimal reserves
+ // at the current prices [see reserve_band()], the shut-down at 0 of a unit
+ // on before the horizon charged as run_DP() does
+ const Index n = time_horizon;
+ double v = 0;
+ bool on = init_up_down_time > 0;
+ long first = init_up_down_time;   // the first instant of the off run
+ for( Index t = 0 ; t < n ; ++t ) {
+  if( sU[ t ] ) {
+   const double p = sP[ t ];
+   v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
+        reactive_delta[ t ] + tag_cost( t , sM[ t ] );
+   if( f_rewarded ) {
+    double pr , sr;
+    v += reserve_alloc_band( t , p , reserve_band( t , sP , sU ) , pr , sr );
+    }
+   if( ( ! on ) && ( ! startup_costs.empty() ) )
+    v += startup_costs[ t ];
+   if( ( ! on ) && ( ! su_layer_cost.empty() ) )
+    v += su_tier( Index( long( t ) - first ) );
+   }
+  else {
+   if( on && ( ! shutdown_costs.empty() ) )
+    v += shutdown_costs[ t ];
+   if( on )
+    first = long( t );
+   }
+  on = sU[ t ];
+  }
+ return( v );
+
+ }  // end( ThermalUnitExtDPSolver::schedule_cost )
 
 /*--------------------------------------------------------------------------*/
 /*------------------------ BUILDING THE SOLUTION ---------------------------*/

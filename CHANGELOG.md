@@ -16,9 +16,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   epsilon / T, the state that removes it being then removed only exactly,
   so that the schedule costs at most the optimum plus epsilon; `get_lb()`
   is its value less epsilon / T for each instant at which a state has been
-  so removed (`ThermalUnitExtDPSolver`, counted in `DPStats::slack` and
-  `slack_inst`), or less epsilon (`ThermalUnitDPSolver`, in its economic
-  dispatches with labels), and `get_ub()` its value.
+  so removed (counted in `DPStats::slack` and `slack_inst` of
+  `ThermalUnitExtDPSolver`; in `ThermalUnitDPSolver` by its economic
+  dispatches with labels), and `get_ub()` its value; a change of its value
+  asks for the run again.
+- `dblDomAcc` of `ThermalUnitDPSolverBase`, 0 by default: theta > 0 makes
+  the error of the domination the larger of `dblDomEps` and theta times
+  the accuracy asked, the larger of `dblAbsAcc` and of `dblRelAcc` times
+  the value of the last schedule (at least 1), which a `LagBFunction`
+  passes on from the Solver of its dual.
+- `intDomPieces` of `ThermalUnitExtDPSolver`, 0 by default: with 1, at an
+  instant at which no state has been removed within the error sigma, each
+  value function of three pieces or more is replaced by its convex
+  majorant within sigma made of the chords of the longest runs of pieces
+  that stay within sigma of it (`ThermalUnitDPSolverBase::chord_majorant()`),
+  the instant counting as one with a removal, and the schedule is priced
+  again; `DPStats::cut_pieces` counts the pieces removed.
+- `intUseCutOff` of `ThermalUnitExtDPSolver`, 0 by default: with 1 a
+  finite `dblUpCutOff` bounds the states as an incumbent of that value
+  would, and a run that finds no schedule as good returns `kCutOff`, with
+  `get_lb()` the cutoff (less the error of `dblDomEps`).
+- `DPStats::bounded_at`, the states removed by the bounding instant by
+  instant.
+- The unit test fails, rather than passing with the comparisons skipped,
+  where a `Solver` it compares with is not in the build and the option
+  `--require-milp` is given, which ctest passes when MILPSolver is built
+  with Gurobi; it prints the number of comparisons skipped otherwise. It
+  draws on half of the random units the data of the rules by instant,
+  solves the options `intWCtg` 2 and 0, `TUEDPCfg-vanilla.txt` and
+  `intTrimDomination` 1 with `intCBMinStates` 3 among the dynamic programs
+  of every comparison, checks each change of data after the generation one
+  at a time on data where it moves the optimum, and compares 3bin and T
+  with the matching variables and with `SUTypes` with the dynamic programs
+  on units with a first delay of the tiers below the minimum down time;
+  `gen_startup_tiers.py` also writes such units (`96below`).
+- The bit `F1Strong` (bit 25) of the formulation of `NuclearUnitBlock`,
+  off by default: F1 writes the stability after a start-up by the turn-on
+  row (39) of each instant, which with (39') describes it exactly, in
+  place of the rows of each start-up (T rows in place of up to
+  T (tau^v - 1)), and the starts of the modulations of `TightRules` get
+  s_t <= m_t and s_t <= 1 - m_{t-1}.
+- `NuclearUnitBlockSolution` saves every `Variable` of the rules that it
+  does not save by name (s^-_t, h_t, the bands, those of the formulations
+  other than F1) under the bit 1 of the `Configuration` of the `Solution`,
+  in the order of `NuclearUnitBlock::for_each_rule_variable()`, and
+  `write()` writes them back where they are saved: a convex combination of
+  `Solution`, as a `LagBFunction` makes, is then the combination of the
+  points, which satisfies the rows and costs the combination of the costs.
 - Without a previous schedule, the bounding of `ThermalUnitExtDPSolver`
   and `NuclearUnitExtDPSolver` also takes the cost of the schedule that a
   forward pass from the initial state builds, following at each instant
@@ -395,6 +439,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - PBeFS at the commit `f2c68a0` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
+- F2, F3a, F4 and F2A of `NuclearUnitBlock` bound the output after the
+  move by the cases of the instant ("ModulationAfter_Nuclear"),
+  sum_k max{alpha_k, P^mn_{t-1} + a_k} kappa_k <= p_t <=
+  sum_k min{beta_k, P^mx_{t-1} + b_k} kappa_k, in place of the last row of
+  the box (42) and of the rows (45) of the landing of a deep decrease,
+  which they dominate: with the rows of the output before the move they
+  give the convex hull in (p_{t-1}, p_t, cases), but where a ramp exceeds
+  the span of the outputs.
+- A deep decrease of `NuclearUnitBlock` fixed to 1 is honored by the
+  dynamic programs, which keep only the deep moves at that instant, as the
+  rows (69) and (70) do in the formulations; before, it was refused.
+- `ThermalUnitDPSolver` takes off `get_lb()` the sum over the instants of
+  the largest slack with which a state has been removed there by the
+  economic dispatches with labels of the run, in place of the largest
+  `dblDomEps` since the data were loaded.
+- The two non-deep parts of a downward move of `NuclearRules` that may be
+  a deep decrease are the whole window landing at least at the threshold
+  and a decrease of at most the gradient landing at most at it, which only
+  meet at the threshold, in place of two that overlapped above it.
+- `guts_of_set_rule_costs()` of `NuclearUnitBlock` is written once, on
+  the sorted instants, for the Range and the Subset; the band of
+  `InitialPower` is `NuclearUnitBlock::initial_band()` and the first
+  instant that may have a deep decrease `first_deep_instant()`, written
+  once each.
 - `NuclearUnitBlock` writes the stability after a start-up longer than
   the minimum up time by the rows m_t + sum_{k=j+1}^{min{t,j+tau^+}} w_k
   <= u_j, j = max{t - tau^v, -1}, ..., t - tau^+ - 1, which with the
@@ -1088,11 +1156,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `guts_of_set_rule_costs()`; before, a negative cost given with
   `eDryRun` was stored. `ThermalUnitBlock::set_min_up_down_time()` changes
   nothing under `issuePMod` `eDryRun`, as the other setters.
-- The rows (45) of the landing of a deep decrease of `NuclearUnitBlock`
-  take the threshold within `[ P^mn_t , P^mx_t ]`, so that they are never
-  weaker than the box of the output (a threshold above the maximum power,
-  e.g., lowered by the availability, gave the cases of the split a negative
-  coefficient in the upper row).
+- The rows of the output after the move of a deep decrease of
+  `NuclearUnitBlock` take the threshold on the side that tightens each
+  row, `min{ p~_t , P^mx_t }` after a deep decrease and
+  `max{ p~_t , P^mn_t }` after a downward step that is not deep, and so do
+  the rows (45') of the output before the move: the threshold clipped to
+  `[ P^mn_t , P^mx_t ]` on both sides did not count a deep decrease forced
+  by a threshold above the maximum power (e.g., lowered by the
+  availability), and counted one where none can be, with a threshold below
+  the minimum power, when the cost of a deep decrease is negative.
+- With a `NuclearUnitBlock` on before the horizon, whether `L^M` may bind
+  takes the initial output into account, which may be above the maximum
+  power of every instant: before, a modulation from it could have more
+  steps than `L^M` in the dynamic programs and in F5-F7, whose value was
+  then below the optimum; the dynamic programs load the rules again when a
+  change of `InitialPower` or of `InitUpDownTime` changes it.
+- A change of `dblDomEps` asks the dynamic programs to run again; before,
+  `compute()` returned the schedule and the bounds of the run with the
+  old error.
+- The rollout of `ThermalUnitExtDPSolver` is built, with the cost-to-go of
+  its bound, as soon as an instant has more than `intWCtgMinStates`
+  states, also when no incumbent exists yet (before, only once staying off
+  or holding the output gave one, i.e., not at all before an instant fixed
+  on or off late in the horizon), and it does not shut down where the
+  minimum down time would cover an instant fixed on.
+- The cost of a schedule that bounds the states of
+  `ThermalUnitExtDPSolver` (the previous one, the rollout) charges the
+  shut-down at 0 of a unit on before the horizon with its sign, as the
+  dynamic program does; before, a negative cost was taken as 0, and the
+  value of an incumbent used as the solution was above that of its
+  schedule.
+- The Solution of the dynamic programs of `NuclearUnitBlock` is the one
+  the Block gives of the schedule written in its `Variable`
+  (`is_get_Solution_physical()` false), of the same shape as those of the
+  Block, with which it can be summed.
+- `NuclearUnitBlockSolution::write()` writes back the start-up and
+  shut-down indicators and the `Variable` of the tiers of the base class
+  after it derives the `Variable` of the rules
+  (`ThermalUnitBlockSolution::write_indicators()`): before, deriving them
+  overwrote those of the `Solution` with the ones of the commitment, so
+  that a convex combination of schedules violated the rows of the
+  start-ups; and its `clone()` and `scale()` keep the `Variable` of the
+  tiers.
+- A `NuclearUnitBlock` with costs of the rules made negative through the
+  `Objective` is read back from the file that `serialize()` writes:
+  `check_data_consistency()` no longer refuses negative costs of the
+  rules, which the setters still do.
 
 - Whether a downward step of `NuclearUnitBlock` may be a deep decrease is
   `NuclearRules::may_be_deep()` also in the refusal of F2, F3a, F4 and F2A,

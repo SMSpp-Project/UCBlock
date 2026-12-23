@@ -64,13 +64,20 @@ template< class Algo >
 bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
 {
  // the minimum up and down times space the start-ups, which canon() uses
- // to tell when the counters of the start-ups can no longer bind; the base
- // processes the rest of the change
+ // to tell when the counters of the start-ups can no longer bind; the
+ // initial output, which the initial state says whether there is, may make
+ // L^M bind [see NuclearRules::len_binds()], which changes the labels: then
+ // everything is reloaded; the base processes the rest of the change
  if( auto tmod = memo_cast< ThermalUnitBlockMod * >( mod ) )
-  if( tmod->type() == ThermalUnitBlockMod::eSetInitUD ) {
+  if( ( tmod->type() == ThermalUnitBlockMod::eSetInitUD ) ||
+      ( tmod->type() == ThermalUnitBlockMod::eSetInitP ) ) {
    auto b = static_cast< NuclearUnitBlock * >( f_Block );
    f_rules.min_up = b->get_min_up_time();
    f_rules.min_down = b->get_min_down_time();
+   const NuclearRules r = b->rules_of();
+   if( r.max_mod_length() != f_rules.max_mod_length() )
+    return( true );
+   f_rules.power_before = r.power_before;
    }
 
  if( auto tmod = memo_cast< NuclearUnitBlockMod * >( mod ) ) {
@@ -177,18 +184,10 @@ void NuclearUnitRules< Algo >::load_extra_fixings( void )
  refuse( b->get_const_modulation_end() , time_horizon , "modulation end" );
  refuse( b->get_const_band() , 3 * time_horizon , "band" );
 
- // a deep decrease fixed to 1 forces one at that instant, which the moves
- // do not filter (they only honor its fixing to 0): it is refused
- if( std::any_of( f_rules.fix_deep.begin() , f_rules.fix_deep.end() ,
-                  []( signed char f ) { return( f > 0 ); } ) )
-  throw( std::logic_error( this->classname() + "::load_extra_fixings: a deep "
-                           "decrease Variable fixed to 1 is not "
-                           "supported" ) );
-
- // a modulation (or a deep decrease) fixed to 1 needs the unit on at that
- // instant, since m_t <= u_t (and d_t <= m_t): it is a fixing ON of the
- // commitment [see forced_on(), and start_label() for the start-up, which
- // cannot happen at that instant either]
+ // a modulation, a downward step or a deep decrease fixed to 1 needs the
+ // unit on at that instant, since m_t <= u_t, d_t <= m_t and (70) or (43):
+ // it is a fixing ON of the commitment [see forced_on(), and start_label()
+ // for the start-up, which cannot happen at that instant either]
  f_last_forced = -1;
  for( Index t = 0 ; t < time_horizon ; ++t )
   if( f_rules.on_forced( t ) )
@@ -247,25 +246,9 @@ double NuclearUnitRules< Algo >::rule_bit( Index i , int bit ) const
 template< class Algo >
 Solution * NuclearUnitRules< Algo >::get_Solution( Configuration * solc )
 {
- // the base packs everything but the modulation, and it does so into a
- // NuclearUnitBlockSolution because the shape is asked to the Block
- auto sol = static_cast< NuclearUnitBlockSolution * >(
-                            Algo::get_Solution( solc ) );
-
- const auto bits = [ & ]( int bit ) {
-  std::vector< double > v( time_horizon );
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   v[ i ] = rule_bit( i , bit );
-  return( v );
-  };
-
- sol->set_modulation( bits( NuclearRules::TagStep ) );
- if( f_rules.direction )
-  sol->set_modulation_down( bits( NuclearRules::TagDown ) );
- if( ! f_rules.deep_thr.empty() )
-  sol->set_deep_decrease( bits( NuclearRules::TagDeep ) );
-
- return( sol );
+ // the Variable of the rules that the Block derives from the schedule are
+ // those of the Block's own Solution [see NuclearUnitBlock::get_Solution()]
+ return( Solver::get_Solution( solc ) );
 
  }  // end( NuclearUnitRules::get_Solution )
 
