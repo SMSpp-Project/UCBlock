@@ -65,12 +65,10 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
 {
  // the minimum up and down times space the start-ups, which canon() uses
  // to tell when the counters of the start-ups can no longer bind; the
- // initial output, which the initial state says whether there is (which
- // only changes if the formulation is not generated [see
- // ThermalUnitBlock::set_init_updown_time()]), decides whether L^M may bind
- // [see NuclearRules::len_binds()], hence the moves and the size of the
- // labels: if this changes everything is reloaded; the base processes the
- // rest of the change
+ // initial output, which the initial state says whether there is,
+ // decides whether L^M may bind [see NuclearRules::len_binds()], hence the
+ // moves and the size of the labels: if this changes everything is
+ // reloaded; the base processes the rest of the change
  if( auto tmod = memo_cast< ThermalUnitBlockMod * >( mod ) )
   if( ( tmod->type() == ThermalUnitBlockMod::eSetInitUD ) ||
       ( tmod->type() == ThermalUnitBlockMod::eSetInitP ) ) {

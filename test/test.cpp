@@ -25125,6 +25125,120 @@ static void test_nuclear_len_binds_set_initial_power( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* A unit off before the horizon (InitUpDownTime -2) turned on since 5
+ * instants by set_init_updown_time(), after set_initial_power() has given it
+ * InitialPower 140, which an off unit does not read: the dynamic programs
+ * give the value of a fresh unit on since 5 instants with InitialPower 140,
+ * a nuclear one (P^mx 100, ramps 60, L^M 2, which then binds) and a thermal
+ * one with the same data. Before the Variable are generated the setter
+ * takes the change; after, it refuses it, the Variable depending on whether
+ * the unit is on before the horizon, and the dynamic programs keep the
+ * value of the unit off. */
+
+static void test_init_updown_turned_on( void )
+{
+ const auto run = [ & ]( Block * b , const std::string & sn , bool gen ,
+                         double ref , double off ) {
+  const std::string what = std::string( "turned on by set_init_updown_"
+                           "time(), " ) + ( gen ? "generated, " : "" ) + sn;
+  auto slv = new_DP( sn );
+  b->register_Solver( slv );
+  auto tub = static_cast< ThermalUnitBlock * >( b );
+  double v = std::nan( "" );
+  bool refused = false;
+  try {
+   slv->compute();
+   std::vector< double > ip = { 140 };
+   tub->set_initial_power( Block::MF_dbl_sp( ip ) , Range( 0 , 1 ) );
+   std::vector< int > ud = { 5 };
+   try {
+    tub->set_init_updown_time( Block::MF_int_sp( ud ) , Range( 0 , 1 ) );
+    }
+   catch( std::logic_error & ) {
+    refused = true;
+    }
+   if( slv->compute() == Solver::kOK )
+    v = slv->get_ub();
+   }
+  catch( std::exception & e ) {
+   check( false , what + ": throws " + e.what() );
+   }
+  check( refused == gen , what + ( gen ? ": the change is taken"
+                                       : ": the change is refused" ) );
+  const double want = gen ? off : ref;
+  check( close( v , want ) , what + ": the DP gives " + str( v ) +
+         " instead of " + str( want ) );
+  b->unregister_Solver( slv , true );
+  };
+
+ NURules d;
+ d.T = 4;
+ d.minP = 0;
+ d.maxP = 200;
+ d.av.assign( d.T , 0.5 );
+ d.ru = d.rd = 60;
+ d.su = d.sd = 30;
+ d.initUD = 5;
+ d.initP = 140;
+ d.mru = d.mrd = 0;
+ d.L = 2;
+ d.lin.assign( d.T , 10 );
+ d.cnst.assign( d.T , -1000 );
+ d.suc.assign( d.T , 0 );
+ auto ref = new_rules_NU( d );
+ const double vn = rules_DP_value( ref );
+ delete ref;
+ check( close( vn , -2800 ) , "turned on by set_init_updown_time(): a "
+        "fresh nuclear unit gives " + str( vn ) + " instead of -2800" );
+ d.initUD = -2;
+ ref = new_rules_NU( d );
+ const double vn_off = rules_DP_value( ref );
+ delete ref;
+ for( const auto & sn : NUCLEAR_DP )
+  for( bool gen : { false , true } ) {
+   auto nub = new_rules_NU( d );
+   if( gen )
+    generate_from_file( nub , "TUBCfg-T.txt" );
+   run( nub , sn , gen , vn , vn_off );
+   delete nub;
+   }
+
+ TUData t;
+ t.T = 4;
+ t.minP = 0;
+ t.maxP = 100;
+ t.ru = t.rd = 60;
+ t.su = t.sd = 30;
+ t.initUD = 5;
+ t.initP = 140;
+ t.lin.assign( t.T , 10 );
+ t.cnst.assign( t.T , -1000 );
+ t.suc.assign( t.T , 0 );
+ const auto tu_value = [ & ]( const TUData & x ) {
+  auto tub = new_TU( x );
+  auto slv = new_DP( THERMAL_DP.front() );
+  tub->register_Solver( slv );
+  double v = std::nan( "" );
+  if( slv->compute() == Solver::kOK )
+   v = slv->get_ub();
+  tub->unregister_Solver( slv , true );
+  delete tub;
+  return( v );
+  };
+ const double vt = tu_value( t );
+ t.initUD = -2;
+ const double vt_off = tu_value( t );
+ for( const auto & sn : THERMAL_DP )
+  for( bool gen : { false , true } ) {
+   auto tub = new_TU( t );
+   if( gen )
+    generate_all_wf( tub , ThermalUnitBlock::TForm );
+   run( tub , sn , gen , vt , vt_off );
+   delete tub;
+   }
+ }
+
+/*--------------------------------------------------------------------------*/
 /* A formulation int with a bit that no class reads, or negative, is refused
  * before anything is generated: bit 26, and -1, on a ThermalUnitBlock and on
  * a NuclearUnitBlock, and a bit of the rules (TightRules) on a
@@ -26114,6 +26228,7 @@ int main( int argc , char ** argv )
   test_nuclear_landing_one_sided();
   test_nuclear_len_binds_initial_power();
   test_nuclear_len_binds_set_initial_power();
+  test_init_updown_turned_on();
   test_form_bits_refused();
   test_nuclear_solution_combination();
   test_nuclear_deep_fixed_one();

@@ -16,7 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NuclearRules::len_binds_for()`, whether L^M may bind with a given
   initial output, without changing the rules.
 - The unit test checks the refusal of a formulation int with unknown
-  bits.
+  bits, and the dynamic programs of a nuclear and of a thermal unit turned
+  on before the horizon by `set_init_updown_time()`, which the
+  `ThermalUnitBlock` takes before its `Variable` are generated and refuses
+  after.
 - `dblDomEps` of `ThermalUnitDPSolverBase`, hence of
   `ThermalUnitExtDPSolver`, `ThermalUnitDPSolver` and of the nuclear ones,
   0 by default: with epsilon > 0 the domination of the on-states also
