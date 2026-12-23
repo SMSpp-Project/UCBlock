@@ -3202,6 +3202,7 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
      }
 
     case( ThermalUnitBlockMod::eFixVars ):
+    case( ThermalUnitBlockMod::eUnfixVars ):
      // the fixed status of some Variable changed: the DP is done again from
      // scratch, as it re-reads the fixings [see load_fixings()]
      invalidate( eHistory );

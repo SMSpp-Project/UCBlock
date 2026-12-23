@@ -4427,8 +4427,9 @@ class ThermalUnitBlockMod : public UnitBlockMod
   eSetSecSpResCost ,           ///< set secondary spinning reserve costs
   eSetReactiveLinT ,           ///< set reactive power linear term
   eSetInvCost ,                ///< set design (investment) cost
-  eFixVars ,                   ///< the fixed status of some Variable changed
+  eFixVars ,                   ///< some Variable was fixed
   eSetSUTC ,                   ///< set the costs of the start-up tiers
+  eUnfixVars ,                 ///< some Variable was unfixed
   eTUBModLastParam   ///< first allowed parameter value for derived classes
   /**< Convenience value to easily allow derived classes to extend the set of
    * types of ThermalUnitBlockMod. */
@@ -4439,7 +4440,9 @@ class ThermalUnitBlockMod : public UnitBlockMod
   * Modification::ModConcern], which is what changes() says and what the
   * methods that issue it ask before issuing it [see Observer::issue_pmod()].
   * When it is not known for sure that a datum only enters the sides of the
-  * Constraint, its change is said to be one of the Constraint. */
+  * Constraint, its change is said to be one of the Constraint. An eFixVars
+  * or eUnfixVars whose VariableMod also changes other bits of the state of
+  * the Variable says both directions [see Variable::state_changes()]. */
 
  static ModConcern changes_of( int type ) {
   switch( type ) {
@@ -4461,7 +4464,9 @@ class ThermalUnitBlockMod : public UnitBlockMod
    case( eSetSUTC ):
     return( ePhysObj );
    case( eFixVars ):
-    return( ePhysVars );
+    return( eModPhys | eModVarData | eRegnShrink );
+   case( eUnfixVars ):
+    return( eModPhys | eModVarData | eRegnGrow );
    default:
     return( UnitBlockMod::changes_of( type ) );
    }
@@ -4534,7 +4539,10 @@ class ThermalUnitBlockMod : public UnitBlockMod
     output << "Set design (investment) cost";
     break;
    case( eFixVars ):
-    output << "Changed fixed status of some Variable";
+    output << "Fixed some Variable";
+    break;
+   case( eUnfixVars ):
+    output << "Unfixed some Variable";
     break;
    case( eSetSUTC ):
     output << "Set start-up tier costs";

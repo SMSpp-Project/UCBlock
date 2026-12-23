@@ -7836,10 +7836,22 @@ void ThermalUnitBlock::guts_of_add_Modification( p_Mod mod , ChnlName chnl )
 			    "changing anything but the fixed status is not "
 			    "supported" ) );
 
-  if( anyone_there_for( ThermalUnitBlockMod::changes_of(
-                         ThermalUnitBlockMod::eFixVars ) ) )
-   Block::add_Modification( std::make_shared< ThermalUnitBlockMod >(
-			     this , ThermalUnitBlockMod::eFixVars ) , chnl );
+  // one ThermalUnitBlockMod, whose type says whether the Variable is now
+  // fixed and whose direction is that of the region of the VariableMod,
+  // both if it also changes other bits of the state [see
+  // Variable::state_changes()]
+  const int type = Variable::is_fixed( tmod->new_state() )
+		     ? ThermalUnitBlockMod::eFixVars
+		     : ThermalUnitBlockMod::eUnfixVars;
+  const Modification::ModConcern changes =
+    ThermalUnitBlockMod::changes_of( type ) |
+    ( tmod->may_shrink_region() ? Modification::eRegnShrink : 0 ) |
+    ( tmod->may_grow_region() ? Modification::eRegnGrow : 0 );
+  if( anyone_there_for( changes ) ) {
+   const auto tubmod = std::make_shared< ThermalUnitBlockMod >( this , type );
+   tubmod->set_changes( changes );
+   Block::add_Modification( tubmod , chnl );
+   }
   return;
  }
 

@@ -3883,9 +3883,10 @@ static void test_setters_UCBlock( void )
  * the rows of the operating region are sides of the Constraint; the
  * powers, the initial conditions, the availability and the kappa are in
  * the coefficients too, and the initial up/down times also fix Variable;
- * fixing Variable changes their data; each in either direction. The
- * Modification are built here, so that those which no setter test issues
- * are checked as well. */
+ * fixing Variable changes their data; each in either direction but
+ * fixing Variable, which only shrinks the region, and unfixing them, which
+ * only grows it. The Modification are built here, so that those which no
+ * setter test issues are checked as well. */
 
 static void test_mod_changes( void )
 {
@@ -3914,7 +3915,10 @@ static void test_mod_changes( void )
                 TM::eSetConstT , TM::eSetPrSpResCost , TM::eSetSecSpResCost ,
                 TM::eSetReactiveLinT , TM::eSetInvCost } )
   one( TM( nullptr , t ) , obj , "ThermalUnitBlock " + std::to_string( t ) );
- one( TM( nullptr , TM::eFixVars ) , vars , "ThermalUnitBlock eFixVars" );
+ one( TM( nullptr , TM::eFixVars ) , vars & ~M::eRegnGrow ,
+      "ThermalUnitBlock eFixVars" );
+ one( TM( nullptr , TM::eUnfixVars ) , vars & ~M::eRegnShrink ,
+      "ThermalUnitBlock eUnfixVars" );
 
  using NM = NuclearUnitBlockMod;
  for( int t : { NM::eSetModDP , NM::eSetModDM } )
