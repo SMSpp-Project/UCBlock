@@ -640,6 +640,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  using ThermalUnitDPSolverBase::set_par;  // keep the others visible
  using ThermalUnitDPSolverBase::get_int_par;
+ using ThermalUnitDPSolverBase::get_dbl_par;
  using ThermalUnitDPSolverBase::get_str_par;
 
  /// honored parameters: intMaxThread (workers), intParMinN (threshold),
