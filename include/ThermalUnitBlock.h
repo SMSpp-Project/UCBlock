@@ -4428,8 +4428,8 @@ class ThermalUnitBlockMod : public UnitBlockMod
   eSetReactiveLinT ,           ///< set reactive power linear term
   eSetInvCost ,                ///< set design (investment) cost
   eFixVars ,                   ///< some Variable was fixed
-  eUnfixVars ,                 ///< some Variable was unfixed
   eSetSUTC ,                   ///< set the costs of the start-up tiers
+  eUnfixVars ,                 ///< some Variable was unfixed
   eTUBModLastParam   ///< first allowed parameter value for derived classes
   /**< Convenience value to easily allow derived classes to extend the set of
    * types of ThermalUnitBlockMod. */
