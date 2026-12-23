@@ -2461,7 +2461,7 @@ void NuclearUnitBlock::build_run_rows( void )
    return( var( d ? v_cp_end_dn : v_cp_end_up , c , h - 1 ) );
    };
 
-  StagedRows gf , gse , gs , gl , go , ge , gm , gb;
+  StagedRows gf , gse , gs , gl , go , ge , gm , gb , gp , gn;
   for( const auto & c : v_copies ) {
    const int a = int( c.a ) , b = int( c.b );
    // the flow of the starts and the ends, both within the steps
@@ -2535,7 +2535,12 @@ void NuclearUnitBlock::build_run_rows( void )
     row( gb , var( v_cp_last_dn , c , t ) - Dd * f( 1 , c , t + 1 ) ,
          -INF , 0 );
     const Ex vc = V( c , t ) , wc = W( c , t );
+    const double up = get_operational_max_power( t );
     const double lp = get_operational_min_power( t );
+    const double up1 = t ? get_operational_max_power( t - 1 )
+                         : power_before();
+    const double lp1 = t ? get_operational_min_power( t - 1 )
+                         : power_before();
     row( gb , var( v_cp_start_power , c , t ) - v_StartUpLimit[ t ] * vc ,
          -INF , 0 );
     row( gb , var( v_cp_start_power , c , t ) - lp * vc , 0 , INF );
@@ -2544,9 +2549,44 @@ void NuclearUnitBlock::build_run_rows( void )
     else {
      row( gb , var( v_cp_stop_power , c , t ) - v_ShutDownLimit[ t ] * wc ,
           -INF , 0 );
-     row( gb , var( v_cp_stop_power , c , t ) -
-               get_operational_min_power( t - 1 ) * wc , 0 , INF );
+     row( gb , var( v_cp_stop_power , c , t ) - lp1 * wc , 0 , INF );
      }
+
+    // the output of the copy before and after the move by the cases of t,
+    // the rows (45) and (45') of F2 without the split of the deep decreases
+    const double mru = v_modulation_ramp_up[ t ];
+    const double mrd = v_modulation_ramp_down[ t ];
+    auto ub = [ & ]( double x ) { return( std::min( up1 , x ) ); };
+    auto lb = [ & ]( double x ) { return( std::max( lp1 , x ) ); };
+    auto ua = [ & ]( double x , double dx ) {
+     return( std::min( x , up1 + dx ) );
+     };
+    auto la = [ & ]( double x , double dx ) {
+     return( std::max( x , lp1 + dx ) );
+     };
+    const Ex fu = m( 0 , c , t ) - f( 0 , c , t + 1 );
+    const Ex fu1 = f( 0 , c , t + 1 );
+    const Ex fd = m( 1 , c , t ) - f( 1 , c , t + 1 );
+    const Ex fd1 = f( 1 , c , t + 1 );
+    Ex pr = P( c , t - 1 );
+    if( t == 0 )
+     pr.add( I0( c ) , power_before() );
+    Ex hi = pr , lo = pr , ha = P( c , t ) , lw = P( c , t );
+    hi.add( st , - ub( up + mrd ) ).add( fu , - ub( up - Du ) ).add(
+            fu1 , - ub( up ) ).add( fd + fd1 , - ub( up + Dd ) ).add(
+            wc , - ub( v_ShutDownLimit[ t ] ) );
+    lo.add( st , - lb( lp - mru ) ).add( fu + fu1 , - lb( lp - Du ) ).add(
+            fd , - lb( lp + Dd ) ).add( fd1 , - lb( lp ) ).add( wc , - lp1 );
+    ha.add( st , - ua( up , mru ) ).add( fu + fu1 , - ua( up , Du ) ).add(
+            fd , - ua( up , - Dd ) ).add( fd1 , - ua( up , 0 ) ).add(
+            vc , - v_StartUpLimit[ t ] );
+    lw.add( st , - la( lp , - mrd ) ).add( fu , - la( lp , Du ) ).add(
+            fu1 , - la( lp , 0 ) ).add( fd + fd1 , - la( lp , - Dd ) ).add(
+            vc , - lp );
+    row( gp , std::move( hi ) , -INF , 0 );
+    row( gp , std::move( lo ) , 0 , INF );
+    row( gn , std::move( ha ) , -INF , 0 );
+    row( gn , std::move( lw ) , 0 , INF );
     }
    }
   add_form_rows( std::move( gf ) , "CopyFlow_Nuclear" );
@@ -2556,6 +2596,8 @@ void NuclearUnitBlock::build_run_rows( void )
   add_form_rows( std::move( go ) , "CopyOn_Nuclear" );
   add_form_rows( std::move( ge ) , "CopyMove_Nuclear" );
   add_form_rows( std::move( gb ) , "CopyCases_Nuclear" );
+  add_form_rows( std::move( gp ) , "CopyBefore_Nuclear" );
+  add_form_rows( std::move( gn ) , "CopyAfter_Nuclear" );
 
   // the steps, the starts and the ends of the unit are the sums of those
   // of the copies of each family

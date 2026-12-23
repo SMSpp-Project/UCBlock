@@ -406,10 +406,10 @@ void NuclearUnitBlock::check_form_bits( int wf )
   throw( std::logic_error( fn + "BandConfig needs F2" ) );
  if( ( wf & CoupledStab ) && ( ! layer ) )
   throw( std::logic_error( fn + "CoupledStab needs F0, F2, F3a or F2A" ) );
- // the starts and the ends are integer at the integer points by the
- // turn-off row, which the lazy constraints only give to the integer ones
  if( ( wf & F1Strong ) && ( ! f1 ) )
   throw( std::logic_error( fn + "F1Strong needs F1" ) );
+ // the starts and the ends are integer at the integer points by the
+ // turn-off row, which the lazy constraints only give to the integer ones
  if( ( wf & ContStartEnd ) && ( ( ! layer ) || window_cuts ) )
   throw( std::logic_error( fn + "ContStartEnd needs F0, F2, F3a or F2A, "
                                 "and the rows of the stability written" ) );

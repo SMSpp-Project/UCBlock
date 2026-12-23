@@ -467,6 +467,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The copies of the rules of the bit `RunRules` of `NuclearUnitBlock`
+  also bound their output before and after the move by their cases, the
+  rows (45) and (45') of F2 without the split of the deep decreases
+  ("CopyBefore_Nuclear", "CopyAfter_Nuclear"), so that F8 is the convex
+  hull of its theorem relative to F2 as it is written.
+- The documentation of `ThermalUnitDPSolver` gives the bounding of its
+  graph as that of a dynamic program of Morin and Marsten (1976).
 - `NuclearUnitExtDPSolver` and `NuclearUnitDPSolver` tell whether L^M may
   bind after a change of InitialPower or of the initial state by
   `NuclearRules::len_binds_for()` on the data of the unit, instead of

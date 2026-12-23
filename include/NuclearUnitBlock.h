@@ -146,9 +146,10 @@ namespace SMSpp_di_unipi_it
  * \f$ \tau^M = B + 2 \f$. Furthermore, a cost paid at every instant of a
  * downward modulation state corresponds to the cost \f$ c^-_t \f$ of the
  * downward steps plus that of the stable instant that precedes the first of
- * them, which is the cost \f$ c^{s-}_t \f$ of the modulation. Similarly, a modulation is counted in the day of
- * its first step rather than in that of the stable instant before it. The
- * longest modulation \f$ L^M \f$ is a datum, and any value not smaller than
+ * them, which is the cost \f$ c^{s-}_t \f$ of the modulation. Similarly, a
+ * modulation is counted in the day of its first step rather than in that of
+ * the stable instant before it. The longest
+ * modulation \f$ L^M \f$ is a datum, and any value not smaller than
  * \f$ \lfloor ( \max_t P^{mx}_t - \min_t P^{mn}_t ) / \min_t \min\{
  * \Delta^+_t , \Delta^-_t \} \rfloor + 1 \f$ never binds: the \f$ L^M - 1 \f$
  * full ramps that precede the last step of a longer modulation would move the
@@ -1475,8 +1476,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * direction that start at \f$ t \f$ and \f$ f^\pm_{t+1} \f$ that of those
  * that are not cut and end at \f$ t \f$, in the rows (38)-(45) and in the
  * daily limits; the variable \f$ s^-_t \f$ that carries the cost of the
- * downward modulations is that sum ("RunStartDown_Nuclear"). With the bit ReachRows, F0, F2, F3a and F4 also have, for
- * \f$ t \in \mathcal{T} \f$ ("ModulationReach_Nuclear"),
+ * downward modulations is that sum ("RunStartDown_Nuclear"). With the bit
+ * ReachRows, F0, F2, F3a and F4 also have, for \f$ t \in \mathcal{T} \f$
+ * ("ModulationReach_Nuclear"),
  * \f{align*}{
  *   p^{ac}_t & \leq P^{mx}_t u_t - \sum_{ h = \max\{ t_0 , t - \tau^+ + 1 \}
  *     }^{ t } ( P^{mx}_t - \psi^{su}_{h,t} ) v_h , \\
@@ -1631,9 +1633,12 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *   & P^{mn}_t V^c_t \leq \pi^{c,su}_t \leq P^{su}_t V^c_t , \quad
  *     P^{mn}_{t-1} W^c_t \leq \pi^{c,sd}_t \leq P^{sd}_t W^c_t \tag{53}
  * \f}
- * with \f$ P^c_{a_c - 1} = 0 \f$ (and \f$ \pi^{c,sd}_0 = p_{-1} W^c_0 \f$);
- * and the steps, the starts and the ends of the unit are the sums of those
- * of the copies of each set ("CopyLink_Nuclear")
+ * with \f$ P^c_{a_c - 1} = 0 \f$ (and \f$ \pi^{c,sd}_0 = p_{-1} W^c_0 \f$),
+ * and the rows (45) and (45') on \f$ ( P^c_{t-1} , P^c_t ) \f$ with the
+ * cases of the copy, those of F2 without the split of the deep decreases
+ * (\f$ P^c_{-1} = p_{-1} I^c \f$; "CopyBefore_Nuclear",
+ * "CopyAfter_Nuclear"); and the steps, the starts and the ends of the unit
+ * are the sums of those of the copies of each set ("CopyLink_Nuclear")
  * \f[
  *   m_t - d_t = \sum_c m^{c+}_t , \quad d_t = \sum_c m^{c-}_t , \quad
  *   s^\pm_t = \sum_c s^{c\pm}_t , \quad f^\pm_{t+1} = \sum_c f^{c\pm}_{t+1}

@@ -374,11 +374,13 @@ namespace SMSpp_di_unipi_it
  *
  * <b>Bounding.</b> If intBoundPrune is nonzero the graph is searched as in a
  * branch-and-bound: the economic dispatches of the nodes that cannot be on
- * an optimal path are not solved, or are stopped. The bounds below, the
+ * an optimal path are not solved, or are stopped. The scheme is the
+ * bounding of a dynamic program by a lower bound and an incumbent of Morin
+ * and Marsten (Operations Research 24(4), 1976); the bounds below, the
  * stopping rule of the economic dispatches and the proof that the result
- * is that of intBoundPrune = 0 are our own construction on the graph of
- * Frangioni and Gentile (2006); the best-first search that uses them is A*
- * with \f$ h \f$ as its heuristic. Let
+ * is that of intBoundPrune = 0 are specific to the graph of Frangioni and
+ * Gentile (2006), and the best-first search that uses them is A* with
+ * \f$ h \f$ as its heuristic. Let
  * \f[
  *   \underline{c}_t = \min\bigl\{ \, a_t p^2 + b_t p + g_t( p , \min\{ p -
  *     P^{mn}_t , P^{mx}_t - p \} ) \, : \, P^{mn}_t \leq p \leq P^{mx}_t
