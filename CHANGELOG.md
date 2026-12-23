@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a `NuclearUnitBlock` below its start-up or shut-down limit is refused,
   when the unit is read and by `set_availability()`, so that the maximum
   power cuts none of the limits in the rows of the reach.
+- The unit test has in the chain of the relaxations the SD formulation
+  with F2 (`NUBCfg-SD-F2.txt`), and checks that its copies of `RunRules`
+  tighten it, as for the other bases.
 - `dblDomEps` of `ThermalUnitDPSolverBase`, hence of
   `ThermalUnitExtDPSolver`, `ThermalUnitDPSolver` and of the nuclear ones,
   0 by default: with epsilon > 0 the domination of the on-states also

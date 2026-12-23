@@ -450,10 +450,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
  const Index mdt = std::max( min_down_time , Index( 1 ) );
 
  // whether the unit (if on at the initial state) is still inside a start-up
- // or shut-down trajectory at t = 0 and so cannot have been shut down for
- // free at the end of t = -1: it must stay on for at least t = 0. This
- // forbids both the off-at-0 seeding *and* the "free pre-horizon shutdown"
- // init-ready term of the off-side recurrence. See the t = 0 seeding below.
+ // or shut-down trajectory at t = 0 and so cannot shut down at t = 0 (which
+ // pays c^sd_0): it must stay on for at least t = 0. This forbids both the
+ // off-at-0 seeding *and* the init-ready term of the off-side recurrence for
+ // the shut-down at t = 0. See the t = 0 seeding below.
  const bool startup_in_progress =
   has_ramp_up && ( initial_power < min_power[ 0 ] - 1e-9 );
  const bool shutdown_in_progress =
@@ -1052,10 +1052,11 @@ void ThermalUnitExtDPSolver::run_DP( void )
   // could not actually have shut down at the end of t = -1, i.e. when it is
   // still inside a start-up or a shut-down trajectory at t = 0:
   //  - START-UP: initial_power < min_power[0] (the unit is below minimum
-  //    power, ramping up) *and* an actual ramp-up limit is in force
-  //    (delta_ramp_up[0] < max_power[0]); ThermalUnitBlock then requires
-  //    initial_power + delta_ramp_up[0] >= min_power[0] (RampUpConstraints)
-  //    and the MILP keeps the unit on until it reaches min power.
+  //    power, ramping up) *and* the Block has ramp-up limits (has_ramp_up,
+  //    i.e., DeltaRampUp is not empty), as in rollout(); ThermalUnitBlock
+  //    then requires initial_power + delta_ramp_up[0] >= min_power[0]
+  //    (RampUpConstraints), and the MILP keeps the unit on until it reaches
+  //    min power.
   //  - SHUT-DOWN: initial_power > shut_down_limit[0] (the last on-power was
   //    above the shut-down cap, whether or not a ramp-down limit is in
   //    force), so the unit must stay on and reach the cap before it can be
@@ -1221,9 +1222,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
   //  - if init_up_down_time <= 0, the off run includes the |init| pre-
   //    horizon instants plus the in-horizon ones up to and including t,
   //    i.e. -init_ud + t + 1 instants;
-  //  - if init_up_down_time > 0 but >= mut, the unit could have shut
-  //    down at end of t = -1 (a free pre-horizon decision since mut is
-  //    already satisfied), so the in-horizon off run is t + 1 instants.
+  //  - if init_up_down_time > 0 but >= mut, the unit can shut down at
+  //    t = 0 (mut is already satisfied, and the shut-down pays c^sd_0), so
+  //    the in-horizon off run is t + 1 instants.
   // It spans the off instants [ 0 , t ] directly, so it must be checked
   // against the fixed-ON instants (which the per-instant kill below cannot
   // intercept)

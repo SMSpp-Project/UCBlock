@@ -148,17 +148,17 @@ namespace SMSpp_di_unipi_it
  * downward steps plus that of the stable instant that precedes the first of
  * them, which is the cost \f$ c^{s-}_t \f$ of the modulation. Similarly, a
  * modulation is counted in the day of its first step rather than in that of
- * the stable instant before it. The longest
- * modulation \f$ L^M \f$ is a datum, and any value not smaller than
- * \f$ \lfloor ( \max_t P^{mx}_t - \min_t P^{mn}_t ) / \min_t \min\{
- * \Delta^+_t , \Delta^-_t \} \rfloor + 1 \f$ never binds: the \f$ L^M - 1 \f$
- * full ramps that precede the last step of a longer modulation would move the
- * output by more than the range it has over the horizon. We remark that the
- * range at a single instant is not enough when the bounds change in time,
- * since an output that follows a decreasing maximum power may decrease by
- * many full ramps. Note that the same rules can also describe a thermal unit
- * that is not nuclear (e.g., with DayLength = 0, a limit on the start-ups
- * over the whole horizon), which is then a NuclearUnitBlock as well.
+ * the stable instant before it. The longest modulation \f$ L^M \f$ is a
+ * datum, and any value not smaller than \f$ \lfloor ( \max_t P^{mx}_t -
+ * \min_t P^{mn}_t ) / \min_t \min\{ \Delta^+_t , \Delta^-_t \} \rfloor + 1
+ * \f$ never binds: the \f$ L^M - 1 \f$ full ramps that precede the last step
+ * of a longer modulation would move the output by more than the range it has
+ * over the horizon. We remark that the range at a single instant is not
+ * enough when the bounds change in time, since an output that follows a
+ * decreasing maximum power may decrease by many full ramps. Note that the
+ * same rules can also describe a thermal unit that is not nuclear (e.g., with
+ * DayLength = 0, a limit on the start-ups over the whole horizon), which is
+ * then a NuclearUnitBlock as well.
  *
  * The operating rules have several formulations, which the bits 8-11 of
  * the int Configuration that selects the formulation of

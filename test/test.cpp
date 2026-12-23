@@ -17768,6 +17768,7 @@ static const std::vector< std::pair< std::string , std::string > >
               { "F6" , "NUBCfg-T-F6.txt" } ,
               { "F2-DP" , "NUBCfg-DP-F2.txt" } ,
               { "F2-SU" , "NUBCfg-SU-F2.txt" } ,
+              { "F2-SD" , "NUBCfg-SD-F2.txt" } ,
               { "F2-SUSD" , "NUBCfg-SUSD-F2.txt" } ,
               { "F2-DP-RU" , "NUBCfg-DP-F2-RU.txt" } ,
               { "F2-SU-RU" , "NUBCfg-SU-F2-RU.txt" } ,
@@ -18442,9 +18443,9 @@ static void test_nuclear_forms_LP_chain( void )
 {
  std::vector< std::string > forms = { "F1" , "F1T" , "F2" , "F2-RR" ,
                                       "F3a" , "F4" , "F5" , "F6" ,
-                                      "F2-DP" , "F2-SU" , "F2-SUSD" ,
-                                      "F2-DP-RU" , "F2-SU-RU" , "F2-SD-RU" ,
-                                      "F2-SUSD-RU" , "F2-DP-RC" ,
+                                      "F2-DP" , "F2-SU" , "F2-SD" ,
+                                      "F2-SUSD" , "F2-DP-RU" , "F2-SU-RU" ,
+                                      "F2-SD-RU" , "F2-SUSD-RU" , "F2-DP-RC" ,
                                       "F2-SUSD-RC" , "F2-CS" , "F2-CB" ,
                                       "F2A" , "JZ" , "F0" };
  // the cases compared, those in which F7 is built, and those in which a
@@ -18518,7 +18519,7 @@ static void test_nuclear_forms_LP_chain( void )
   // copies (whose relaxation is that of F2 at a fixed commitment,
   // convexified) every compact base and those of start-ups and shut-downs,
   // the caps of the runs by the reach of the rules their base
-  for( const std::string x : { "DP" , "SU" , "SUSD" } )
+  for( const std::string x : { "DP" , "SU" , "SD" , "SUSD" } )
    le( "F2-" + x , "F2-" + x + "-RU" );
   le( "F2" , "F2-DP-RU" );
   le( "F2-SU-RU" , "F2-SUSD-RU" );
