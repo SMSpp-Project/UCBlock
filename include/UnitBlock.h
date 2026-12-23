@@ -1218,6 +1218,26 @@ class UnitBlock : public Block
  static void sort_by_index( Subset & subset , MF_dbl_sp & values ,
                             std::vector< double > & sorted );
 
+ /// true if the elements of \p vec at the indices of \p subset are the
+ /// \p values, in this order
+ template< typename T >
+ static bool identical( const std::vector< T > & vec , const Subset & subset ,
+                        std::span< const T > values ) {
+  for( Index h = 0 ; h < subset.size() ; ++h )
+   if( vec[ subset[ h ] ] != values[ h ] )
+    return( false );
+  return( true );
+  }
+
+ /// sets the elements of \p vec at the indices of \p subset to the
+ /// \p values, in this order
+ template< typename T >
+ static void assign( std::vector< T > & vec , const Subset & subset ,
+                     std::span< const T > values ) {
+  for( Index h = 0 ; h < subset.size() ; ++h )
+   vec[ subset[ h ] ] = values[ h ];
+  }
+
  /// deserializes the time horizon from a netCDF group
  void deserialize_time_horizon( const netCDF::NcGroup & group );
 

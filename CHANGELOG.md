@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `dblDomEps` of `ThermalUnitDPSolverBase`, hence of
+  `ThermalUnitExtDPSolver`, `ThermalUnitDPSolver` and of the nuclear ones,
+  0 by default: with epsilon > 0 the domination of the on-states also
+  removes a state when another one is not larger than it plus
+  epsilon / T, the state that removes it being then removed only exactly,
+  so that the schedule costs at most the optimum plus epsilon; `get_lb()`
+  is its value less epsilon / T for each instant at which a state has been
+  so removed (`ThermalUnitExtDPSolver`, counted in `DPStats::slack` and
+  `slack_inst`), or less epsilon (`ThermalUnitDPSolver`, in its economic
+  dispatches with labels), and `get_ub()` its value.
+- Without a previous schedule, the bounding of `ThermalUnitExtDPSolver`
+  and `NuclearUnitExtDPSolver` also takes the cost of the schedule that a
+  forward pass from the initial state builds, following at each instant
+  the move, the shut-down or the restart, within the rules of the labels,
+  of least cost plus the cost-to-go of `intWCtg`, which is then built from
+  0; the values do not change.
+
 - A nonzero cost of the downward steps, of the deep decreases or of the
   starts of the downward modulations of `NuclearUnitBlock` given by its
   setter before `generate_objective()` gives the cost, and so the term of
@@ -378,6 +395,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - PBeFS at the commit `f2c68a0` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
+- `NuclearUnitBlock` writes the stability after a start-up longer than
+  the minimum up time by the rows m_t + sum_{k=j+1}^{min{t,j+tau^+}} w_k
+  <= u_j, j = max{t - tau^v, -1}, ..., t - tau^+ - 1, which with the
+  turn-on row describe it exactly, in place of the cliques on the
+  start-ups, which they imply, in F0, F2, F3a, F4, F2A and JZ, and also in
+  F1; F2, F3a, F4 and F2A bound the output before the move by the cases of
+  the instant (the convex hull in (p_{t-1}, cases)); F3a and F4 with the
+  deep decreases counted once write h_t >= h_{t-1} + delta_{t-1} - f^-_t
+  and delta_t + h_t <= d_t in place of (68'); the starts of the downward
+  modulations of F1 have s^-_t <= 1 - m_{t-1} in place of
+  s^-_t <= 1 - d_{t-1}.
+
+- The answers of `label_dominance()` are kept in one cache of
+  `ThermalUnitDPSolverBase` (`label_dom_cache()`), for the run and for each
+  call of the domination, only up to 512 labels (a table of 256 KiB, in
+  place of up to 16 MiB per thread up to 4096 labels and 4 MiB per call);
+  with more labels they are computed again.
+- `ThermalUnitExtDPSolver` builds the states of each instant in buffers
+  that keep their capacity from an instant and a run to the next, and moves
+  the states kept into the lists of the instant, in place of 8 allocations
+  per instant; `OnLink` is 40 bytes instead of 48.
+- The cost-to-go per label of `build_ramp_ctg()` keeps the functions of
+  the labels reachable at each instant only, with an index per label and
+  instant, in place of a dense table of `T x NL` functions.
+- `identical()` and `assign()` are written once, in `UnitBlock`, and take
+  the `Subset` by reference.
+
 - `ThermalUnitDPSolver` raises the bound of its off node at `i` to the
   cost-to-go `W^off` of the layer 0 at `i + tau^- - 1`, where every
   completion of the node is ready to start, computed with the off layers of
@@ -1036,6 +1080,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a network, a group of duals), checking before summing anything; before,
   it read the missing duals out of bounds. The pieces only the argument
   has are ignored
+
+- The setters of the costs of the rules of `NuclearUnitBlock` refuse a
+  negative value also under `issueAMod` `eDryRun`, whose meaning stays the
+  usual one: the folding of a change of the `Objective`, which takes the
+  coefficient whatever its sign, says so by an argument of its own of
+  `guts_of_set_rule_costs()`; before, a negative cost given with
+  `eDryRun` was stored. `ThermalUnitBlock::set_min_up_down_time()` changes
+  nothing under `issuePMod` `eDryRun`, as the other setters.
+- The rows (45) of the landing of a deep decrease of `NuclearUnitBlock`
+  take the threshold within `[ P^mn_t , P^mx_t ]`, so that they are never
+  weaker than the box of the output (a threshold above the maximum power,
+  e.g., lowered by the availability, gave the cases of the split a negative
+  coefficient in the upper row).
 
 - Whether a downward step of `NuclearUnitBlock` may be a deep decrease is
   `NuclearRules::may_be_deep()` also in the refusal of F2, F3a, F4 and F2A,

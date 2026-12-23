@@ -3041,7 +3041,8 @@ class ThermalUnitBlock : public UnitBlock
   * being on (off) before the horizon, never switches within it [see
   * deserialize()]. The bound is that of the initial up/down time the unit
   * has when the method is called, which set_init_updown_time() does not
-  * change afterwards. */
+  * change afterwards. Under \p issuePMod eDryRun nothing changes [see
+  * Observer::make_par()]. */
 
  void set_min_up_down_time( Index min_up_time , Index min_down_time ,
                             ModParam issuePMod = eNoBlck );

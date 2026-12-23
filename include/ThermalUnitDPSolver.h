@@ -550,7 +550,12 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  bool has_var_solution( void ) override { return( f_end.pred ); }
 
  /// returns a valid lower bound on the optimal objective function value
- OFValue get_lb( void ) override { return( f_end.lab ); }
+ /** The value of the path, less the largest dblDomEps with which the
+  * economic dispatches with labels have been solved since the data were
+  * loaded [see ThermalUnitDPSolverBase::dblDomEps]. */
+ OFValue get_lb( void ) override {
+  return( f_end.lab < TUDPINF ? f_end.lab - f_eps_seen : f_end.lab );
+  }
 
  /// returns a valid upper bound on the optimal objective function value
  OFValue get_ub( void ) override { return( f_end.lab ); }
@@ -718,6 +723,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /*--------------------------------------------------------------------------*/
 
  /// honored parameters: dblRAccSol and dblAAccSol [see new_var_solution()]
+ /// and dblDomEps [see ThermalUnitDPSolverBase::dblDomEps]
  void set_par( idx_type par , double value ) override {
   if( par == dblRAccSol )
    f_racc_sol = value;
@@ -725,7 +731,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    if( par == dblAAccSol )
     f_aacc_sol = value;
    else
-    Solver::set_par( par , value );
+    ThermalUnitDPSolverBase::set_par( par , value );
   }
 
  [[nodiscard]] double get_dbl_par( idx_type par ) const override {
@@ -733,7 +739,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return( f_racc_sol );
   if( par == dblAAccSol )
    return( f_aacc_sol );
-  return( Solver::get_dbl_par( par ) );
+  return( ThermalUnitDPSolverBase::get_dbl_par( par ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -1170,10 +1176,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   Index f_sc_k{ 0 };
   bool f_sc_ok{ false };
   PruneScratch f_ws;             ///< scratch of prune()
-  /// the answers of label_dominates() [see prune()], valid for the loading
-  /// of the parameters f_ldom_epoch [see f_load_epoch]
-  std::vector< signed char > f_ldom;
-  unsigned long f_ldom_epoch{ 0 };
+  /// the answers of label_dominance() [see prune()]
+  LabelDomCache f_ldom;
 
  };  // end( class( LabelledEDSolver ) );
 
@@ -1561,6 +1565,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  std::vector< node > v_off_nodes;
  Index f_E{ 1 };                   ///< off_labels() at build_graph()
  bool f_labelled{ false };         ///< has_labels() at build_graph()
+ double f_eps_seen{ 0 };  ///< the largest dblDomEps of the economic
+                          ///< dispatches with labels since load_parameters()
  bool f_lazy{ false };             ///< whether the last path is lazy_path()
  bool f_reprice{ false };          ///< the arcs need price_arcs()
  std::vector< node * > v_topo;     ///< the nodes in the topological order

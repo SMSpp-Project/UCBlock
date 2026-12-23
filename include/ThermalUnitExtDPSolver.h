@@ -251,7 +251,11 @@
  * \f$ s > t' \f$). When only the costs have changed since the previous run,
  * \f$ U \f$ starts from the cost of the schedule of that run at the current
  * costs [see tag_cost()], the reward of the reserves left out: the schedule
- * is still feasible, and the reward is not positive. Then a state at
+ * is still feasible, and the reward is not positive. Otherwise,
+ * \f$ U \f$ also takes, as soon as the cost-to-go below is built, the cost
+ * of the schedule of rollout(), feasible by construction, which follows
+ * the cost-to-go from the initial state. Then
+ * a state at
  * \f$ t \f$ with
  * \f$ \min_p F( p ) + L_t > U + \epsilon \f$ is removed, with
  * \f$ \epsilon = 10^{-9} ( 1 + | U | + \sigma ) \f$ and \f$ \sigma \f$
@@ -438,7 +442,11 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   *
   * - bounded: the states removed by the bounding, because no completion
   *   of theirs costs less than a feasible schedule
-  *   [see the file comment]. */
+  *   [see the file comment];
+  *
+  * - slack, slack_inst: the states removed because another one is not
+  *   larger than them plus sigma, the slack of the run [see dblDomEps],
+  *   and the instants at which at least one has been. */
 
  struct DPStats {
   unsigned long long built = 0;
@@ -450,6 +458,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   unsigned long long dominated = 0;
   unsigned long long trimmed = 0;
   unsigned long long bounded = 0;
+  unsigned long long slack = 0;
+  unsigned long long slack_inst = 0;
+  double sigma = 0;
   std::vector< unsigned long long > pieces_at;
   };
 
@@ -475,7 +486,13 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  bool has_var_solution( void ) override { return( f_solved ); }
 
  /// returns a valid lower bound on the optimal objective function value
- OFValue get_lb( void ) override { return( f_best_cost ); }
+ /** The value of the schedule, less the error that the domination within
+  * dblDomEps may have made in the last run: sigma times the instants at
+  * which it has removed a state [see DPStats]. */
+ OFValue get_lb( void ) override {
+  return( ( f_best_cost < TUEDPINF ) && f_stats.slack_inst ?
+          f_best_cost - f_stats.sigma * f_stats.slack_inst : f_best_cost );
+  }
 
  /// returns a valid upper bound on the optimal objective function value
  OFValue get_ub( void ) override { return( f_best_cost ); }
@@ -679,7 +696,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 
  struct OnLink {
   Index lab;
-  std::size_t back;
+  Index back;
   Index off;
   int move;
   double win_up;
@@ -687,7 +704,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   int pred = -1;
  };
 
- static constexpr std::size_t BAD = std::size_t( -1 );
+ static constexpr Index BAD = Index( -1 );
 
 /*--------------------------------------------------------------------------*/
 /*----------------------- PROTECTED METHODS --------------------------------*/
@@ -799,8 +816,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  std::vector< std::vector< DomArgmin > > f_dom;
 
  // -- allocation pooling for run_DP() ---------------------------------- //
- // The per-step build buffers m_new_* are moved into
- // f_F[t] / f_tau[t] / f_on[t] / f_link[t], and regrow at the next step;
+ // The per-step build buffers m_new_*, whose capacity is kept from an
+ // instant to the next and from a run to the next, as that of the lists
+ // f_F[t] / f_tau[t] / f_on[t] / f_link[t] the states kept are moved to;
  // the PQFun storage pool and the buffers of sliding_min() are those of
  // f_scratch of the base class.
  std::vector< PQFun >  m_new_F;
@@ -826,7 +844,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
 
  /// the labels a restart may land in, with their ranges [see start_labels()]
  mutable std::vector< std::pair< Index , std::pair< double , double > > >
-  m_start_labs;   ///< scratch for on_moves()
+  m_start_labs;
  /// scratch of the domination [see prune_states()]
  PruneScratch m_prune;
  /// whether each on-state of an instant keeps the order of its predecessor
@@ -836,16 +854,17 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  /// before it, has been trimmed by the domination [see run_DP()]
  std::vector< char > m_shrunk , m_shrunk_prev;
  /// whether a label dominates another one, by their codes, for all the runs
- /// until the parameters are loaded again (empty with too many labels)
- std::vector< signed char > m_ldom_g;
+ /// until the parameters are loaded again [see label_dom_cache()]
+ LabelDomCache m_ldom_g;
 
  /// the schedule whose cost is the incumbent \f$ U \f$ of the bounding:
  /// the one of the last run (ePrevious), the off-trail of the instant t
- /// continued off (eOff), or the state i of t that holds its output p to
- /// the end (eHold); used is true if the run has ended above it, which only
- /// the rounding can do, so that it is the schedule the Solver returns
+ /// continued off (eOff), the state i of t that holds its output p to the
+ /// end (eHold), or that of rollout() (eRollout); used is true if the run
+ /// has ended above it, which only the rounding can do, so that it is the
+ /// schedule the Solver returns
  struct Incumbent {
-  enum Kind { eNone , ePrevious , eOff , eHold };
+  enum Kind { eNone , ePrevious , eOff , eHold , eRollout };
   Kind kind = eNone;
   Index t = 0;
   std::size_t i = 0;
@@ -853,6 +872,32 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   bool used = false;
   };
  Incumbent f_inc;  ///< the incumbent of the last run [see run_DP()]
+
+ /// the schedule of rollout(), the incumbent eRollout, with the label and
+ /// the tag of the move of each on instant
+ std::vector< double > f_roll_P;
+ std::vector< bool > f_roll_U;
+ std::vector< Index > f_roll_L;
+ std::vector< int > f_roll_M;
+
+ /// a schedule from 0 by the cost-to-go of build_ramp_ctg()
+ /** Walks forward from the initial state through the moves, the
+  * shut-downs and the restarts of the labels [see on_moves(),
+  * shut_label(), start_labels()]: at each instant the unit is on if the
+  * least cost of the instant, the move included, plus the cost-to-go of
+  * the state it lands in (that of its label if f_lwctg has it,
+  * \f$ W^{on}_t \f$ otherwise), over the window of the move (of the
+  * start-up limit and the range of the label after a start-up, which pays
+  * its cost and tier), is not larger than the cost-to-go of being off at
+  * the end of the minimum down time, plus the shut-down cost, and at the
+  * output and with the move that attain it; the minimum up and down times,
+  * the shut-down limit and the fixings are kept. Writes the output, the
+  * commitment, the label and the tag of the move of each instant in
+  * \p rP, \p rU, \p rL and \p rM and returns true if it reaches the end
+  * of the horizon: the schedule is then feasible, and run_DP() prices it
+  * exactly, as it does the previous one. */
+ bool rollout( std::vector< double > & rP , std::vector< bool > & rU ,
+               std::vector< Index > & rL , std::vector< int > & rM ) const;
 
  /// f_lbsuf[ t ] is a lower bound on the cost of the instants after t of
  /// any schedule, f_hold[ t ] the quadratic cost of holding an output over

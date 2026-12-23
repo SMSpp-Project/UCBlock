@@ -1299,7 +1299,19 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     }
   }
 
- std::vector< PQFun > Won( std::size_t( n ) * NL );
+ // W^on_t( l ) only for the labels reachable at each instant from t0 on,
+ // in Won, widx[ t NL + l ] its position (NO_LABEL if l is not reachable
+ // at t, W^on_t( l ) being then empty)
+ std::vector< Index > widx( std::size_t( n ) * NL , NO_LABEL );
+ Index nw = 0;
+ for( std::size_t k = std::size_t( t0 ) * NL ; k < widx.size() ; ++k )
+  if( onr[ k ] )
+   widx[ k ] = nw++;
+ std::vector< PQFun > Won( nw );
+ PQFun none;
+ const auto W = [ & ]( std::size_t k ) -> PQFun & {
+  return( widx[ k ] == NO_LABEL ? none : Won[ widx[ k ] ] );
+  };
  std::vector< double > Woff( std::size_t( n ) * E , TUEDPINF );
  // W^off_t( e , l ) of the off layers [see su_layer_cost], entry l * E + e,
  // at t and at s, Woff[ t E + e ] being that of the layer 0; without
@@ -1311,7 +1323,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
  double mag = 0;   // a bound on the absolute values of all the terms
  for( Index l = 0 ; l < NL ; ++l )
   if( onr[ std::size_t( n - 1 ) * NL + l ] && can_on( n - 1 ) )
-   Won[ std::size_t( n - 1 ) * NL + l ].assign( 1 , { 0 , 0 , 0 ,
+   W( std::size_t( n - 1 ) * NL + l ).assign( 1 , { 0 , 0 , 0 ,
     min_power[ n - 1 ] , std::max( min_power[ n - 1 ] ,
                                    max_power[ n - 1 ] ) } );
  for( Index e = 0 ; e < E ; ++e )
@@ -1373,7 +1385,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     if( can_on( s ) ) {
      start_labels( s , e1 , ls );
      for( const auto & [ lab , rng ] : ls ) {
-      const PQFun & Ws = Won[ os + lab ];
+      const PQFun & Ws = W( os + lab );
       const double lo = std::max( double( min_power[ s ] ) , rng.first );
       const double hi = std::min( phs , rng.second );
       if( Ws.empty() || ( hi < lo - 1e-12 ) )
@@ -1427,7 +1439,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     mv.clear();
     on_moves( s , l , mv );
     for( const auto & m : mv ) {
-     const PQFun & Ws = Won[ os + m.lab ];
+     const PQFun & Ws = W( os + m.lab );
      if( Ws.empty() )
       continue;
      Am.clear();
@@ -1525,7 +1537,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     }
    if( A.size() > WCTG_PIECES )
     tangent_minorant( A );
-   Won[ o + l ] = std::move( A );
+   W( o + l ) = std::move( A );
    A = PQFun();
    }
   }
@@ -1536,6 +1548,8 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
  f_lwctg_eps = 8.0 * ( n + 1 ) * std::numeric_limits< double >::epsilon() *
                mag;
  f_lwctg = std::move( Won );
+ f_lwidx = std::move( widx );
+ f_lwnl = NL;
  f_lwctg_off = std::move( Woff );
  }
 
@@ -1550,6 +1564,7 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels ,
  const Index n = time_horizon;
  if( labels ) {
   f_lwctg.clear();
+  f_lwidx.clear();
   f_lwctg_off.clear();
   f_lwctg_eps = 0;
   }

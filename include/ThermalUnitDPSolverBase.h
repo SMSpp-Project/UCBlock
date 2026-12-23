@@ -243,6 +243,63 @@ class ThermalUnitDPSolverBase : public Solver
   }
 
 /*--------------------------------------------------------------------------*/
+ /// extends Solver::dbl_par_type_S with the parameter of the domination
+ enum dbl_par_type_TUDPSB {
+  dblDomEps = dblLastAlgPar ,  ///< the error the domination may make
+  /**< 0 (default): the domination of the on-states with labels removes a
+   * state only where another one is not larger, and the dynamic program is
+   * exact. \f$ \varepsilon > 0 \f$: at each instant of the
+   * \f$ T \f$ ones a state is also removed when another one is not larger
+   * than it plus \f$ \varepsilon / T \f$ [see prune_states()], and the
+   * value \f$ v \f$ of the schedule returned, which get_ub() gives, is at
+   * most \f$ z^* + \varepsilon \f$, with \f$ z^* \f$ the optimum:
+   * get_lb() gives \f$ v - \varepsilon m / T \f$, \f$ m \f$ being the
+   * instants at which a state has been so removed if the Solver counts them
+   * (ThermalUnitExtDPSolver), \f$ v - \varepsilon \f$ otherwise
+   * (ThermalUnitDPSolver, whose economic dispatches may come from the runs
+   * before). A negative value is 0. It only acts on the states that carry
+   * labels in ThermalUnitDPSolver, i.e., in its economic dispatches with
+   * labels. */
+  dblLastAlgParTUDPSB  ///< 1st allowed new double parameter for derived
+                       ///< classes
+  };
+
+ using Solver::set_par;  // keep the others visible
+
+ void set_par( idx_type par , double value ) override {
+  if( par == dblDomEps )
+   f_dom_eps = std::max( value , 0.0 );
+  else
+   Solver::set_par( par , value );
+  }
+
+ [[nodiscard]] double get_dbl_par( idx_type par ) const override {
+  if( par == dblDomEps )
+   return( f_dom_eps );
+  return( Solver::get_dbl_par( par ) );
+  }
+
+ [[nodiscard]] idx_type get_num_dbl_par( void ) const override {
+  return( Solver::get_num_dbl_par() + dblLastAlgParTUDPSB - dblLastAlgPar );
+  }
+
+ [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
+  return( par == dblDomEps ? 0.0 : Solver::get_dflt_dbl_par( par ) );
+  }
+
+ [[nodiscard]] idx_type dbl_par_str2idx( const std::string & name )
+  const override {
+  return( name == "dblDomEps" ? idx_type( dblDomEps )
+                              : Solver::dbl_par_str2idx( name ) );
+  }
+
+ [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
+  const override {
+  static const std::string name = "dblDomEps";
+  return( idx == dblDomEps ? name : Solver::dbl_par_idx2str( idx ) );
+  }
+
+/*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED PART OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -1066,7 +1123,40 @@ class ThermalUnitDPSolverBase : public Solver
   std::vector< std::size_t > dofs , dk;
   /// the left and right ends of the domain of each state
   std::vector< double > dl , dr;
+  /// whether each state may only be removed exactly [see prune_states()]
+  std::vector< char > prot;
   };
+
+ /// the answers of label_dominance() by the codes of the labels, kept from
+ /// a call of prune_states() to the next until the data are loaded again
+ /// [see label_dom_cache()]
+ struct LabelDomCache {
+  std::vector< signed char > table;  ///< NL x NL, -1 if not asked yet
+  unsigned long epoch{ 0 };          ///< the loading it is valid for
+  };
+
+ /// the most labels whose answers of label_dominance() are kept, for the
+ /// run in a LabelDomCache or for a call of prune_states(): a table of
+ /// LDOM_MAX x LDOM_MAX bytes, which fits in the cache of a core;
+ /// otherwise the answer is computed again, at the cost of two lookups of
+ /// decoded labels and a few comparisons
+ static constexpr Index LDOM_MAX = 512;
+
+ /// \p c ready for the current loading of the data and \p NL labels, or
+ /// nullptr (\p c emptied) if they are more than LDOM_MAX
+ std::vector< signed char > * label_dom_cache( LabelDomCache & c ,
+                                               Index NL ) const {
+  if( NL > LDOM_MAX ) {
+   std::vector< signed char >().swap( c.table );
+   return( nullptr );
+   }
+  if( ( c.epoch != f_load_epoch ) ||
+      ( c.table.size() != std::size_t( NL ) * NL ) ) {
+   c.table.assign( std::size_t( NL ) * NL , -1 );
+   c.epoch = f_load_epoch;
+   }
+  return( & c.table );
+  }
 
  /// the counters of prune_states()
  struct PruneCount {
@@ -1074,6 +1164,7 @@ class ThermalUnitDPSolverBase : public Solver
   unsigned long long dominated = 0;  ///< the states removed
   unsigned long long trimmed = 0;    ///< the domains trimmed
   unsigned long long split = 0;      ///< the states added by the trimming
+  unsigned long long slack = 0;      ///< the states removed within slack
   };
 
  /// the domination of the on-states of an instant
@@ -1103,11 +1194,27 @@ class ThermalUnitDPSolverBase : public Solver
   * \f$ i \f$ is trimmed. The label of state \f$ i \f$ is \p lab_of( i );
   * how a label dominates another one is asked once for each pair, the
   * answers being kept in \p gcache, by the codes of the labels (\p NL of
-  * them), if it is not nullptr, and otherwise in \p ws for the call. A pair
+  * them), if it is not nullptr [see label_dom_cache()], and otherwise in
+  * \p ws for the call, if there are at most LDOM_MAX of them. A pair
   * \f$ ( j , i ) \f$ for which \p settled( j , i ) is true is not compared:
   * the caller knows that \f$ j \f$ neither removes nor trims \f$ i \f$
   * (e.g., because their predecessors did not either, and the same function
-  * has been added to both). The caller compacts its lists by \p ws.keep. */
+  * has been added to both). The caller compacts its lists by \p ws.keep.
+  *
+  * With \p slack \f$ \sigma > 0 \f$ a state \f$ i \f$ is also removed
+  * when no state removes it as above and some \f$ j \f$ is not larger than
+  * \f$ i \f$ plus \f$ \sigma \f$ (on its domain, or at its point), and
+  * \f$ j \f$ is then protected: a protected state is only removed as
+  * above, and the state that removes it or trims it is protected in turn,
+  * as are the states that its trimming adds. Hence the states removed
+  * within \f$ \sigma \f$ (counted in \p cnt.slack) cost at most
+  * \f$ \sigma \f$ at the instant: a schedule through a removed state
+  * \f$ i \f$ has the same completions from the state that removes it,
+  * whose value is not larger, from it to the next one and so on, and in this
+  * chain of states, each alive when it removes the one before, one step at
+  * most is within \f$ \sigma \f$, every step after it being from a
+  * protected state, until a state that is kept. With \p slack 0 nothing of
+  * this is done. */
 
  template< class LabOf , class Gate , class Split , class Shrink ,
            class Settled = bool ( * )( std::size_t , std::size_t ) >
@@ -1115,12 +1222,22 @@ class ThermalUnitDPSolverBase : public Solver
                     LabOf lab_of , Gate gate ,
                     Split split , Shrink shrink , PruneScratch & ws ,
                     std::vector< signed char > * gcache , Index NL ,
-                    double domeps , double off2 , PruneCount & cnt ,
+                    double domeps , double off2 , double slack ,
+                    PruneCount & cnt ,
                     Settled settled = []( std::size_t , std::size_t ) {
                      return( false ); } ) {
   const bool trim = trim_domination();
   ws.keep.assign( F.size() , 1 );
   auto & keep = ws.keep;
+  // the protected states, if a state may be removed within the slack
+  const bool eps = ( slack > 0 );
+  if( eps )
+   ws.prot.assign( F.size() , 0 );
+  // j removes or trims i: j is protected if i is
+  const auto inherit = [ & ]( std::size_t j , std::size_t i ) {
+   if( eps && ws.prot[ i ] )
+    ws.prot[ j ] = 1;
+   };
   ws.labs.clear();
   for( std::size_t i = 0 ; i < F.size() ; ++i )
    ws.labs.push_back( lab_of( i ) );
@@ -1136,7 +1253,7 @@ class ThermalUnitDPSolverBase : public Solver
   // if there are not too many labels, and otherwise for the call, by their
   // indices (if there are not too many of them either)
   const bool glob = ( gcache != nullptr ) && ( ! gcache->empty() );
-  const bool cache = glob || ( K <= 2048 );
+  const bool cache = glob || ( K <= LDOM_MAX );
   if( ! glob )
    ws.ldom.assign( cache ? K * K : 0 , -1 );
   if( ws.members.size() < K )
@@ -1299,15 +1416,28 @@ class ThermalUnitDPSolverBase : public Solver
    // not depend on their order; only those whose domain contains that of i
    // can. This is all the domination does without trimming
    if( ! point ) {
+    // the first j that removes i within the slack, if none removes it
+    std::size_t se = n0 + F.size();
     for( const std::size_t j : ws.cand ) {
      if( ( ! contains( j , i ) ) || ( ! gate( j , i ) ) || settled( j , i ) )
       continue;
      ++cnt.pairs;
      if( is_dominated_by( F[ i ] , F[ j ] , domeps - off_of( j , i ) ) ) {
+      inherit( j , i );
       kill( i );
       ++cnt.dominated;
       break;
       }
+     if( eps && ( se == n0 + F.size() ) && ( ! ws.prot[ i ] ) &&
+         is_dominated_by( F[ i ] , F[ j ] ,
+                          domeps + slack - off_of( j , i ) ) )
+      se = j;
+     }
+    if( keep[ i ] && ( se < n0 + F.size() ) ) {
+     ws.prot[ se ] = 1;
+     kill( i );
+     ++cnt.dominated;
+     ++cnt.slack;
      }
     if( ( ! keep[ i ] ) || ( ! trim ) )
      continue;
@@ -1338,17 +1468,37 @@ class ThermalUnitDPSolverBase : public Solver
     if( point ) {
      if( is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ||
          ( eval( F[ j ] , xi ) + off <= fi ) ) {
+      inherit( j , i );
       kill( i );
       ++cnt.dominated;
       break;
       }
+     if( eps && ( ! ws.prot[ i ] ) &&
+         ( is_dominated_by( F[ i ] , F[ j ] , domeps + slack - off ) ||
+           ( eval( F[ j ] , xi ) + off <= fi + slack ) ) ) {
+      ws.prot[ j ] = 1;
+      kill( i );
+      ++cnt.dominated;
+      ++cnt.slack;
+      break;
+      }
      continue;
      }
-    if( ( cut || ( j >= n_old ) ) && contains( j , i ) &&
-        is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ) {
-     kill( i );
-     ++cnt.dominated;
-     break;
+    if( ( cut || ( j >= n_old ) ) && contains( j , i ) ) {
+     if( is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ) {
+      inherit( j , i );
+      kill( i );
+      ++cnt.dominated;
+      break;
+      }
+     if( eps && ( ! ws.prot[ i ] ) &&
+         is_dominated_by( F[ i ] , F[ j ] , domeps + slack - off ) ) {
+      ws.prot[ j ] = 1;
+      kill( i );
+      ++cnt.dominated;
+      ++cnt.slack;
+      break;
+      }
      }
     if( ! trim )
      continue;
@@ -1385,6 +1535,7 @@ class ThermalUnitDPSolverBase : public Solver
      }
     if( ri > from + narrow( from , ri ) )
      ws.rest.emplace_back( from , ri );
+    inherit( j , i );
     if( ws.rest.empty() ) {       // dominated on the whole domain
      kill( i );
      ++cnt.dominated;
@@ -1406,6 +1557,8 @@ class ThermalUnitDPSolverBase : public Solver
      F.push_back( std::move( Fr ) );
      split( i , vp );
      keep.push_back( 1 );
+     if( eps )
+      ws.prot.push_back( ws.prot[ i ] );
      ws.lid.push_back( ws.lid[ i ] );
      ws.members[ ws.lid[ i ] ].push_back( F.size() - 1 );
      ++cnt.split;
@@ -1569,6 +1722,15 @@ class ThermalUnitDPSolverBase : public Solver
   * nodes). */
  void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 ,
                       bool layers = false );
+
+ /// \f$ W^{on}_t( \ell ) \f$ of build_ramp_ctg() with the labels, empty
+ /// if \p lab is not reachable at \p t [see f_lwctg]; only if it has been
+ /// computed, i.e., f_lwidx is not empty
+ const PQFun & label_ctg( Index t , Index lab ) const {
+  static const PQFun none;
+  const Index k = f_lwidx[ std::size_t( t ) * f_lwnl + lab ];
+  return( k == NO_LABEL ? none : f_lwctg[ k ] );
+  }
 
  /// the last instant of the minimum down time of a shut-down at t + 1
  /** The instant \f$ k = \min\{ t + \tau^- , T - 1 \} \f$ (with
@@ -1760,6 +1922,13 @@ class ThermalUnitDPSolverBase : public Solver
  // ---- data loaded from the ThermalUnitBlock --------------------------- //
 
  Index time_horizon;          ///< time horizon
+ double f_dom_eps = 0;        ///< dblDomEps
+
+ /// the error that the domination may make at each instant [see dblDomEps]
+ double dom_slack( void ) const {
+  return( ( f_dom_eps > 0 ) && ( time_horizon > 0 ) ?
+          f_dom_eps / time_horizon : 0.0 );
+  }
  int init_up_down_time;       ///< initial up/down time (can be < 0)
  Index min_up_time;           ///< minimum up time
  Index min_down_time;         ///< minimum down time
@@ -1859,11 +2028,15 @@ class ThermalUnitDPSolverBase : public Solver
  /// bound on the rounding of the \f$ W_t \f$ [see build_ramp_ctg()]
  double f_wctg_eps{ 0 };
 
- /// the cost-to-go of build_ramp_ctg() with the labels: f_lwctg[ t NL + l ]
- /// is \f$ W^{on}_t( l ) \f$, NL = on_labels(), empty for the labels that
- /// are not reached or have no completion, and f_lwctg_off[ t E + e ] is
+ /// the cost-to-go of build_ramp_ctg() with the labels: label_ctg( t , l )
+ /// is \f$ W^{on}_t( l ) \f$, empty for the labels that are not reached or
+ /// have no completion, kept in f_lwctg for the labels reachable at each
+ /// instant only, f_lwidx[ t NL + l ] its position there (NO_LABEL if l is
+ /// not reachable at t), NL = on_labels(); f_lwctg_off[ t E + e ] is
  /// \f$ W^{off}_t( e ) \f$, E = off_labels(), the label e entering t
  std::vector< PQFun > f_lwctg;
+ std::vector< Index > f_lwidx;  ///< empty if not computed
+ Index f_lwnl{ 1 };             ///< the NL of f_lwidx
  std::vector< double > f_lwctg_off;
  double f_lwctg_eps{ 0 };     ///< bound on their rounding
 

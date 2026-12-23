@@ -22,7 +22,7 @@ add_executable(${modName}_unit_test test.cpp test_power_limits.cpp)
 # test.cpp and test_power_limits.cpp read their configuration files (the
 # BlockConfig of the formulations, TUBCfg-*.txt, NUBCfg-*.txt, ACBCfg-*.txt
 # and PFBCfg.txt, the BlockSolverConfig LPCmp*.txt and TUDPBSCfg.txt with
-# its ComputeConfig TUDPCfg-*.txt and TUEDPCfg-vanilla.txt, the ComputeConfig
+# its ComputeConfig TUDPCfg-*.txt and TUEDPCfg-*.txt, the ComputeConfig
 # NUDPCfg-*.txt of the variants of NuclearUnitDPSolver, and the
 # Configuration of the Solution *SolCfg-*.txt) from the source directory
 target_compile_definitions(${modName}_unit_test PRIVATE

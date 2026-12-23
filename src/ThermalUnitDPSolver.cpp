@@ -354,6 +354,10 @@ int ThermalUnitDPSolver::compute( bool changedvars )
    price_arcs();
  const bool bounded = f_bound_prune;
  f_lazy = ( ! bounded ) && f_labelled;
+ // the economic dispatches with labels that this run solves may make the
+ // error of dblDomEps [see get_lb()]
+ if( f_labelled && solved )
+  f_eps_seen = std::max( f_eps_seen , f_dom_eps );
  if( bounded || f_lazy ) {
   if( stage < path_OK ) {
    if( f_lazy )
@@ -1565,7 +1569,6 @@ void ThermalUnitDPSolver::build_bounds( void )
  if( f_labelled )
   build_ramp_ctg( K >= 16 ? K : 0 , true , 0 , true );
  const bool lw = f_labelled && ( ! f_lwctg_off.empty() );
- const Index NL = std::max( on_labels() , Index( 1 ) );
  const Index dn = std::max( min_down_time , Index( 1 ) );
  for( Index i = T ; i-- > 0 ; ) {
   // off since i, the unit stays off up to r = i + tau^- - 1 (no arc
@@ -1615,7 +1618,7 @@ void ThermalUnitDPSolver::build_bounds( void )
    const auto & nd = v_on_nodes[ q ];
    if( ! lw )
     continue;
-   const PQFun & Wl = f_lwctg[ std::size_t( i ) * NL + nd.elab ];
+   const PQFun & Wl = label_ctg( i , nd.elab );
    if( Wl.empty() )
     continue;
    const double l2 = std::max( double( min_power[ i ] ) , nd.lo );
@@ -2220,6 +2223,7 @@ void ThermalUnitDPSolver::load_parameters( void )
  U_lab.assign( time_horizon , 0 );
  U_move.assign( time_horizon , -1 );
  stage = start;
+ f_eps_seen = 0;
 
  }  // end( ThermalUnitDPSolver::load_parameters )
 
@@ -3239,24 +3243,19 @@ void ThermalUnitDPSolver::LabelledEDSolver::prune( Index k )
  if( f_nF.size() < 2 )
   return;
  PruneCount cnt;
- // the answers of label_dominates() are kept for all the sweeps of this
+ // the answers of label_dominance() are kept for all the sweeps of this
  // solver until the parameters are loaded again, if there are not too many
  // labels
  const Index NL = S->on_labels();
- const bool glob = ( NL <= 4096 );
- if( glob && ( ( f_ldom_epoch != S->f_load_epoch ) ||
-               ( f_ldom.size() != std::size_t( NL ) * NL ) ) ) {
-  f_ldom.assign( std::size_t( NL ) * NL , -1 );
-  f_ldom_epoch = S->f_load_epoch;
-  }
+ auto * gc = S->label_dom_cache( f_ldom , NL );
  S->prune_states( f_scr , f_nF ,
 		  [ & ]( std::size_t i ) { return( f_nS[ i ].mv.lab ); } ,
 		  []( std::size_t , std::size_t ) { return( true ); } ,
 		  [ & ]( std::size_t i , std::pair< double , double > ) {
 		   f_nS.push_back( f_nS[ i ] ); } ,
 		  []( std::size_t , std::pair< double , double > ) {} ,
-		  f_ws , glob ? & f_ldom : nullptr , NL , 0.0 ,
-		  S->label_offset( k ) , cnt );
+		  f_ws , gc , NL , 0.0 ,
+		  S->label_offset( k ) , S->dom_slack() , cnt );
 
  const auto & keep = f_ws.keep;
  std::size_t m = 0;

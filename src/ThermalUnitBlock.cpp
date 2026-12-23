@@ -55,30 +55,6 @@ using namespace SMSpp_di_unipi_it;
 /*------------------------------- FUNCTIONS --------------------------------*/
 /*--------------------------------------------------------------------------*/
 
-template< typename T >
-static bool identical( std::vector< T > & vec , const Block::Subset sbst ,
-                       std::span< const T > values ) {
- // returns true if the sub-vector of vec[] corresponding to the indices
- // in sbst is identical to values
- for( Block::Index h = 0 ; h < sbst.size() ; ++h )
-  if( vec[ sbst[ h ] ] != values[ h ] )
-   return( false );
- return( true );
-}
-
-/*--------------------------------------------------------------------------*/
-
-template< typename T >
-static void assign( std::vector< T > & vec , const Block::Subset sbst ,
-                    std::span< const T > values ) {
- // assign to the sub-vector of vec[] corresponding to the indices in sbst
- // the values in values
- for( Block::Index h = 0 ; h < sbst.size() ; ++h )
-  vec[ sbst[ h ] ] = values[ h ];
-}
-
-/*--------------------------------------------------------------------------*/
-
 Block::Subset subset_add( const Block::Subset & sbst , Block::Index dlt ) {
  Block::Subset ret = sbst;
  for( auto & t : ret )
@@ -7639,10 +7615,12 @@ void ThermalUnitBlock::set_min_up_down_time( Index min_up_time ,
                            "Variable have been generated already, and the "
                            "minimum times decide how many there are" ) );
 
- f_MinUpTime = clamp_min_time( min_up_time , f_time_horizon ,
-                               f_InitUpDownTime , true );
- f_MinDownTime = clamp_min_time( min_down_time , f_time_horizon ,
-                                 f_InitUpDownTime , false );
+ if( not_dry_run( issuePMod ) ) {
+  f_MinUpTime = clamp_min_time( min_up_time , f_time_horizon ,
+                                f_InitUpDownTime , true );
+  f_MinDownTime = clamp_min_time( min_down_time , f_time_horizon ,
+                                  f_InitUpDownTime , false );
+  }
 
  if( issue_pmod( issuePMod , ThermalUnitBlockMod::changes_of(
                  ThermalUnitBlockMod::eSetInitUD ) ) )

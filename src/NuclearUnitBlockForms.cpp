@@ -766,14 +766,12 @@ void NuclearUnitBlock::build_compact_rows( void )
 
  // the stability after a start-up- - - - - - - - - - - - - - - - - - - - -
  // a turn-on row on the start-ups of the last min{ tau^v , tau^+ } instants
- // (the unit is on throughout them), and, if tau^v > tau^+, cliques on
- // the start-ups of windows of tau^+ + tau^- instants, which hold at most
- // one, back to t - tau^v + 1: if tau^v > tau^+ + tau^-, every such window
- // in [ t - tau^v + 1 , t ], which are the maximal cliques, otherwise the
- // one of all of it; with StartUpStabSingle, the rows of single instants
+ // (the unit is on throughout them), and, if tau^v > tau^+, the rows that
+ // go back to t - tau^v on the commitment and the shut-downs, which with
+ // the former describe the stability exactly; with StartUpStabSingle, the
+ // rows of single instants
  if( Bv >= 2 ) {
   const int tp = int( std::max( f_MinUpTime , Index( 1 ) ) );
-  const int tm = int( std::max( f_MinDownTime , Index( 1 ) ) );
   StagedRows g;
   for( int t = it0 ; t < iT ; ++t ) {
    const int h0 = std::max( it0 , t - Bv + 1 );
@@ -787,16 +785,15 @@ void NuclearUnitBlock::build_compact_rows( void )
    for( int h = h1 ; h <= t ; ++h )
     e.add( v( h ) );
    row( g , std::move( e ) , -INF , 0 );
-   // the clique of b = t is (62) without the ends, hence not written with
-   // CoupledStab
-   const bool c62 = f_coupled_stab && ( ! f4 ) && ( t >= 1 );
-   // the windows that end at b, down to the first one that h0 does not cut
-   const int bl = std::min( t , h0 + tp + tm - 1 );
-   for( int b = c62 ? t - 1 : t ; ( Bv > tp ) && ( b >= bl ) ; --b ) {
-    Ex c = m( t );
-    for( int h = std::max( h0 , b - tp - tm + 1 ) ; h <= b ; ++h )
-     c.add( v( h ) );
-    row( g , std::move( c ) , -INF , 1 );
+   // further back: a step at t means the unit on throughout
+   // [ t - tau^v , t ], hence on at j with no shut-down in ( j , t ], and
+   // otherwise the tau^+ instants after j hold at most one shut-down, which
+   // needs the unit on at j
+   for( int j = std::max( t - Bv , -1 ) ; j < t - tp ; ++j ) {
+    Ex c = m( t ) - u( j );
+    for( int k = j + 1 ; k <= std::min( t , j + tp ) ; ++k )
+     c.add( w( k ) );
+    row( g , std::move( c ) , -INF , 0 );
     }
    }
   add_form_rows( std::move( g ) , "StartUpTurnOn_Nuclear" );
@@ -883,6 +880,7 @@ void NuclearUnitBlock::build_compact_rows( void )
  else {
   StagedRows ge;
   StagedRows gb;
+  StagedRows gl;
   for( int t = 0 ; t < iT ; ++t ) {
    const double Du = v_DeltaRampUp[ t ] , Dd = v_DeltaRampDown[ t ];
    Ex e = p( t ) - p( t - 1 );
@@ -926,9 +924,60 @@ void NuclearUnitBlock::build_compact_rows( void )
                get_operational_max_power( t ) * ( u( t ) - v( t ) ) ,
           -INF , 0 );
     }
+
+   // the output before the move, by the cases of t: in each case the
+   // range of p_t and the window of the move bound p_{t-1}, whence the
+   // convex hull of the disjunction in ( p_{t-1} , cases ) by the lemma of
+   // Balas, the start-up and the off case with p_{t-1} = 0
+   const double up = get_operational_max_power( t );
+   const double lp = get_operational_min_power( t );
+   const double up1 = t ? get_operational_max_power( t - 1 )
+                        : power_before();
+   const double lp1 = t ? get_operational_min_power( t - 1 )
+                        : power_before();
+   auto ub = [ & ]( double b ) { return( std::min( up1 , b ) ); };
+   auto lb = [ & ]( double a ) { return( std::max( lp1 , a ) ); };
+   const double mru = v_modulation_ramp_up[ t ];
+   const double mrd = v_modulation_ramp_down[ t ];
+   const Ex fu = md( 0 , t ) - f( 0 , t + 1 );
+   Ex hi = p( t - 1 ) - ub( up + mrd ) * st - ub( up - Du ) * fu -
+           ub( up ) * f( 0 , t + 1 );
+   Ex lo = p( t - 1 ) - lb( lp - mru ) * st - lb( lp - Du ) * fu -
+           lb( lp - Du ) * f( 0 , t + 1 );
+   if( t >= it0 ) {
+    hi.add( w( t ) , - ( t ? v_ShutDownLimit[ t ]
+                           : std::min( v_ShutDownLimit[ 0 ] ,
+                                       power_before() ) ) );
+    lo.add( w( t ) , - lp1 );
+    }
+   if( const int k = split[ t ] ; k < 0 ) {
+    hi.add( md( 1 , t ) , - ub( up + Dd ) );
+    lo.add( md( 1 , t ) - f( 1 , t + 1 ) , - lb( lp + Dd ) );
+    lo.add( f( 1 , t + 1 ) , - lb( lp ) );
+    }
+   else {
+    // the threshold within [ P^mn_t , P^mx_t ], as in the landing
+    const double pd = std::min( std::max( v_deep_threshold[ t ] , lp ) ,
+                                up );
+    const double dg = v_deep_gradient[ t ];
+    ColVariable * phd = & v_full_deep[ k ];
+    ColVariable * phn = & v_full_nodeep[ k ];
+    ColVariable * gd = & v_last_deep[ k ];
+    ColVariable * gh = & v_last_high[ k ];
+    ColVariable * gs = & v_last_small[ k ];
+    hi.add( phd , - ub( pd + Dd ) ).add( gd , - ub( pd + Dd ) ).add(
+            phn , - ub( up + Dd ) ).add( gh , - ub( up + Dd ) ).add(
+            gs , - ub( up + dg ) );
+    lo.add( phd , - lb( lp + Dd ) ).add( phn , - lb( pd + Dd ) ).add(
+            gd , - lb( lp + dg ) ).add( gh , - lb( pd + dg ) ).add(
+            gs , - lb( lp ) );
+    }
+   row( gl , std::move( hi ) , -INF , 0 );
+   row( gl , std::move( lo ) , 0 , INF );
    }
   add_form_rows( std::move( ge ) , "ModulationMove_Nuclear" );
   add_form_rows( std::move( gb ) , "ModulationCases_Nuclear" );
+  add_form_rows( std::move( gl ) , "ModulationBefore_Nuclear" );
   }
 
  // the reach of the output from a start-up and towards a shut-down - - - -
@@ -998,9 +1047,11 @@ void NuclearUnitBlock::build_compact_rows( void )
      }
     const double Dd = v_DeltaRampDown[ t ];
     const double dg = v_deep_gradient[ t ];
-    const double pd = v_deep_threshold[ t ];
     const double lp = get_operational_min_power( t );
     const double up = get_operational_max_power( t );
+    // the threshold within [ P^mn_t , P^mx_t ], so that the rows of the
+    // landing are never weaker than those of the box
+    const double pd = std::min( std::max( v_deep_threshold[ t ] , lp ) , up );
     ColVariable * phd = & v_full_deep[ k ];
     ColVariable * phn = & v_full_nodeep[ k ];
     ColVariable * gd = & v_last_deep[ k ];
