@@ -1,2 +1,6 @@
 *.py text eol=lf
 VERSION.txt export-subst
+
+# the MATPOWER and PGLib-OPF cases read by tools/mathpower2netCDF are data,
+# left out of the language statistics
+tools/mathpower2netCDF/**/*.m linguist-vendored
