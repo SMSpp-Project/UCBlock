@@ -315,6 +315,17 @@ class ThermalUnitBlock : public UnitBlock
  /// ignore it [see the class documentation]
  static constexpr int SUTypes = 1 << 23;
 
+ /// bit 24 of the formulation int, that makes the DP formulation restricted
+ /** The formulation begins with the arcs of two paths of the graph, that
+  * of the minimum commitment and that of the unit always on, and
+  * generate_dynamic_variables() adds those of the paths of the schedules
+  * it is given, with their powers and their rows. The bit is not kept in
+  * AR; it requires the DP formulation and a unit without start-up tiers
+  * (and, in a NuclearUnitBlock, none of the rows of the runs, see
+  * RunReach). It is the first bit above those that NuclearUnitBlock (8 to
+  * 22) and SUTypes (23) read in the same int, which leaves it free. */
+ static constexpr int DPRestr = 1 << 24;
+
  /// the "three binaries" (3bin) formulation is used
  static constexpr unsigned char tbinForm = 0;
 
@@ -636,8 +647,19 @@ class ThermalUnitBlock : public UnitBlock
   * active power, which tightens the continuous relaxation and does not
   * change the optimum; the bit 8388608 (SUTypes) gives the start-up tiers
   * of the 3bin and T formulations by the start-up type indicators instead
-  * of the matching variables, and the other formulations ignore it. The
-  * rows of each formulation are given in generate_abstract_constraints().
+  * of the matching variables, and the other formulations ignore it; the
+  * bit 16777216 (DPRestr), allowed only with the DP formulation and for a
+  * unit without start-up tiers (an exception is thrown otherwise), makes
+  * the DP formulation restricted: its arc variables \f$ y_\pm^{hk} \f$,
+  * the powers \f$ p_t^{hk} \f$, with PCuts the \f$ z_t^{hk} \f$, and the
+  * rows of each run are dynamic, only
+  * the arcs of the path of the minimum commitment and of that of the unit
+  * always on are there at first (those of runs that no power satisfies left
+  * out, and a path by the first run out of the source that some power
+  * satisfies added if none of theirs is, so that the restricted
+  * formulation is feasible whenever the DP one is), and
+  * generate_dynamic_variables() adds the others. The rows of
+  * each formulation are given in generate_abstract_constraints().
   *
   * Let \f$ \tau_0 \f$, \f$ \tau^+ \f$ and \f$ \tau^- \f$ be InitUpDownTime,
   * MinUpTime and MinDownTime (see deserialize()). The first instant
@@ -1335,6 +1357,29 @@ class ThermalUnitBlock : public UnitBlock
   * (31) and (32) (at \f$ t = 0 \f$ thanks to the cap \f$ \min\{ P^{sd}_0 ,
   * p_{-1} \} \f$ of (13)).
   *
+  * <b>Reserves in the DP formulation.</b> If the reserve variables exist,
+  * every run \f$ (h,k) \f$ has at each instant \f$ t \f$ of it its own
+  * reserves \f$ p^{pr,hk}_t \f$ and \f$ p^{sc,hk}_t \f$ ("pr_h_k_thermal",
+  * "sc_h_k_thermal"), linked to those of the unit by
+  * \f$ p^{pr}_t = \sum_{ (h,k) } p^{pr,hk}_t \f$ and \f$ p^{sc}_t =
+  * \sum_{ (h,k) } p^{sc,hk}_t \f$ ("Eq_Reserve_Const_Thermal", the rows of
+  * the primary reserve first), and bound by \f$ p^{pr,hk}_t \leq
+  * \rho^{pr}_t p^{hk}_t \f$ and \f$ p^{sc,hk}_t \leq \rho^{sc}_t p^{hk}_t
+  * \f$ ("PrimaryRho_DP_Thermal", "SecondaryRho_DP_Thermal"); with
+  * \f$ r^{hk}_t = p^{pr,hk}_t + p^{sc,hk}_t \f$, the minimum power rows of
+  * the runs are written on \f$ p^{hk}_t - r^{hk}_t \f$, and their maximum
+  * power and ramp rows on \f$ p^{hk}_t + r^{hk}_t \f$, the power at
+  * \f$ t - 1 \f$ of the ramp rows being left as it is. For a given run
+  * these rows are (28)-(32) restricted to it, (31) and (32) at its first
+  * instant being implied by (30) and by (29), respectively, since
+  * \f$ P^{mx}_t \f$ and \f$ P^{mn}_t \f$ are nonnegative; hence the
+  * integer points are the same, while the continuous relaxation is the
+  * convex hull of the schedules, as without reserves. The rows (28)-(32),
+  * which bind only \f$ p^{ac}_t \f$, \f$ u_t \f$, \f$ v_t \f$ and
+  * \f$ w_t \f$, would leave a weaker relaxation, in which the reserve of
+  * an instant is lent by a run other than the one that has the power; they
+  * are still written, the rows of the runs implying them.
+  *
   * <b>Perspective reformulation</b> ("Init_PC_Const_Thermal",
   * "Max_SUSD_PC_Const_Thermal", "Eq_PC_Const_Thermal"), with PCuts. For
   * \f$ P \in \{ P^{mn}_t , P^{mx}_t \} \f$ the two tangent cuts of the
@@ -1466,6 +1511,25 @@ class ThermalUnitBlock : public UnitBlock
  void generate_dynamic_constraints( Configuration * dycc = nullptr ) override;
 
 /*--------------------------------------------------------------------------*/
+ /// adds the arcs of the path of the current schedule
+ /** In the restricted DP formulation [see DPRestr], adds the arcs of the
+  * path of the current commitment \f$ u \f$ that are not there yet, each
+  * with its variable \f$ y_\pm^{hk} \f$, the powers \f$ p_t^{hk} \f$ of an
+  * on-arc (and with PCuts its \f$ z_t^{hk} \f$) and their rows, and then
+  * writes the path [see
+  * set_path_solution()]; nothing is added if \f$ u \f$ is fractional or is
+  * not a path of the graph. It does nothing in any other formulation.
+  *
+  * \p dyvv, or f_BlockConfig->f_dynamic_variables_Configuration if it is
+  * nullptr, is either nullptr or a SimpleConfiguration< int >, whose only
+  * value allowed is 0, the path of the schedule.
+  *
+  * Arcs are never removed: one whose run the data later make infeasible is
+  * fixed to 0 by its rows [see update_rows()]. */
+
+ void generate_dynamic_variables( Configuration * dyvv = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
  /// generate the objective of the ThermalUnitBlock
  /** Generates the Objective of the ThermalUnitBlock, a DQuadFunction to be
   * minimized, which in the notation of generate_abstract_variables() is
@@ -1514,7 +1578,9 @@ class ThermalUnitBlock : public UnitBlock
   * formulations have the same Objective, with one exception: with PCuts the
   * quadratic term \f$ a_t ( p^{ac}_t )^2 \f$ is replaced by \f$ a_t z_t \f$
   * in the 3bin, T and pt formulations, by
-  * \f$ a_t \sum_{ (h,k) } z^{hk}_t \f$ in the DP one,
+  * \f$ a_t \sum_{ (h,k) } z^{hk}_t \f$ in the DP one (\f$ a_t z_t \f$ in
+  * the restricted DP one, \f$ z_t = \sum_{ (h,k) } z^{hk}_t \f$ being a
+  * row, so that a new arc changes the rows and not the Objective),
   * \f$ a_t \sum_{ h } z^h_t \f$ in the SU one,
   * \f$ a_t \sum_{ k } \tilde{z}^k_t \f$ in the SD one and
   * \f$ a_t \vartheta_t \f$ in the SUSD one (see
@@ -2364,7 +2430,8 @@ class ThermalUnitBlock : public UnitBlock
 
 /*--------------------------------------------------------------------------*/
  /// returns the vector of commitment_plus variables (DP / SU / SD / pt /
- /// SUSD formulations), or nullptr if not defined
+ /// SUSD formulations), or nullptr if not defined, as in the restricted DP
+ /// formulation, whose arc variables are dynamic [see get_dp_y()]
 
  ColVariable * get_commitment_plus( void ) {
   if( v_commitment_plus.empty() )
@@ -2389,6 +2456,31 @@ class ThermalUnitBlock : public UnitBlock
  const std::vector< std::pair< Index , Index > > & get_Y_plus( void ) const {
   return( v_Y_plus );
   }
+
+/*--------------------------------------------------------------------------*/
+ /// returns the vector of (h, k) index pairs of the y^- commitment
+ /// variables for the DP, pt, SU, SD and SUSD formulations
+
+ const std::vector< std::pair< Index , Index > > & get_Y_minus( void ) const {
+  return( v_Y_minus );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// returns the variable y^+ of the \p i-th arc of get_Y_plus() in the DP
+ /// formulation, restricted or not
+
+ ColVariable * get_dp_y( Index i ) { return( v_dp_y[ i ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// returns the variable y^- of the \p i-th arc of get_Y_minus() in the DP
+ /// formulation, restricted or not
+
+ ColVariable * get_dp_ym( Index i ) { return( v_dp_ym[ i ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// returns true iff the DP formulation is restricted [see DPRestr]
+
+ bool is_dp_restricted( void ) const { return( f_dp_restricted ); }
 
 /*--------------------------------------------------------------------------*/
  /// returns the formulation code currently in use; the value is one of
@@ -3106,22 +3198,46 @@ class ThermalUnitBlock : public UnitBlock
 /*--------------------------------------------------------------------------*/
  /// the arc variable \f$ y_+^{hk} \f$ of the \p i-th run of v_Y_plus
 
- ColVariable * dp_y( Index i ) { return( & v_commitment_plus[ i ] ); }
+ ColVariable * dp_y( Index i ) { return( v_dp_y[ i ] ); }
 
 /*--------------------------------------------------------------------------*/
  /// the arc variable \f$ y_-^{hk} \f$ of the \p i-th off-run of v_Y_minus
 
- ColVariable * dp_ym( Index i ) { return( & v_commitment_minus[ i ] ); }
+ ColVariable * dp_ym( Index i ) { return( v_dp_ym[ i ] ); }
 
 /*--------------------------------------------------------------------------*/
  /// the power variable \f$ p_t^{hk} \f$ of the \p j-th entry of v_P_h_k
 
- ColVariable * dp_p( Index j ) { return( & v_active_power_h_k[ j ] ); }
+ ColVariable * dp_p( Index j ) { return( v_dp_p[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the primary reserve \f$ p^{pr,hk}_t \f$ of the \p j-th entry of
+ /// v_P_h_k, if the unit has it
+
+ ColVariable * dp_pr( Index j ) { return( v_dp_pr[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the secondary reserve \f$ p^{sc,hk}_t \f$ of the \p j-th entry of
+ /// v_P_h_k, if the unit has it
+
+ ColVariable * dp_sr( Index j ) { return( v_dp_sr[ j ] ); }
 
 /*--------------------------------------------------------------------------*/
  /// the variable \f$ z_t^{hk} \f$ of the \p j-th entry of v_Z_h_k
 
- ColVariable * dp_z( Index j ) { return( & v_cut_h_k[ j ] ); }
+ ColVariable * dp_z( Index j ) { return( v_dp_z[ j ] ); }
+
+/*--------------------------------------------------------------------------*/
+ /// whether the variables of the perspective cuts in the Objective are
+ /// those of the instants, \f$ z_t \f$, rather than those of the arcs
+ /** True in the 3bin, T, pt and SUSD formulations and in the restricted DP
+  * one, false in the DP, SU and SD ones [see generate_objective()]. */
+
+ bool cut_by_time( void ) const {
+  const auto form = AR & FormMsk;
+  return( ( form == tbinForm ) || ( form == TForm ) || ( form == ptForm ) ||
+          ( form == SUSDForm ) || ( ( form == DPForm ) && f_dp_restricted ) );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// the position in v_P_h_k of the instant \p t of the \p i-th run of
@@ -3144,16 +3260,27 @@ class ThermalUnitBlock : public UnitBlock
  bool dp_has_ramp_row( Index j ) const;
 
 /*--------------------------------------------------------------------------*/
+ /// the key { h , k , t } of the row of the instant \p t of the \p i-th
+ /// run of v_Y_plus in a dynamic group of the restricted DP formulation
+
+ std::vector< int > dp_key( Index i , Index t ) const {
+  return( std::vector< int >{ int( v_Y_plus[ i ].first ) ,
+                              int( v_Y_plus[ i ].second ) , int( t ) } );
+  }
+
+/*--------------------------------------------------------------------------*/
  /// the rows of the minimum power of the \p i-th run of v_Y_plus in the
  /// DP formulation, those of the positions of its instants in v_P_h_k
+ /** In the restricted DP formulation the rows are in DPMinPower_Dyn, or in
+  * \p dst if it is not nullptr; the same for the other dp_*_rows(). */
 
- void dp_min_power_rows( Index i );
+ void dp_min_power_rows( Index i , DynRows * dst = nullptr );
 
 /*--------------------------------------------------------------------------*/
  /// the rows of the maximum power of the \p i-th run of v_Y_plus in the
  /// DP formulation, those of the positions of its instants in v_P_h_k
 
- void dp_max_power_rows( Index i );
+ void dp_max_power_rows( Index i , DynRows * dst = nullptr );
 
 /*--------------------------------------------------------------------------*/
  /// the ramp-up (\p up) or ramp-down rows of the \p i-th run of v_Y_plus
@@ -3161,15 +3288,68 @@ class ThermalUnitBlock : public UnitBlock
  /** One row for each instant with dp_has_ramp_row(), in increasing order of
   * the instant. */
 
- void dp_ramp_rows( Index i , bool up , Index & r );
+ void dp_ramp_rows( Index i , bool up , Index & r ,
+                    DynRows * dst = nullptr );
+
+/*--------------------------------------------------------------------------*/
+ /// appends to \p vars the reserves of the \p j-th entry of v_P_h_k, each
+ /// with the coefficient \p c, if the unit has them
+
+ void dp_add_res( LinearFunction::v_coeff_pair & vars , Index j ,
+                  double c );
+
+/*--------------------------------------------------------------------------*/
+ /// the rows of the fractions of the reserves of the \p i-th run of
+ /// v_Y_plus in the DP formulation, those of the positions of its instants
+ /// in v_P_h_k
+ /** In the restricted DP formulation the rows are in DPPrimaryRho_Dyn and
+  * DPSecondaryRho_Dyn, or in \p dstp and \p dsts if they are not
+  * nullptr. */
+
+ void dp_rho_rows( Index i , DynRows * dstp = nullptr ,
+                   DynRows * dsts = nullptr );
+
+/*--------------------------------------------------------------------------*/
+ /// keeps in v_Y_plus and v_Y_minus only the arcs of the restricted DP
+ /// formulation at the start [see DPRestr], and fills m_on_arc, m_off_arc
+ /// and v_arc_order
+
+ void dp_initial_arcs( void );
+
+/*--------------------------------------------------------------------------*/
+ /// whether the on-arc (\p on) or off-arc ( \p h , \p k ) is in the graph
+ /// of the DP formulation
+
+ bool dp_arc_exists( bool on , Index h , Index k ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the rows of Network_Const of the \p i-th arc of v_Y_plus (\p on) or of
+ /// v_Y_minus, with its coefficient in each
+
+ std::vector< std::pair< Index , double > > dp_net_rows( bool on ,
+                                                         Index i ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// adds to the restricted DP formulation the on-arcs \p on and the
+ /// off-arcs \p off, which must not be there
+ /** The arcs join at the end of v_Y_plus and v_Y_minus, their Variable at
+  * the end of the dynamic groups, their coefficients at the end of the
+  * static rows and their rows at the end of the dynamic groups of rows, all
+  * the Modification in one channel; \p issueAMod is as in update_rows(). */
+
+ void dp_add_arcs( const std::vector< std::pair< Index , Index > > & on ,
+                   const std::vector< std::pair< Index , Index > > & off ,
+                   ModParam issueAMod = eModBlck );
 
 /*--------------------------------------------------------------------------*/
  /// the two initial perspective cuts, at the minimum and at the maximum
  /// power, of each instant of the \p i-th run of v_Y_plus in the DP
  /// formulation, the rows 2 j and 2 j + 1 of the position j of the instant
  /// in v_P_h_k
+ /** In the restricted DP formulation the rows are in DPInitPC_Dyn, or in
+  * \p dst if it is not nullptr. */
 
- void dp_init_pc_rows( Index i );
+ void dp_init_pc_rows( Index i , DynRows * dst = nullptr );
 
 /*--------------------------------------------------------------------------*/
  /// the box \p lhs <= \p var <= \p rhs
@@ -3209,6 +3389,14 @@ class ThermalUnitBlock : public UnitBlock
   * set_solution()). */
 
  void set_path_solution( void );
+
+/*--------------------------------------------------------------------------*/
+ /// the on-arcs and the off-arcs of the path of the current commitment
+ /** False, and nothing in \p on_arcs and \p off_arcs, if the commitment is
+  * fractional [see set_path_solution()]. */
+
+ bool solution_path( std::vector< std::pair< Index , Index > > & on_arcs ,
+                     std::vector< std::pair< Index , Index > > & off_arcs );
 
 /*--------------------------------------------------------------------------*/
  /// updates the constraints for the current initial power
@@ -3721,6 +3909,19 @@ class ThermalUnitBlock : public UnitBlock
  /// v_Y_minus.second = k
  std::vector< std::pair< Index , Index > > v_Y_minus;
 
+ /// the position in v_Y_plus of each on-arc of the restricted DP formulation
+ std::map< std::pair< Index , Index > , Index > m_on_arc;
+
+ /// the position in v_Y_minus of each off-arc of the restricted DP
+ /// formulation
+ std::map< std::pair< Index , Index > , Index > m_off_arc;
+
+ /// the arcs of the restricted DP formulation in the order in which they
+ /// have joined it, each as ( true , i ) for the i-th of v_Y_plus and as
+ /// ( false , i ) for the i-th of v_Y_minus; it is the order of the arcs
+ /// in the rows of Network_Const
+ std::vector< std::pair< bool , Index > > v_arc_order;
+
  /// the position in v_P_h_k of the first instant of each run of v_Y_plus
  /** The entries of the run ( h , k ), i.e., its instants max( h - 1 , 0 ) ,
   * ... , min( k , T ) - 1, are v_arc_pstart[ i ] , ... ,
@@ -3772,6 +3973,9 @@ class ThermalUnitBlock : public UnitBlock
 
  /// true if the reserves are in the rows of the T formulation (TRes)
  bool f_res_in_T = false;
+
+ /// true if the DP formulation is restricted (DPRestr)
+ bool f_dp_restricted = false;
 
 
  /// "FixToMaximum": if positive, p_t >= the operational maximum power
@@ -3831,6 +4035,45 @@ class ThermalUnitBlock : public UnitBlock
  /// the active power variables for DP model
  std::vector< ColVariable > v_active_power_h_k;
 
+ /// the y^+ arc variables of the restricted DP formulation, dynamic
+ std::list< ColVariable > l_dp_y;
+
+ /// the y^- arc variables of the restricted DP formulation, dynamic
+ std::list< ColVariable > l_dp_ym;
+
+ /// the power variables of the restricted DP formulation, dynamic
+ std::list< ColVariable > l_dp_p;
+
+ /// the y^+ arc variables of the path formulations, those of
+ /// v_commitment_plus or of l_dp_y, in the order of v_Y_plus
+ std::vector< ColVariable * > v_dp_y;
+
+ /// the y^- arc variables, as v_dp_y for v_Y_minus
+ std::vector< ColVariable * > v_dp_ym;
+
+ /// the power variables of the DP formulation, those of
+ /// v_active_power_h_k or of l_dp_p, in the order of v_P_h_k
+ std::vector< ColVariable * > v_dp_p;
+
+ /// the primary reserves of the runs of the DP formulation
+ std::vector< ColVariable > v_pr_h_k;
+
+ /// the secondary reserves of the runs of the DP formulation
+ std::vector< ColVariable > v_sr_h_k;
+
+ /// the primary reserves of the runs of the restricted DP formulation
+ std::list< ColVariable > l_dp_pr;
+
+ /// the secondary reserves of the runs of the restricted DP formulation
+ std::list< ColVariable > l_dp_sr;
+
+ /// the primary reserves of the runs, those of v_pr_h_k or of l_dp_pr, in
+ /// the order of v_P_h_k, empty if the unit has no primary reserve
+ std::vector< ColVariable * > v_dp_pr;
+
+ /// the secondary reserves of the runs, as v_dp_pr
+ std::vector< ColVariable * > v_dp_sr;
+
  /// the active power variables for SU model
  std::vector< ColVariable > v_active_power_h;
 
@@ -3842,6 +4085,14 @@ class ThermalUnitBlock : public UnitBlock
 
  /// the perspective cuts variables for DP model
  std::vector< ColVariable > v_cut_h_k;
+
+ /// the perspective cuts variables of the restricted DP formulation,
+ /// dynamic
+ std::list< ColVariable > l_dp_z;
+
+ /// the perspective cuts variables of the DP formulation, those of
+ /// v_cut_h_k or of l_dp_z, in the order of v_Z_h_k
+ std::vector< ColVariable * > v_dp_z;
 
  /// the perspective cuts variables for SU model
  std::vector< ColVariable > v_cut_h;
@@ -3908,6 +4159,16 @@ class ThermalUnitBlock : public UnitBlock
   * reserve. */
  std::vector< FRowConstraint > Reserve_Const;
 
+ /// the PrimaryRho fraction rows of the runs of the DP formulation
+ std::vector< FRowConstraint > DPPrimaryRho_Const;
+
+ /// the SecondaryRho fraction rows of the runs of the DP formulation
+ std::vector< FRowConstraint > DPSecondaryRho_Const;
+
+ /// the rows linking the reserves to those of the runs of the DP
+ /// formulation, the primary ones first
+ std::vector< FRowConstraint > Eq_Reserve_Const;
+
  /* Constraints connecting power variables of 3bin, T and pt
   * formulations with those of DP, SU, SD and SUSD formulations */
  std::vector< FRowConstraint > Eq_ActivePower_Const;
@@ -3956,6 +4217,27 @@ class ThermalUnitBlock : public UnitBlock
 
  /// the ramp-down rows of k steps of the SUSD formulation
  DynRows RampDownSUSD_Const;
+
+ /// the rows of the minimum power of the restricted DP formulation
+ DynRows DPMinPower_Dyn;
+
+ /// the rows of the maximum power of the restricted DP formulation
+ DynRows DPMaxPower_Dyn;
+
+ /// the ramp-up rows of the restricted DP formulation
+ DynRows DPRampUp_Dyn;
+
+ /// the ramp-down rows of the restricted DP formulation
+ DynRows DPRampDown_Dyn;
+
+ /// the PrimaryRho fraction rows of the restricted DP formulation
+ DynRows DPPrimaryRho_Dyn;
+
+ /// the SecondaryRho fraction rows of the restricted DP formulation
+ DynRows DPSecondaryRho_Dyn;
+
+ /// the initial perspective cuts of the restricted DP formulation
+ DynRows DPInitPC_Dyn;
 
  /// the commitment bound constraints
  std::vector< ZOConstraint > Commitment_bound_Const;
