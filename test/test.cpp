@@ -24871,6 +24871,48 @@ static void test_nuclear_deep_landing_box( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* The start-up and shut-down limits never exceed the maximum power of the
+ * instant whose output they cap, which therefore cuts none of them in the
+ * rows of the reach (48) and of the caps of the runs (51): a unit whose
+ * availability brings P^mx_1 to 25, below the limits 40 at 1 (start-up)
+ * and at 2 (shut-down), is refused when read, and the same availability is
+ * refused by set_availability() after the Variable are generated. */
+
+static void test_nuclear_limits_within_max_power( void )
+{
+ NURules d;
+ d.T = 4;
+ d.su = d.sd = 40;
+ d.av = { 1 , 0.5 , 1 , 1 };
+ bool thrown = false;
+ try {
+  delete new_rules_NU( d );
+  }
+ catch( std::exception & ) {
+  thrown = true;
+  }
+ check( thrown , "limits within the maximum power: a unit with P^mx_1 = 25 "
+        "below the limits 40 is read" );
+
+ d.av.clear();
+ auto nub = new_rules_NU( d );
+ generate_from_file( nub , "NUBCfg-T-F2-RR.txt" );
+ std::vector< double > av = { 0.5 };
+ thrown = false;
+ try {
+  nub->set_availability( Block::MF_dbl_sp( av ) , Range( 1 , 2 ) );
+  }
+ catch( std::logic_error & ) {
+  thrown = true;
+  }
+ check( thrown && ( nub->get_availability().empty() ||
+                    ( nub->get_availability()[ 1 ] == 1 ) ) ,
+        "limits within the maximum power: the availability 0.5 at 1 is "
+        "taken" );
+ delete nub;
+ }
+
+/*--------------------------------------------------------------------------*/
 /* The stability after a start-up longer than the minimum up time goes back
  * to t - tau^v: with tau^+ = 1, tau^- = 3, tau^v = 3 and the unit off before
  * the horizon, the point u = ( 0 , 1/2 , 1/2 , 1/2 ), v_1 = 1/2, m_3 = 1/2
@@ -25130,10 +25172,12 @@ static void test_nuclear_len_binds_set_initial_power( void )
  * InitialPower 140, which an off unit does not read: the dynamic programs
  * give the value of a fresh unit on since 5 instants with InitialPower 140,
  * a nuclear one (P^mx 100, ramps 60, L^M 2, which then binds) and a thermal
- * one with the same data. Before the Variable are generated the setter
- * takes the change; after, it refuses it, the Variable depending on whether
- * the unit is on before the horizon, and the dynamic programs keep the
- * value of the unit off. */
+ * one with the same data (-3000: from 140 the ramp down gives at least 80,
+ * 20, 0 and 0, and the shut-down limit 30 forbids a shut-down at 0; off
+ * before the horizon it starts up at 0 at the output 0, -4000). Before the
+ * Variable are generated the setter takes the change; after, it refuses
+ * it, the Variable depending on whether the unit is on before the horizon,
+ * and the dynamic programs keep the value of the unit off. */
 
 static void test_init_updown_turned_on( void )
 {
@@ -25226,8 +25270,13 @@ static void test_init_updown_turned_on( void )
   return( v );
   };
  const double vt = tu_value( t );
+ check( close( vt , -3000 ) , "turned on by set_init_updown_time(): a "
+        "fresh thermal unit gives " + str( vt ) + " instead of -3000" );
  t.initUD = -2;
  const double vt_off = tu_value( t );
+ check( close( vt_off , -4000 ) , "turned on by set_init_updown_time(): a "
+        "fresh thermal unit off before the horizon gives " + str( vt_off ) +
+        " instead of -4000" );
  for( const auto & sn : THERMAL_DP )
   for( bool gen : { false , true } ) {
    auto tub = new_TU( t );
@@ -26166,6 +26215,7 @@ int main( int argc , char ** argv )
   test_nuclear_rule_costs_unordered();
   test_nuclear_rule_costs_negative();
   test_nuclear_deep_landing_box();
+  test_nuclear_limits_within_max_power();
   test_nuclear_stability_back_and_before();
   test_nuclear_signed_rule_costs();
   test_nuclear_refused_fixings();

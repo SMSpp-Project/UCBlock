@@ -19,7 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bits, and the dynamic programs of a nuclear and of a thermal unit turned
   on before the horizon by `set_init_updown_time()`, which the
   `ThermalUnitBlock` takes before its `Variable` are generated and refuses
-  after.
+  after, against values computed by hand.
+- The unit test checks that an availability that brings the maximum power
+  of a `NuclearUnitBlock` below its start-up or shut-down limit is refused,
+  when the unit is read and by `set_availability()`, so that the maximum
+  power cuts none of the limits in the rows of the reach.
 - `dblDomEps` of `ThermalUnitDPSolverBase`, hence of
   `ThermalUnitExtDPSolver`, `ThermalUnitDPSolver` and of the nuclear ones,
   0 by default: with epsilon > 0 the domination of the on-states also
