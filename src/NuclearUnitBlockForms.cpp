@@ -457,7 +457,8 @@ void NuclearUnitBlock::build_compact_rows( void )
  // the exact move needs the downward stable move not to be a deep decrease
  if( ( ! f0 ) && has_deep_decrease() && ( ! f_deep_f1 ) )
   for( Index t = 0 ; t < T ; ++t )
-   if( v_modulation_ramp_down[ t ] > v_deep_gradient[ t ] )
+   if( NuclearRules::may_be_deep( v_modulation_ramp_down[ t ] ,
+                                  v_deep_gradient[ t ] ) )
     throw( std::logic_error( fn + ": the formulations F2, F3a, F4 and F2A "
      "need ModulationDeltaRampDown not larger than DeepDecreaseGradient, "
      "which is not the case at time " + std::to_string( t ) ) );
@@ -767,8 +768,9 @@ void NuclearUnitBlock::build_compact_rows( void )
  // a turn-on row on the start-ups of the last min{ tau^v , tau^+ } instants
  // (the unit is on throughout them), and, if tau^v > tau^+, cliques on
  // the start-ups of windows of tau^+ + tau^- instants, which hold at most
- // one, back to t - tau^v + 1; with StartUpStabSingle, the rows of single
- // instants
+ // one, back to t - tau^v + 1: if tau^v > tau^+ + tau^-, every such window
+ // in [ t - tau^v + 1 , t ], which are the maximal cliques, otherwise the
+ // one of all of it; with StartUpStabSingle, the rows of single instants
  if( Bv >= 2 ) {
   const int tp = int( std::max( f_MinUpTime , Index( 1 ) ) );
   const int tm = int( std::max( f_MinDownTime , Index( 1 ) ) );
@@ -788,8 +790,9 @@ void NuclearUnitBlock::build_compact_rows( void )
    // the clique of b = t is (62) without the ends, hence not written with
    // CoupledStab
    const bool c62 = f_coupled_stab && ( ! f4 ) && ( t >= 1 );
-   for( int b = c62 ? t - tp - tm : t ; ( Bv > tp ) && ( b >= h0 ) ;
-        b -= tp + tm ) {
+   // the windows that end at b, down to the first one that h0 does not cut
+   const int bl = std::min( t , h0 + tp + tm - 1 );
+   for( int b = c62 ? t - 1 : t ; ( Bv > tp ) && ( b >= bl ) ; --b ) {
     Ex c = m( t );
     for( int h = std::max( h0 , b - tp - tm + 1 ) ; h <= b ; ++h )
      c.add( v( h ) );

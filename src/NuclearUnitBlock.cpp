@@ -1528,7 +1528,8 @@ void NuclearUnitBlock::build_deep_rows_f1(
  if( f_tight_rules ) {
   DeepDownLink.reserve( T );
   for( Index t = t0 ; t < T ; ++t )
-   if( v_deep_gradient[ t ] >= v_modulation_ramp_down[ t ] )
+   if( ! NuclearRules::may_be_deep( v_modulation_ramp_down[ t ] ,
+                                    v_deep_gradient[ t ] ) )
     row( DeepDownLink ,
          { coeff_pair( & v_deep[ t ] , 1.0 ) ,
            coeff_pair( dir ? & v_modulation_down[ t ] : & v_modulation[ t ] ,
@@ -1618,18 +1619,41 @@ void NuclearUnitBlock::build_deep_once_rows( void )
  // delta_{t-1} = 1, whence h_t >= h_{t-1} + d_t - 1 and
  // h_t >= delta_{t-1} + d_{t-1} + d_t - 2; there the deep decrease is not
  // counted again, delta_t + h_t <= 1, so that delta_t is the one of the
- // move whatever the sign of its cost
+ // move whatever the sign of its cost. Where the ends of the downward
+ // modulations are f^-_t = d_{t-1} - d_t + s^-_t by the flow (34), with
+ // f^-_t + d_t <= 1 by (36) in the LP, and a deep decrease is a downward
+ // step by the split, delta <= d (F2 and F2A, the rows of the stability
+ // written), the first two rows are the single
+ // h_t >= h_{t-1} + delta_{t-1} - f^-_t, which implies both, and the last
+ // one is delta_t + h_t <= d_t; elsewhere delta <= d depends on the data,
+ // which change the rows in place only [see update_rows()]
+ const int form = f_rules_form;
+ const bool ends = has_s && ( ! f_window_cuts ) && ( ! f_deep_f1 ) &&
+                   ( ( form == F2Form ) || ( form == F2AForm ) );
  for( Index t = 1 ; t < T ; ++t ) {
   ColVariable * h = & v_deep_done[ t ];
-  row( { coeff_pair( h , 1.0 ) ,
-         coeff_pair( & v_deep_done[ t - 1 ] , -1.0 ) ,
-         coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -1 , INF );
-  row( { coeff_pair( h , 1.0 ) ,
-         coeff_pair( & v_deep[ t - 1 ] , -1.0 ) ,
-         coeff_pair( & v_modulation_down[ t - 1 ] , -1.0 ) ,
-         coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -2 , INF );
-  row( { coeff_pair( & v_deep[ t ] , 1.0 ) , coeff_pair( h , 1.0 ) } ,
-       -INF , 1 );
+  if( ends )
+   row( { coeff_pair( h , 1.0 ) ,
+          coeff_pair( & v_deep_done[ t - 1 ] , -1.0 ) ,
+          coeff_pair( & v_deep[ t - 1 ] , -1.0 ) ,
+          coeff_pair( & v_modulation_down[ t - 1 ] , 1.0 ) ,
+          coeff_pair( & v_modulation_down[ t ] , -1.0 ) ,
+          coeff_pair( & v_mod_start_dn[ t ] , 1.0 ) } , 0 , INF );
+  else {
+   row( { coeff_pair( h , 1.0 ) ,
+          coeff_pair( & v_deep_done[ t - 1 ] , -1.0 ) ,
+          coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -1 , INF );
+   row( { coeff_pair( h , 1.0 ) ,
+          coeff_pair( & v_deep[ t - 1 ] , -1.0 ) ,
+          coeff_pair( & v_modulation_down[ t - 1 ] , -1.0 ) ,
+          coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -2 , INF );
+   }
+  if( ends )
+   row( { coeff_pair( & v_deep[ t ] , 1.0 ) , coeff_pair( h , 1.0 ) ,
+          coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -INF , 0 );
+  else
+   row( { coeff_pair( & v_deep[ t ] , 1.0 ) , coeff_pair( h , 1.0 ) } ,
+        -INF , 1 );
   }
 
  add_rows( DeepOnceConst , "DeepOnce_Nuclear" );
@@ -1675,11 +1699,10 @@ void NuclearUnitBlock::build_deep_bound_rows( void )
   // as in the dynamic programs [see deep_once()], with their margin [see
   // NuclearRules::on_moves()]; the rows depend on the data only by their
   // coefficients and right-hand sides [see update_rows()]
-  const double eps = NuclearRules::Eps;
   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
          coeff_pair( & v_deep_drop[ t ] ,
-                     ( Dd + eps < v_DeltaRampDown[ t ] ) ? -1.0 : 0.0 ) } ,
-       -INF , 0 );
+                     NuclearRules::may_be_deep( v_DeltaRampDown[ t ] , Dd )
+                     ? -1.0 : 0.0 ) } , -INF , 0 );
   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
          coeff_pair( & v_deep_low[ t ] , -1.0 ) } , -INF , 0 );
   LinearFunction::v_coeff_pair cu = {
@@ -1695,8 +1718,10 @@ void NuclearUnitBlock::build_deep_bound_rows( void )
   // deep decrease, dd_t <= d_t, where (32) is not written (dd_t <= d_t + 1
   // elsewhere)
   const double Dm = v_modulation_ramp_down[ t ];
-  const bool no_stable = ( std::min( v_DeltaRampDown[ t ] , Dm ) <= Dd + eps )
-                         && ! ( f_tight_rules && ( Dd >= Dm ) );
+  const bool no_stable = ( ! NuclearRules::may_be_deep(
+                             std::min( v_DeltaRampDown[ t ] , Dm ) , Dd ) ) &&
+                         ! ( f_tight_rules &&
+                             ( ! NuclearRules::may_be_deep( Dm , Dd ) ) );
   row( { coeff_pair( & v_deep[ t ] , 1.0 ) ,
          coeff_pair( & v_modulation_down[ t ] , -1.0 ) } , -INF ,
        no_stable ? 0 : 1 );
@@ -2271,13 +2296,20 @@ void NuclearUnitBlock::check_rule_costs( MF_dbl_sp values , Index n ,
 /*--------------------------------------------------------------------------*/
 
 bool NuclearUnitBlock::absent_rule_cost( MF_dbl_sp values , Index n ,
-                                         Index pos ,
+                                         Index pos , int type ,
                                          const std::string & who ) const
 {
  if( std::none_of( values.begin() , values.begin() + n ,
                    []( double c ) { return( c != 0 ); } ) )
   return( true );
- if( ! ( objective_generated() && ( pos < f_obj_ntail ) ) )
+ // before generate_objective() the term enters with the cost, provided
+ // that its Variable exist once generated [see generate_objective()]
+ const auto & x = ( type == NuclearUnitBlockMod::eSetModCost ) ?
+                  v_modulation_down :
+                  ( type == NuclearUnitBlockMod::eSetDeepCost ) ? v_deep :
+                  v_mod_start_dn;
+ if( objective_generated() ? ( pos >= f_obj_ntail ) :
+                             ( variables_generated() && x.empty() ) )
   throw( std::logic_error( who + ": the unit has no such cost, which can "
                            "only stay 0" ) );
  return( false );
@@ -2303,7 +2335,7 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values , Range rng ,
 
  c_Index sz = rng.second - rng.first;
  const bool fill = cost.empty();
- if( fill && absent_rule_cost( values , sz , pos , who ) )
+ if( fill && absent_rule_cost( values , sz , pos , type , who ) )
   return;
  // a value of the data is nonnegative, while one folded in from the
  // Objective [see objective_tail_change()] is taken as it is
@@ -2362,7 +2394,8 @@ void NuclearUnitBlock::guts_of_set_rule_costs( MF_dbl_sp values ,
                                 "Subset" ) );
 
  const bool fill = cost.empty();
- if( fill && absent_rule_cost( values , subset.size() , pos , who ) )
+ if( fill &&
+     absent_rule_cost( values , subset.size() , pos , type , who ) )
   return;
 
  if( not_dry_run( issueAMod ) )   // as in the Range version

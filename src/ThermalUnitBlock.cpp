@@ -8012,11 +8012,11 @@ void ThermalUnitBlock::set_tier_solution( void )
  auto Ci = get_const_commitment( 0 );
  const Index T = f_time_horizon;
 
- // defined only for an integer commitment, up to the default integrality
- // tolerance of a MILP solver, 1e-5, the commitment being read rounded
+ // defined only for a commitment integer up to IntTol, the commitment being
+ // read rounded
  for( Index t = 0 ; t < T ; ++t ) {
   const double ut = Ci[ t ].get_value();
-  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > 1e-5 )
+  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > IntTol )
    return;
   }
 
@@ -8069,13 +8069,12 @@ bool ThermalUnitBlock::solution_path(
  on_arcs.clear();
  off_arcs.clear();
 
- // the path is defined only for an integer commitment, up to the default
- // integrality tolerance of a MILP solver, 1e-5: a fractional one (e.g., a
- // convex combination of schedules) is a combination of paths that it does
- // not identify
+ // the path is defined only for a commitment integer up to IntTol: a
+ // fractional one (e.g., a convex combination of schedules) is a
+ // combination of paths that it does not identify
  for( Index t = 0 ; t < T ; ++t ) {
   const double ut = Ci[ t ].get_value();
-  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > 1e-5 )
+  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > IntTol )
    return( false );
   }
 

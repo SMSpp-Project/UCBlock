@@ -336,8 +336,10 @@ namespace SMSpp_di_unipi_it
  * that over the range of the node). Hence \f$ h \f$ is consistent with the
  * labels too, and the search by bounds gives the value of intBoundPrune =
  * 0. Moreover, with labels \f$ h( ( k , e ) ) \f$ is also raised to
- * \f$ W^{off}_k( e ) \f$ and \f$ h( v ) \f$ of an on node \f$ ( h , \ell ,
- * [ p^{lo} , p^{hi} ] ) \f$ to the least cost of its start-up on its range
+ * \f$ W^{off}_r( e_r ) \f$, \f$ e_r \f$ the label of \f$ e \f$ after
+ * the idle instants \f$ k , \ldots , r - 1 \f$, and \f$ h( v ) \f$ of an
+ * on node \f$ ( h , \ell , [ p^{lo} , p^{hi} ] ) \f$ to the least cost of
+ * its start-up on its range
  * plus \f$ W^{on}_h( \ell ) \f$, the cost-to-go of the relaxation of
  * ThermalUnitDPSolverBase::build_ramp_ctg() that keeps the rules of the
  * labels, which is consistent for the same reason as \f$ W \f$. The
@@ -431,13 +433,17 @@ namespace SMSpp_di_unipi_it
  * that is on most of the time with slow ramps and rewarded reserves. Hence
  * they are strengthened by the cost-to-go \f$ W^{on}_t \f$, \f$ W^{off}_t
  * \f$ of the relaxation of ThermalUnitDPSolverBase::build_ramp_ctg(), which
- * keeps the ramps, the start-up and shut-down costs and the minimum down
- * time of a shut-down and drops the minimum up time, with
- * \f$ \lfloor T / 8 \rfloor \f$ intervals
+ * keeps the ramps, the start-up and shut-down costs, the tiers of the
+ * start-ups by the off layers and the minimum down time of a shut-down and
+ * drops the minimum up time, with \f$ \lfloor T / 8 \rfloor \f$ intervals
  * for the ramp terms of the band of the reserves (none if they would be
- * fewer than 16). As \f$ W^{off}_k \f$ is not larger than the
- * cost of the instants after \f$ k \f$ of a schedule off at \f$ k \f$,
- * \f$ h( ( k , 0 ) ) \f$ is replaced by its maximum with \f$ W^{off}_k
+ * fewer than 16). The arcs out of the off node \f$ ( k , 0 ) \f$ reach
+ * the on nodes at \f$ j \geq k + \tau^- \f$ only, hence every completion
+ * of the node is off at \f$ k , \ldots , r = \min\{ k + \tau^- - 1 ,
+ * T - 1 \} \f$ and ready to start after \f$ r \f$, with the tier of its
+ * whole off run; as \f$ W^{off}_r \f$ of the layer 0 is not larger than
+ * the cost of the instants after \f$ r \f$ of such a schedule,
+ * \f$ h( ( k , 0 ) ) \f$ is replaced by its maximum with \f$ W^{off}_r
  * \f$, and \f$ h( ( i , 1 ) ) \f$ by its maximum with
  * \f[
  *   \min\bigl\{ \, a_i p^2 + b_i p + c_i + g_i( p , \min\{ p - P^{mn}_i ,

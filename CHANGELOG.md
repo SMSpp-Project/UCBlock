@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A nonzero cost of the downward steps, of the deep decreases or of the
+  starts of the downward modulations of `NuclearUnitBlock` given by its
+  setter before `generate_objective()` gives the cost, and so the term of
+  the `Objective`, provided that its `Variable` exist or are not generated
+  yet, as for the costs that the unit is loaded with.
+- `ThermalUnitBlock::IntTol` (1e-5), the distance from 0 or 1 up to which
+  `set_path_solution()` and `set_tier_solution()` take a commitment as
+  integer, written once.
+
 - The bits 2, 3 and 4 of the `Configuration` of the `Objective` of
   `NuclearUnitBlock` put the terms of the costs of the downward steps, of
   the deep decreases and of the starts of the downward modulations in it,
@@ -369,6 +378,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - PBeFS at the commit `f2c68a0` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
+- `ThermalUnitDPSolver` raises the bound of its off node at `i` to the
+  cost-to-go `W^off` of the layer 0 at `i + tau^- - 1`, where every
+  completion of the node is ready to start, computed with the off layers of
+  the start-up tiers, instead of `W^off_i` with the least tier: the bound
+  is then consistent, and each start-up of the relaxation pays the tier of
+  its off run. On two nuclear units of 672 instants with start-up tiers,
+  the search A* (`intBoundPrune` 2) expands 77 on nodes and 80 off nodes
+  instead of 208 and 345, and solves 28158 instants of economic dispatch
+  instead of 74824; the values are the same in 1500 solves (the units of
+  `nuclear/48` and `nuclear/96` and those of `gen_startup_tiers.py`, by
+  the full pass and the two searches).
+- With a unit off since at least `L_S > T` instants before the horizon, the
+  dynamic programs keep the off layers of the durations up to `T - 1` and
+  one for the cold start, the off run before the horizon being cold at
+  every start-up, instead of one per duration up to `L_S`.
+- In F2 and F2A of `NuclearUnitBlock`, with the deep decreases counted once
+  per modulation, the two rows (68') on `h_t` from below are the single
+  `h_t >= h_{t-1} + delta_{t-1} - f^-_t`, with `f^-_t = d_{t-1} - d_t +
+  s^-_t`, and `delta_t + h_t <= 1` is `delta_t + h_t <= d_t`, which imply
+  them by the rows of the stability: one row less per instant, a relaxation
+  not weaker (save with `TightCuts` and `DeepByF1Rows`, which keep them).
+- The cliques of the stability after a start-up of `NuclearUnitBlock`, with
+  `tau^v > tau^+ + tau^-`, are those of every window of `tau^+ + tau^-`
+  instants within the last `tau^v`, the maximal cliques of the start-ups,
+  instead of a tiling of them, which a fractional point could satisfy.
+- The refusal of the dynamic programs to run while the `Objective` has
+  `Variable` that the unit does not price says that the `Configuration` of
+  the `Objective` puts the unit's own there (bits 0-1 the reserves, 2-4 the
+  rules of `NuclearUnitBlock`).
+
 - `ThermalUnitExtDPSolver` keeps the values of the off layers of the
   start-up tiers for the last two instants only, each start-up keeping in
   its link the shut-down its off state comes from: memory `O( L_r E )`
@@ -997,6 +1036,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a network, a group of duals), checking before summing anything; before,
   it read the missing duals out of bounds. The pieces only the argument
   has are ignored
+
+- Whether a downward step of `NuclearUnitBlock` may be a deep decrease is
+  `NuclearRules::may_be_deep()` also in the refusal of F2, F3a, F4 and F2A,
+  in the rows `dd_t <= d_t` of `TightRules` and in the rows of the deep
+  decreases of F1, as in the dynamic programs: before, a
+  `ModulationDeltaRampDown` above `DeepDecreaseGradient` by less than the
+  tolerance 1e-9 (e.g., after a round trip through a file) was refused by
+  those formulations, and the row `dd_t <= d_t` was missing where the
+  dynamic programs take a stable step as not deep, so that a negative cost
+  of the deep decreases could be taken there.
 
 - `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` keep in view the
   `get_*_par()` by name, which those by index they redefine hid when the

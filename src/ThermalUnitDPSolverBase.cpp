@@ -199,10 +199,22 @@ void ThermalUnitDPSolverBase::load_start_up_tiers( void )
  const Index dmax = time_horizon - 1 + Index( std::max( - init_up_down_time ,
                                                         0 ) );
  const Index LS = std::min( Index( delay.back() ) , dmax );
- const Index Lr = LS > mdt ? LS - mdt + 1 : 1;
- su_layer_cost.resize( Lr );
- for( Index l = 0 ; l < Lr ; ++l )
-  su_layer_cost[ l ] = b->start_up_tier_cost( mdt + l );
+ // off since at least L_S > T instants, the run before the horizon is cold
+ // at every start-up and those within it last at most T - 1 instants: the
+ // durations up to T - 1, then one layer for the cold start, which no run
+ // within the horizon reaches before T - 1
+ if( ( init_up_down_time <= - int( delay.back() ) ) &&
+     ( Index( delay.back() ) > time_horizon ) ) {
+  for( Index d = mdt ; d < time_horizon ; ++d )
+   su_layer_cost.push_back( b->start_up_tier_cost( d ) );
+  su_layer_cost.push_back( b->start_up_tier_cost( Index( delay.back() ) ) );
+  }
+ else {
+  const Index Lr = LS > mdt ? LS - mdt + 1 : 1;
+  su_layer_cost.resize( Lr );
+  for( Index l = 0 ; l < Lr ; ++l )
+   su_layer_cost[ l ] = b->start_up_tier_cost( mdt + l );
+  }
  // the trailing costs equal to the last one are those of the longer runs,
  // which the last layer stands for anyway
  while( ( su_layer_cost.size() > 1 ) &&
@@ -3114,7 +3126,10 @@ void ThermalUnitDPSolverBase::process_modifications( void )
   if( of && ( of->get_num_active_var() != b->objective_size() ) )
    throw( std::logic_error( classname() + "::process_modifications: the "
                             "Objective of the unit has Variable that the "
-                            "unit does not price" ) );
+                            "unit does not price; if they are Variable of "
+                            "the unit, the Configuration of its Objective "
+                            "puts them there (bits 0-1 the reserves, 2-4 "
+                            "the rules of NuclearUnitBlock)" ) );
   }
 
  }  // end( ThermalUnitDPSolverBase::process_modifications )

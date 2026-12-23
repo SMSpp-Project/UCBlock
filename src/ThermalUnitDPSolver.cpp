@@ -1553,28 +1553,41 @@ void ThermalUnitDPSolver::build_bounds( void )
   return( hv );
   };
 
- // the cost-to-go of the relaxation with the ramps, whose intervals for the
- // tent of the reserve band grow with the horizon, as the cost of the
- // economic dispatches does faster (none below 16)
+ // the cost-to-go of the relaxation with the ramps and the off layers of
+ // the tiers, whose intervals for the tent of the reserve band grow with
+ // the horizon, as the cost of the economic dispatches does faster (none
+ // below 16)
  const int K = int( T / 8 );
- build_ramp_ctg( K >= 16 ? K : 0 );
+ build_ramp_ctg( K >= 16 ? K : 0 , false , 0 , true );
  const bool wb = ! f_wctg.empty();
  // with labels, also the cost-to-go per label, which keeps the rules of
  // the labels [see ThermalUnitDPSolverBase::build_ramp_ctg()]
  if( f_labelled )
-  build_ramp_ctg( K >= 16 ? K : 0 , true );
+  build_ramp_ctg( K >= 16 ? K : 0 , true , 0 , true );
  const bool lw = f_labelled && ( ! f_lwctg_off.empty() );
  const Index NL = std::max( on_labels() , Index( 1 ) );
+ const Index dn = std::max( min_down_time , Index( 1 ) );
  for( Index i = T ; i-- > 0 ; ) {
+  // off since i, the unit stays off up to r = i + tau^- - 1 (no arc
+  // leaves the node if it cannot), after which it is ready to start:
+  // W^off_r of the layer 0
+  const Index r = std::min( i + dn - 1 , T - 1 );
   for( Index e = 0 ; e < E ; ++e ) {
    const Index k = i * E + e;
    f_hoff[ k ] = dist( v_off_nodes[ k ] , i );
-   // off at i: W^off_i
-   if( wb && ( f_hoff[ k ] < TUDPINF ) && ( f_wctg_off[ i ] < TUDPINF ) )
-    f_hoff[ k ] = std::max( f_hoff[ k ] , f_wctg_off[ i ] - f_wctg_eps );
-   // and W^off_i of its label
-   if( lw && ( f_hoff[ k ] < TUDPINF ) && ( f_lwctg_off[ k ] < TUDPINF ) )
-    f_hoff[ k ] = std::max( f_hoff[ k ] , f_lwctg_off[ k ] - f_lwctg_eps );
+   if( f_hoff[ k ] >= TUDPINF )
+    continue;
+   if( wb && ( f_wctg_off[ r ] < TUDPINF ) )
+    f_hoff[ k ] = std::max( f_hoff[ k ] , f_wctg_off[ r ] - f_wctg_eps );
+   // and W^off_r of its label at r, idle instant after idle instant
+   if( lw ) {
+    Index er = e;
+    for( Index q = i ; ( er != NO_LABEL ) && ( q < r ) ; ++q )
+     er = idle_label( q , er , 1 );
+    if( ( er != NO_LABEL ) && ( f_lwctg_off[ r * E + er ] < TUDPINF ) )
+     f_hoff[ k ] = std::max( f_hoff[ k ] ,
+                             f_lwctg_off[ r * E + er ] - f_lwctg_eps );
+    }
    }
   // on at i by a start-up: the least cost of the instant plus W^on_i,
   // which depends on i only

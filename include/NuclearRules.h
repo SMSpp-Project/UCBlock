@@ -927,7 +927,7 @@ class NuclearRules
   f_stable_deep = false;
   if( ! deep_thr.empty() )
    for( Index t = 0 ; t < time_horizon ; ++t )
-    if( mod_ramp_down[ t ] > deep_grad[ t ] + Eps ) {
+    if( may_be_deep( mod_ramp_down[ t ] , deep_grad[ t ] ) ) {
      f_stable_deep = true;
      break;
      }

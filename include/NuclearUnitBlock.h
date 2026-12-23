@@ -293,8 +293,9 @@ namespace SMSpp_di_unipi_it
  *   DownModulationStartCost) can be changed, from the physical
  *   representation [see set_down_modulation_costs()] or from the
  *   abstract one [see generate_objective()], only if the unit is loaded
- *   with a nonzero cost of that kind, a cost absent or all 0 giving no
- *   term in the Objective;
+ *   with a cost of that kind (even all 0), or the Configuration of the
+ *   Objective asks for its term, or the cost is given before
+ *   generate_objective() [see set_down_modulation_costs()];
  *
  * - the stability ramps can be changed only from the physical
  *   representation [see set_modulation_ramp_up()], since a change of the
@@ -706,7 +707,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * - the binary variables \f$ d_t \f$ ("m_down_nuclear"), which are 1 if the
  *   modulation step at \f$ t \f$ is downwards (\f$ m_t - d_t \f$ being 1 for
  *   an upward one), and which exist if the direction of the modulation
- *   matters, i.e., if \f$ L^M > 1 \f$, or DownModulationCost is nonzero, or
+ *   matters, i.e., if \f$ L^M > 1 \f$, or DownModulationCost is given, or
  *   the deep decreases exist, or the output is banded [see
  *   has_modulation_direction()]; they are fixed to 0 wherever \f$ m_t \f$
  *   is;
@@ -742,7 +743,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  *
  * - the variables \f$ s^-_t \in [ 0 , 1 ] \f$ ("m_start_dn_nuclear"), the
  *   starts of the downward modulations, which carry their cost [see
- *   generate_objective()] and exist if DownModulationStartCost is nonzero
+ *   generate_objective()] and exist if DownModulationStartCost is given
  *   (and in the formulations F0, F2, F3a, F2A and JZ anyway, where they are
  *   those listed below).
  *
@@ -1119,7 +1120,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * \f]
  * absent in a week that ends before \f$ t_0 \f$; it is written in every
  * formulation of the rules but F6 and F7, whose labels count the start-ups
- * of the week. If DownModulationStartCost is nonzero, the starts of the
+ * of the week. If DownModulationStartCost is given, the starts of the
  * downward modulations are ("DownModulationStart_Nuclear")
  * \f[
  *   s^-_t \geq d_t - d_{t-1} , \quad s^-_t \leq d_t , \quad
@@ -1195,7 +1196,7 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * \delta_{t-1} \f$, which makes the third one redundant, and that is then
  * not written for \f$ t \geq 2 \f$. Where the starts \f$ s^-_t \f$ of the
  * downward modulations exist (in F1 and F4 if DownModulationStartCost is
- * nonzero, and in F0, F2, F3a, F2A and JZ), the first two rows are the single
+ * given, and in F0, F2, F3a, F2A and JZ), the first two rows are the single
  * \f$ h_t \leq d_t - s^-_t \f$, which implies both (by (14') or (34)) and
  * says that a modulation that has had its deep decrease did not start at
  * \f$ t \f$. Conversely, for \f$ t \geq 1 \f$ (in the same group)
@@ -1207,7 +1208,20 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * i.e., a modulation that continues at \f$ t \f$ and has had its deep
  * decrease does not count another one, so that \f$ h_t \f$ is the deep
  * decrease done and \f$ \delta_t \f$ the one counted whatever the sign of
- * its cost.
+ * its cost. In F2 and F2A, whose split makes every deep decrease a
+ * downward step (\f$ \delta_t \leq d_t \f$) and whose flow (34) gives
+ * the ends \f$ f^-_t = d_{t-1} - d_t + s^-_t \f$, with \f$ f^-_t + d_t
+ * \leq 1 \f$ by (36), these are the rows
+ * \f[
+ *   h_t \geq h_{t-1} + \delta_{t-1} - f^-_t , \quad
+ *   \delta_t + h_t \leq d_t ,
+ * \f]
+ * valid since a modulation that has had its deep decrease and does not end
+ * at \f$ t - 1 \f$ continues at \f$ t \f$, and not weaker: by (36)
+ * \f$ s^-_t + d_{t-1} \leq 1 \f$, whence the first implies the two rows
+ * on \f$ h_t \f$ above, and the second implies \f$ \delta_t + h_t \leq 1
+ * \f$. They replace (68') there, save with TightCuts, which separates
+ * (36), and with DeepByF1Rows.
  *
  * With the rows (29)-(31), \f$ \delta_t \f$ is also bounded from above by
  * the conditions it stands for, at least at their boundary, for
@@ -1283,13 +1297,17 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * (the unit is on throughout the last \f$ \tau^+ \f$ instants after a
  * start-up), and, if \f$ \tau^v > \tau^+ \f$, the cliques
  * \f$ m_t + \sum_{ h \in W } v_h \leq 1 \f$ on the windows
- * \f$ W = [ b - \tau^+ - \tau^- + 1 , b ] \f$ for
- * \f$ b = t , t - \tau^+ - \tau^- , \ldots \f$, cut to
- * \f$ [ \max\{ t_0 , t - \tau^v + 1 \} , t ] \f$: a window holds at most
- * one start-up, two start-ups being at least \f$ \tau^+ + \tau^- \f$
- * instants apart, and a start-up in it forbids the step at \f$ t \f$
- * (with CoupledStab the clique of \f$ b = t \geq 1 \f$ is (62) without the
- * ends, and it is not written). With the bit StartUpStabSingle the rows are
+ * \f$ W = [ b - \tau^+ - \tau^- + 1 , b ] \f$ cut to
+ * \f$ [ h_0 , t ] \f$, \f$ h_0 = \max\{ t_0 , t - \tau^v + 1 \} \f$, for
+ * \f$ b = t , t - 1 , \ldots , \min\{ t , h_0 + \tau^+ + \tau^- - 1 \}
+ * \f$: a window holds at most one start-up, two start-ups being at least
+ * \f$ \tau^+ + \tau^- \f$ instants apart, and a start-up in it forbids the
+ * step at \f$ t \f$; these are the maximal cliques of the start-ups in
+ * \f$ [ h_0 , t ] \f$, which pairwise conflict exactly when they are less
+ * than \f$ \tau^+ + \tau^- \f$ apart, and there is one, on the whole of
+ * it, if \f$ \tau^v \leq \tau^+ + \tau^- \f$ (with CoupledStab the
+ * clique of \f$ b = t \geq 1 \f$ is (62) without the ends, and it is not
+ * written). With the bit StartUpStabSingle the rows are
  * instead
  * \f$ m_t + v_h \leq 1 \f$ for \f$ \max\{ t_0 , t - \tau^v + 1 \} \leq h < t
  * \f$, which the cliques imply. The rows of (35) and (38) that other rows
@@ -1720,10 +1738,13 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * are not deep of the split of the downward cases (0 where there is no
  * split, e.g., in F1, F0, JZ and the flows). As for (55), since \f$ p^2
  * \geq 2 P p - g_I( P ) \f$ for \f$ p \in I \f$ and the indicators sum
- * to \f$ u_t \f$, the rows are valid, they imply the cut (33) of
- * ThermalUnitBlock at the same \f$ P \f$, and for every \f$ P \f$ they
- * describe the convex hull of the disjunction of the epigraphs of the
- * square over the ranges of the cases.
+ * to \f$ u_t \f$, the rows are valid at every point whose split is
+ * integral; with DeepDecreaseCount 1 the split may be fractional where
+ * \f$ h_t = 1 \f$, and such a point may be cut, but every schedule has an
+ * integral split of the same cost, so the formulation stays exact. The
+ * rows imply the cut (33) of ThermalUnitBlock at the same \f$ P \f$, and
+ * for every \f$ P \f$ they describe the convex hull of the disjunction of
+ * the epigraphs of the square over the ranges of the cases.
  *
  * The rows are written by build_rows(), after those of ThermalUnitBlock,
  * and the Configuration parameter is that of
@@ -1756,11 +1777,12 @@ class NuclearUnitBlock : public ThermalUnitBlock
  * serialize(), until a nonzero coefficient gives it. The corresponding
  * Variable are appended after all those of the ThermalUnitBlock [see
  * ThermalUnitBlock::objective_tail()], in this order. Their coefficients
- * are changed by set_down_modulation_costs() and set_deep_decrease_costs(),
- * or via the abstract representation, in which case the new linear
- * coefficients become the costs of the
- * physical representation [see objective_tail_change()]; a quadratic term
- * on these Variable is refused with std::invalid_argument. */
+ * are changed by set_down_modulation_costs(), set_deep_decrease_costs()
+ * and set_down_modulation_start_costs(), or via the abstract
+ * representation, in which case the new linear coefficients become the
+ * costs of the physical representation [see objective_tail_change()]; a
+ * quadratic term on these Variable is refused with std::invalid_argument.
+ */
 
  void generate_objective( Configuration * objc = nullptr ) override;
 
@@ -2207,15 +2229,17 @@ class NuclearUnitBlock : public ThermalUnitBlock
  /// changes the cost of a downward modulation step
  /** Changes the cost the unit pays for a downward modulation step at each
   * instant of \p rng. The Objective has the corresponding term if the unit
-  * is loaded with a nonzero DownModulationCost or if its Configuration asks
-  * for it [see generate_objective()]: in the latter case the cost is absent
-  * (get_down_modulation_cost() is empty) until a nonzero value gives it,
-  * 0 at the other instants. Without the term the cost can only stay 0, as
-  * for set_shutdown_costs(), hence a nonzero value throws std::logic_error
-  * and changes nothing, while values all 0 change nothing. Each new value
-  * has to be nonnegative, otherwise std::invalid_argument (a
-  * std::logic_error) is thrown and nothing changes [see
-  * check_rule_costs()]; a change of the
+  * is loaded with a DownModulationCost (even all 0) or if its Configuration
+  * asks for it [see generate_objective()]: in the latter case the cost is
+  * absent (get_down_modulation_cost() is empty) until a nonzero value
+  * gives it, 0 at the other instants. Before generate_objective() a
+  * nonzero value gives the cost, and so the term, provided that the
+  * Variable \f$ d_t \f$ exist or are not generated yet. Otherwise,
+  * without the term, the cost can only stay 0, as for
+  * set_shutdown_costs(), hence a nonzero value throws std::logic_error and
+  * changes nothing, while values all 0 change nothing. Each new value has
+  * to be nonnegative, otherwise std::invalid_argument (a std::logic_error)
+  * is thrown and nothing changes [see check_rule_costs()]; a change of the
   * coefficient through the Objective [see objective_tail_change()] is
   * folded in whatever its sign. */
 
@@ -2348,7 +2372,9 @@ class NuclearUnitBlock : public ThermalUnitBlock
   * which writes all the rows anew [see build_rows()], and so updates,
   * besides the rows of ThermalUnitBlock, the rows of the operating rules
   * whose constants contain \f$ p_{-1} \f$, i.e., the rows (1)-(4),
-  * (10)-(13) and (30) of generate_abstract_constraints() at \f$ t = 0 \f$.
+  * (10)-(13) and (30) of generate_abstract_constraints() at \f$ t = 0 \f$
+  * and, in the formulations of the rules other than F1, the bound of the
+  * shut-down output at 0.
   * If the output is banded and the unit is on before the horizon, the rows
   * (23)-(26) at \f$ t = 0 \f$ depend on the band \f$ k_0 \f$ of the
   * initial power, which decides which rows exist: a new initial power in
@@ -2640,13 +2666,15 @@ class NuclearUnitBlock : public ThermalUnitBlock
  static void check_rule_costs( MF_dbl_sp values , Index n ,
                                const std::string & who );
 
- /// for a cost of the rules that the unit does not have: true if the first
- /// \p n \p values are all 0, which changes nothing; false if the
- /// Objective has the term [see generate_objective()], at the position
- /// \p pos of its tail, which the cost is then given; std::logic_error,
- /// beginning with \p who, otherwise, the cost having to stay 0
+ /// for a cost of the rules of kind \p type that the unit does not have:
+ /// true if the first \p n \p values are all 0, which changes nothing;
+ /// false if the Objective has the term [see generate_objective()], at
+ /// the position \p pos of its tail, or if it is not generated yet and
+ /// the Variable of the term exist or are not generated yet, the cost
+ /// being then given; std::logic_error, beginning with \p who, otherwise,
+ /// the cost having to stay 0
 
- bool absent_rule_cost( MF_dbl_sp values , Index n , Index pos ,
+ bool absent_rule_cost( MF_dbl_sp values , Index n , Index pos , int type ,
                         const std::string & who ) const;
 
  /// the position of the costs of the downward steps in the tail of the

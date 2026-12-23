@@ -347,6 +347,11 @@ class ThermalUnitBlock : public UnitBlock
  /// the "start-up shut-down" (SUSD) formulation is used
  static constexpr unsigned char SUSDForm = 6;
 
+ /// the distance from 0 or 1 up to which a commitment is integer, the
+ /// default integrality tolerance of a MILP solver [see set_path_solution()
+ /// and set_tier_solution()]
+ static constexpr double IntTol = 1e-5;
+
 /*--------------------------------------------------------------------------*/
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -3412,11 +3417,11 @@ class ThermalUnitBlock : public UnitBlock
  /// writes the path of the schedule in the path formulations
  /** Called by set_solution() in the pt, DP, SU, SD and SUSD formulations:
   * from the commitment \f$ u \f$ and the active power \f$ p^{ac} \f$, if
-  * \f$ u \f$ is integer, sets to 1 the arc variables of the runs of the
-  * schedule and to 0 the others, the power of each run to \f$ p^{ac}_t \f$
-  * on its Variable and to 0 on those of the other runs, and the variables
-  * of the perspective cuts of a run to \f$ ( p^{ac}_t )^2 \f$ (see
-  * set_solution()). */
+  * \f$ u \f$ is integer up to IntTol, sets to 1 the arc variables of the
+  * runs of the schedule and to 0 the others, the power of each run to
+  * \f$ p^{ac}_t \f$ on its Variable and to 0 on those of the other runs,
+  * and the variables of the perspective cuts of a run to \f$ ( p^{ac}_t
+  * )^2 \f$ (see set_solution()). */
 
  void set_path_solution( void );
 
@@ -3618,10 +3623,11 @@ class ThermalUnitBlock : public UnitBlock
 
 /*--------------------------------------------------------------------------*/
  /// writes the start-up tiers of the schedule in their Variable
- /** Called by set_solution() in the 3bin and T formulations: from an integer
-  * commitment, sets to 1 the matching variable of each start-up whose last
-  * shut-down is less than \f$ L_S \f$ instants before (or the indicator of
-  * its tier, if it is not the last one), and to 0 the others. */
+ /** Called by set_solution() in the 3bin and T formulations: from a
+  * commitment integer up to IntTol, sets to 1 the matching variable of each
+  * start-up whose last shut-down is less than \f$ L_S \f$ instants before
+  * (or the indicator of its tier, if it is not the last one), and to 0 the
+  * others. */
 
  void set_tier_solution( void );
 

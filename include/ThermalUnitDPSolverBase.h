@@ -398,7 +398,10 @@ class ThermalUnitDPSolverBase : public Solver
   * having none to price them, process_modifications() throws
   * std::logic_error as long as the Objective has Variable other than
   * those of the unit [see ThermalUnitBlock::objective_size()], whenever
-  * they were added. */
+  * they were added. If they are Variable of the unit, such as its
+  * reserves, the Configuration of its Objective puts them there with
+  * coefficient 0 [see ThermalUnitBlock::generate_objective()], and the DP
+  * prices them. */
  virtual bool guts_of_process_modifications( const p_Mod mod );
 
  /// read the fixed status of the Variable of the ThermalUnitBlock
@@ -1559,11 +1562,11 @@ class ThermalUnitDPSolverBase : public Solver
   * Without \p layers every start-up pays the least tier,
   * \f$ \kappa_{s(\tau^-)} \f$ in place of \f$ \kappa_{s(\tau^- + l)} \f$,
   * i.e., \f$ L_r = 1 \f$: then \f$ W^{off}_t \f$ also bounds an off run
-  * that began at \f$ t \f$, as the off nodes of ThermalUnitDPSolver need,
-  * and its search by the bounds stays exact. With \p layers
-  * \f$ W^{on}_t \f$ is larger, while \f$ W^{off}_t \f$ bounds only the off
-  * runs of at least \f$ \tau^- \f$ instants, which is what
-  * ThermalUnitExtDPSolver needs. */
+  * that began at \f$ t \f$. With \p layers \f$ W^{on}_t \f$ is larger,
+  * while \f$ W^{off}_t \f$ bounds only the off runs of at least
+  * \f$ \tau^- \f$ instants, which is what both dynamic programs read
+  * (ThermalUnitDPSolver at the end of the minimum down time of its off
+  * nodes). */
  void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 ,
                       bool layers = false );
 
@@ -1771,10 +1774,14 @@ class ThermalUnitDPSolverBase : public Solver
   * ThermalUnitBlock], the last one that of any longer run too, i.e., of the
   * cold start \f$ L_S \f$, with \f$ \tau^- \f$ the minimum down time
   * (at least 1), or that of the longest off run of a start-up within the
-  * horizon, \f$ T - 1 + \max\{ - \tau_0 , 0 \} \f$, if this is shorter,
-  * the trailing entries equal to the last one being dropped (all of them
-  * but one with a single tier); empty if the unit has no tiers. Its size
-  * \f$ L_r \f$ is the number of off layers of ThermalUnitExtDPSolver. */
+  * horizon, \f$ T - 1 + \max\{ - \tau_0 , 0 \} \f$, if this is shorter.
+  * If the unit is off since \f$ - \tau_0 \geq L_S > T \f$ instants, the
+  * off run before the horizon is cold at every start-up and those within
+  * it last at most \f$ T - 1 \f$ instants, so that the entries stop at
+  * \f$ T - 1 \f$, followed by the one of the cold start. The trailing
+  * entries equal to the last one are dropped (all of them but one with a
+  * single tier); empty if the unit has no tiers. Its size \f$ L_r \f$ is
+  * the number of off layers of ThermalUnitExtDPSolver. */
  std::vector< double > su_layer_cost;
  std::vector< double > delta_ramp_up;
  std::vector< double > delta_ramp_down;
