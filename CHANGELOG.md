@@ -939,6 +939,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `UCBlockSolution::clone( true )` gives a `UCBlockSolution` of the same
+  shape, empty: the sizes, the format of the networks, the empty clones of
+  the `Solution` of the units and of the networks and the groups of duals,
+  at 0, so that `read()` fills it; before, it gave one with none of them,
+  which read nothing. Both clones keep the format of the networks, which
+  went back to the compressed one
+
+- `UCBlockSolution::sum()` throws `std::invalid_argument` if the argument
+  lacks a piece this `UCBlockSolution` has (the `Solution` of a unit or of
+  a network, a group of duals), checking before summing anything; before,
+  it read the missing duals out of bounds. The pieces only the argument
+  has are ignored
+
 - `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` keep in view the
   `get_*_par()` by name, which those by index they redefine hid when the
   class is the static type of the call, and their `using` of `set_par()`

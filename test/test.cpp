@@ -6003,6 +6003,65 @@ static void test_UC_solution_formats( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/* The empty clone of a UCBlockSolution of the UCBlock on three nodes, with
+ * the units, the networks and the node duals, in the natural format (11)
+ * and in the compressed one (15), has the shape of the original: read from
+ * the UCBlock it writes in it what the original writes, and in netCDF what
+ * the original wrote. Summing to the original one with no duals (3) throws
+ * std::invalid_argument, while the sum with its own copy doubles it. */
+
+static void test_UC_solution_clone_sum( void )
+{
+ for( int wsol : { 11 , 15 } ) {
+  const std::string who = "UCBlockSolution " + std::to_string( wsol );
+  auto g = write_UC_triangle( 4 , { 1 , 0 , 2 } );
+  std::unique_ptr< UCBlock > uc;
+  try {
+   uc.reset( dynamic_cast< UCBlock * >( Block::new_Block( g ) ) );
+   generate_all( uc.get() );
+   set_distinct( uc.get() );
+   std::vector< const ColVariable * > must;
+   for( Index t = 0 ; t < uc->get_number_networks() ; ++t )
+    for( auto v : flow_vars( uc->get_network_block( t ) ) )
+     must.push_back( v );
+
+   SimpleConfiguration< int > c( wsol );
+   std::unique_ptr< Solution > s( uc->get_Solution( & c , false ) );
+   auto sg = new_group( "SOL" );
+   s->serialize( sg );
+
+   std::unique_ptr< Solution > e( s->clone( true ) );
+   check( dynamic_cast< UCBlockSolution * >( e.get() ) != nullptr ,
+	  who + ": the empty clone is not a UCBlockSolution" );
+   e->read( uc.get() );
+   same_writing( uc.get() , s.get() , e.get() , must ,
+		 who + ", empty clone" );
+   same_again( e.get() , sg , who + ", empty clone" );
+
+   SimpleConfiguration< int > c3( 3 );
+   std::unique_ptr< Solution > p( uc->get_Solution( & c3 , false ) );
+   bool thrown = false;
+   try {
+    s->sum( p.get() , 1 );
+    }
+   catch( std::invalid_argument & ) {
+    thrown = true;
+    }
+   check( thrown , who + ": the sum with no duals does not throw" );
+
+   std::unique_ptr< Solution > d( s->clone() );
+   d->sum( s.get() , 1 );
+   std::unique_ptr< Solution > h( d->scale( 0.5 ) );
+   same_writing( uc.get() , s.get() , h.get() , must ,
+		 who + ", half of the sum with itself" );
+   }
+  catch( std::exception & ex ) {
+   check( false , who + ": throws " + ex.what() );
+   }
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /*------------------- STORAGE, INTERMITTENT AND SLACK UNITS ----------------*/
 /*--------------------------------------------------------------------------*/
 /// the coefficient of v in the row c, NaN if v is not in it
@@ -23707,6 +23766,7 @@ int main( int argc , char ** argv )
   test_sol_scalars();
   test_design_solution_formats();
   test_UC_solution_formats();
+  test_UC_solution_clone_sum();
 
   test_battery_storage_balance();
   test_battery_initial_storage_sign();

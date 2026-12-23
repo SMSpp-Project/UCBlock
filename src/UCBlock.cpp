@@ -46,6 +46,7 @@
 
 #include "Objective.h"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <map>
@@ -4529,12 +4530,14 @@ void UCBlockSolution::sum( const Solution * solution , double multiplier )
  if( f_time_horizon != UCBS->f_time_horizon )
   throw( std::invalid_argument(
 		       "UCBlockSolution::sum: inconsistent time horizon" ) );
- if( v_unit_Solution.size() != UCBS->v_unit_Solution.size() )
+ if( ( ! v_unit_Solution.empty() ) &&
+     ( v_unit_Solution.size() != UCBS->v_unit_Solution.size() ) )
   throw( std::invalid_argument(
-		     "UCBlockSolution::read: inconsistent unit solution" ) );
- if( v_network_Solution.size() != UCBS->v_network_Solution.size() )
+		      "UCBlockSolution::sum: inconsistent unit solution" ) );
+ if( ( ! v_network_Solution.empty() ) &&
+     ( v_network_Solution.size() != UCBS->v_network_Solution.size() ) )
   throw( std::invalid_argument(
-		  "UCBlockSolution::read: inconsistent network solution" ) );
+		   "UCBlockSolution::sum: inconsistent network solution" ) );
  if( f_number_nodes != UCBS->f_number_nodes )
   throw( std::invalid_argument(
 		        "UCBlockSolution::sum: inconsistent node number" ) );
@@ -4546,16 +4549,82 @@ void UCBlockSolution::sum( const Solution * solution , double multiplier )
 		    "UCBlockSolution::sum: inconsistent secondary zones" ) );
  if( f_number_inertia_zones != UCBS->f_number_inertia_zones )
   throw( std::invalid_argument(
-		     "UCBlockSolution::read: inconsistent inertia zones" ) );
- if( v_pollutant_duals.size() != UCBS->v_pollutant_duals.size() )
+		      "UCBlockSolution::sum: inconsistent inertia zones" ) );
+ if( ( ! v_pollutant_duals.empty() ) &&
+     ( v_pollutant_duals.size() != UCBS->v_pollutant_duals.size() ) )
   throw( std::invalid_argument(
-		   "UCBlockSolution::sum: inconsistent pollutant zones" ) );
+	     "UCBlockSolution::sum: solution has no pollutant duals" ) );
+ if( ( ( ! v_carrier_network_Solution.empty() ) &&
+       ( v_carrier_network_Solution.size() !=
+	 UCBS->v_carrier_network_Solution.size() ) ) ||
+     ( ( ! v_carrier_duals.empty() ) &&
+       ( v_carrier_duals.size() != UCBS->v_carrier_duals.size() ) ) )
+  throw( std::invalid_argument(
+		         "UCBlockSolution::sum: inconsistent carriers" ) );
 
+ // every piece of this Solution has to be in solution, checked before
+ // anything is summed
  for( Index i = 0 ; i < v_unit_Solution.size() ; ++i )
-  v_unit_Solution[ i ]->sum( UCBS->v_unit_Solution[ i ] , multiplier );
+  if( v_unit_Solution[ i ] && ( ! UCBS->v_unit_Solution[ i ] ) )
+   throw( std::invalid_argument( "UCBlockSolution::sum: solution has no "
+			 "Solution of unit " + std::to_string( i ) ) );
 
  for( Index i = 0 ; i < v_network_Solution.size() ; ++i )
-  v_network_Solution[ i ]->sum( UCBS->v_network_Solution[ i ] , multiplier );
+  if( v_network_Solution[ i ] && ( ! UCBS->v_network_Solution[ i ] ) )
+   throw( std::invalid_argument( "UCBlockSolution::sum: solution has no "
+			 "Solution of network " + std::to_string( i ) ) );
+
+ auto same_shape = []( const boost::multi_array< double , 2 > & a ,
+		       const boost::multi_array< double , 2 > & b ) {
+  return( std::equal( a.shape() , a.shape() + 2 , b.shape() ) );
+  };
+
+ if( ( ! v_demand_duals.empty() ) &&
+     ( ! same_shape( v_demand_duals , UCBS->v_demand_duals ) ) )
+  throw( std::invalid_argument(
+	        "UCBlockSolution::sum: solution has no demand duals" ) );
+ if( ( ! v_primary_duals.empty() ) &&
+     ( ! same_shape( v_primary_duals , UCBS->v_primary_duals ) ) )
+  throw( std::invalid_argument(
+	        "UCBlockSolution::sum: solution has no primary duals" ) );
+ if( ( ! v_secondary_duals.empty() ) &&
+     ( ! same_shape( v_secondary_duals , UCBS->v_secondary_duals ) ) )
+  throw( std::invalid_argument(
+	      "UCBlockSolution::sum: solution has no secondary duals" ) );
+ if( ( ! v_inertia_duals.empty() ) &&
+     ( ! same_shape( v_inertia_duals , UCBS->v_inertia_duals ) ) )
+  throw( std::invalid_argument(
+	        "UCBlockSolution::sum: solution has no inertia duals" ) );
+
+ for( Index c = 0 ; c < v_carrier_network_Solution.size() ; ++c ) {
+  const auto & cns = v_carrier_network_Solution[ c ];
+  const auto & other = UCBS->v_carrier_network_Solution[ c ];
+  if( ( ! cns.empty() ) && ( cns.size() != other.size() ) )
+   throw( std::invalid_argument(
+	        "UCBlockSolution::sum: inconsistent carrier networks" ) );
+  for( Index t = 0 ; t < cns.size() ; ++t )
+   if( cns[ t ] && ( ! other[ t ] ) )
+    throw( std::invalid_argument( "UCBlockSolution::sum: solution has no "
+		       "Solution of network " + std::to_string( t ) +
+		       " of carrier " + std::to_string( c ) ) );
+  }
+
+ for( Index c = 0 ; c < v_carrier_duals.size() ; ++c )
+  if( ( v_carrier_duals[ c ].num_elements() > 0 ) &&
+      ( v_carrier_duals[ c ].num_elements() !=
+	UCBS->v_carrier_duals[ c ].num_elements() ) )
+   throw( std::invalid_argument(
+	     "UCBlockSolution::sum: inconsistent carrier node number" ) );
+
+ // now sum - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+ for( Index i = 0 ; i < v_unit_Solution.size() ; ++i )
+  if( v_unit_Solution[ i ] )
+   v_unit_Solution[ i ]->sum( UCBS->v_unit_Solution[ i ] , multiplier );
+
+ for( Index i = 0 ; i < v_network_Solution.size() ; ++i )
+  if( v_network_Solution[ i ] )
+   v_network_Solution[ i ]->sum( UCBS->v_network_Solution[ i ] ,
+				 multiplier );
 
  if( ! v_demand_duals.empty() )
   for( Index t = 0 ; t < f_time_horizon ; ++t )
@@ -4581,29 +4650,17 @@ void UCBlockSolution::sum( const Solution * solution , double multiplier )
  for( Index i = 0 ; i < v_pollutant_duals.size() ; ++i )
   v_pollutant_duals[ i ] += UCBS->v_pollutant_duals[ i ] * multiplier;
 
- if( ( v_carrier_network_Solution.size() !=
-       UCBS->v_carrier_network_Solution.size() ) ||
-     ( v_carrier_duals.size() != UCBS->v_carrier_duals.size() ) )
-  throw( std::invalid_argument(
-		         "UCBlockSolution::sum: inconsistent carriers" ) );
-
  for( Index c = 0 ; c < v_carrier_network_Solution.size() ; ++c ) {
   auto & cns = v_carrier_network_Solution[ c ];
   const auto & other = UCBS->v_carrier_network_Solution[ c ];
-  if( cns.size() != other.size() )
-   throw( std::invalid_argument(
-	        "UCBlockSolution::sum: inconsistent carrier networks" ) );
   for( Index t = 0 ; t < cns.size() ; ++t )
-   if( cns[ t ] && other[ t ] )
+   if( cns[ t ] )
     cns[ t ]->sum( other[ t ] , multiplier );
   }
 
  for( Index c = 0 ; c < v_carrier_duals.size() ; ++c ) {
   auto & duals = v_carrier_duals[ c ];
   const auto & other = UCBS->v_carrier_duals[ c ];
-  if( duals.num_elements() != other.num_elements() )
-   throw( std::invalid_argument(
-	     "UCBlockSolution::sum: inconsistent carrier node number" ) );
   for( Index i = 0 ; i < duals.num_elements() ; ++i )
    duals.data()[ i ] += other.data()[ i ] * multiplier;
   }
@@ -4616,49 +4673,60 @@ UCBlockSolution * UCBlockSolution::clone( bool empty ) const
 {
  auto sol = new UCBlockSolution();
 
- if( ! empty ) {
-  sol->f_time_horizon = f_time_horizon;
-  sol->f_number_nodes = f_number_nodes;
-  sol->f_number_primary_zones = f_number_primary_zones;
-  sol->f_number_secondary_zones = f_number_secondary_zones;
-  sol->f_number_inertia_zones = f_number_inertia_zones;
-  sol->f_total_number_pollutant_zones = f_total_number_pollutant_zones;
+ // the shape: the sizes, the format of the networks, the Solution of the
+ // inner Block (empty ones if empty) and the duals (all 0 if empty)
+ sol->f_time_horizon = f_time_horizon;
+ sol->f_number_nodes = f_number_nodes;
+ sol->f_number_primary_zones = f_number_primary_zones;
+ sol->f_number_secondary_zones = f_number_secondary_zones;
+ sol->f_number_inertia_zones = f_number_inertia_zones;
+ sol->f_total_number_pollutant_zones = f_total_number_pollutant_zones;
+ sol->f_compressed_network = f_compressed_network;
 
-  if( ! v_unit_Solution.empty() ) {
-   sol->v_unit_Solution.resize( v_unit_Solution.size() );
-   for( Index i = 0 ; i < v_unit_Solution.size() ; ++i )
-    sol->v_unit_Solution[ i ] = v_unit_Solution[ i ]->clone();
+ sol->v_unit_Solution.resize( v_unit_Solution.size() , nullptr );
+ for( Index i = 0 ; i < v_unit_Solution.size() ; ++i )
+  if( v_unit_Solution[ i ] )
+   sol->v_unit_Solution[ i ] = v_unit_Solution[ i ]->clone( empty );
+
+ sol->v_network_Solution.resize( v_network_Solution.size() , nullptr );
+ for( Index i = 0 ; i < v_network_Solution.size() ; ++i )
+  if( v_network_Solution[ i ] )
+   sol->v_network_Solution[ i ] = v_network_Solution[ i ]->clone( empty );
+
+ sol->v_carrier_network_Solution.resize( v_carrier_network_Solution.size() );
+ for( Index c = 0 ; c < v_carrier_network_Solution.size() ; ++c ) {
+  const auto & cns = v_carrier_network_Solution[ c ];
+  auto & sol_cns = sol->v_carrier_network_Solution[ c ];
+  sol_cns.resize( cns.size() , nullptr );
+  for( Index t = 0 ; t < cns.size() ; ++t )
+   if( cns[ t ] )
+    sol_cns[ t ] = cns[ t ]->clone( empty );
+  }
+
+ auto copy = [ empty ]( boost::multi_array< double , 2 > & to ,
+			const boost::multi_array< double , 2 > & from ) {
+  if( empty ) {
+   std::vector< size_t > extent( from.shape() , from.shape() + 2 );
+   to.resize( extent );
+   std::fill_n( to.data() , to.num_elements() , 0.0 );
    }
+  else
+   copy_multi_array( to , from );
+  };
 
-  if( ! v_network_Solution.empty() ) {
-   sol->v_network_Solution.resize( v_network_Solution.size() );
-   for( Index i = 0 ; i < v_network_Solution.size() ; ++i )
-    if( v_network_Solution[ i ] )
-     sol->v_network_Solution[ i ] = v_network_Solution[ i ]->clone();
-    else
-     sol->v_network_Solution[ i ] = nullptr;
-   }
+ copy( sol->v_demand_duals , v_demand_duals );
+ copy( sol->v_primary_duals , v_primary_duals );
+ copy( sol->v_secondary_duals , v_secondary_duals );
+ copy( sol->v_inertia_duals , v_inertia_duals );
 
-  copy_multi_array( sol->v_demand_duals , v_demand_duals );
-  copy_multi_array( sol->v_primary_duals , v_primary_duals );
-  copy_multi_array( sol->v_secondary_duals , v_secondary_duals );
-  copy_multi_array( sol->v_inertia_duals , v_inertia_duals );
+ if( empty )
+  sol->v_pollutant_duals.assign( v_pollutant_duals.size() , 0.0 );
+ else
   sol->v_pollutant_duals = v_pollutant_duals;
 
-  sol->v_carrier_network_Solution.resize( v_carrier_network_Solution.size() );
-  for( Index c = 0 ; c < v_carrier_network_Solution.size() ; ++c ) {
-   const auto & cns = v_carrier_network_Solution[ c ];
-   auto & sol_cns = sol->v_carrier_network_Solution[ c ];
-   sol_cns.resize( cns.size() , nullptr );
-   for( Index t = 0 ; t < cns.size() ; ++t )
-    if( cns[ t ] )
-     sol_cns[ t ] = cns[ t ]->clone();
-   }
-
-  sol->v_carrier_duals.resize( v_carrier_duals.size() );
-  for( Index c = 0 ; c < v_carrier_duals.size() ; ++c )
-   copy_multi_array( sol->v_carrier_duals[ c ] , v_carrier_duals[ c ] );
-  }
+ sol->v_carrier_duals.resize( v_carrier_duals.size() );
+ for( Index c = 0 ; c < v_carrier_duals.size() ; ++c )
+  copy( sol->v_carrier_duals[ c ] , v_carrier_duals[ c ] );
 
  return( sol );
 

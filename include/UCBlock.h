@@ -3541,9 +3541,20 @@ class UCBlockSolution : public Solution {
  UCBlockSolution * scale( double factor ) const override final;
 
  /// adds \p multiplier times \p solution to this UCBlockSolution
+ /** Adds \p multiplier times \p solution to this UCBlockSolution. The
+  * two have to be about UCBlock of the same sizes, and \p solution has to
+  * have every piece that this UCBlockSolution has (the Solution of each
+  * unit and network, each group of duals): if one is missing
+  * std::invalid_argument is thrown, before anything is summed. The pieces
+  * \p solution has and this UCBlockSolution does not are ignored. */
  void sum( const Solution * solution , double multiplier ) override final;
 
  /// returns a copy (an empty one if \p empty) of this UCBlockSolution
+ /** Returns a copy of this UCBlockSolution, with the same shape (the
+  * sizes, the format of the networks, the Solution of the units and of
+  * the networks, the groups of duals). If \p empty, the Solution of the
+  * units and of the networks are empty clones and the duals are all 0, so
+  * that read() fills it as it fills this UCBlockSolution. */
  UCBlockSolution * clone( bool empty = false ) const override final;
 
 /*-------------------- PROTECTED PART OF THE CLASS -------------------------*/
