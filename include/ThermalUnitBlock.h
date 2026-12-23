@@ -4440,7 +4440,9 @@ class ThermalUnitBlockMod : public UnitBlockMod
   * Modification::ModConcern], which is what changes() says and what the
   * methods that issue it ask before issuing it [see Observer::issue_pmod()].
   * When it is not known for sure that a datum only enters the sides of the
-  * Constraint, its change is said to be one of the Constraint. */
+  * Constraint, its change is said to be one of the Constraint. An eFixVars
+  * or eUnfixVars whose VariableMod also changes other bits of the state of
+  * the Variable says both directions [see Variable::state_changes()]. */
 
  static ModConcern changes_of( int type ) {
   switch( type ) {

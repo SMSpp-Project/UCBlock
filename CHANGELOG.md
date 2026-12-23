@@ -358,10 +358,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PBeFS at the commit `f2c68a0` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
 
 - Fixing and unfixing a `Variable` of a `ThermalUnitBlock` issue two
-  types of `ThermalUnitBlockMod`, `eFixVars` and the new `eUnfixVars`, by
-  the region bits of the `VariableMod`, the first saying that the feasible
-  region may only shrink, the second that it may only grow, as `eFixX` and
-  `eUnfixX` of `BinaryKnapsackBlock` do;
+  types of `ThermalUnitBlockMod`, `eFixVars` and the new `eUnfixVars`, the
+  first saying that the feasible region may only shrink, the second that it
+  may only grow, as `eFixX` and `eUnfixX` of `BinaryKnapsackBlock` do, and
+  either one saying both when the `VariableMod` also changes other bits of
+  the state of the `Variable`;
   before `eFixVars` said both, so that a `LagBFunction` on the unit could
   not tell its Solver in which direction its value moves.
 
