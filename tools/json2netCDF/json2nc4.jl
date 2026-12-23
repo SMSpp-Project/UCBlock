@@ -32,7 +32,7 @@
   start-up and shut-down limits, which by default it takes from the
   literature, see `unit_ramps` (with --ramps tight those of the data), and
   for the start-up cost of --su-tiers, which depends on the time off (see
-  `def_startup_tiers`).
+  `STARTUP_TIERS`).
 
   Author: Fabrizio Lacalandra / Antonio Frangioni
   Date:   2026
@@ -45,27 +45,52 @@ using NCDatasets
 #  Start-up tiers
 # =========================================================================
 
-"""
-    def_startup_tiers(grp, c, tau_max, dt)
+# The start-up tiers of each technology of the catalogue of the generator,
+# as pairs (hours off at which the tier begins, cost of the start): the
+# median lower bounds of the capital and maintenance cost of a hot, a warm
+# and a cold start, in $/MW of capacity, of Table 1-1 of N. Kumar, P.
+# Besuner, S. Lefton, D. Agan, D. Hilleman, "Power Plant Cycling Costs",
+# NREL/SR-5500-55433, 2012, where a warm start is one after the "Warm Start
+# Offline Hours" of the table, a shorter time off a hot start and a longer
+# one a cold start. The combined cycles are its "Gas - CC" (warm from 5 to
+# 40 hours), the old coal units its "Coal - Large Sub Critical" (12 to 40),
+# and the peakers, of 20 to 100 MW, its "Gas - Aero Derivative CT" (0 to 1,
+# hence no hot start). Only the ratios to the cold start are used. A
+# technology that is not here (the nuclear one) keeps the constant cost.
+const STARTUP_TIERS_CC   = ((0.0, 35.0), (5.0, 55.0), (40.0, 79.0))
+const STARTUP_TIERS_COAL = ((0.0, 59.0), (12.0, 65.0), (40.0, 105.0))
+const STARTUP_TIERS_AERO = ((0.0, 24.0), (1.0, 32.0))
+const STARTUP_TIERS = Dict(
+    "CCGT_efficient" => STARTUP_TIERS_CC,
+    "CCGT_large"     => STARTUP_TIERS_CC,
+    "CCGT_medium"    => STARTUP_TIERS_CC,
+    "CCGT_small"     => STARTUP_TIERS_CC,
+    "Coal_old"       => STARTUP_TIERS_COAL,
+    "OCGT_peaker"    => STARTUP_TIERS_AERO,
+    "Oil_peaker"     => STARTUP_TIERS_AERO,
+)
 
-Write in `grp` the start-up tiers of a unit whose start-up after `y` hours
-off costs `c (1 - 1 / (y + 1))` for `y = 1, ..., tau_max` and as much as
-after `tau_max` hours beyond, the law of the catalogue of the generator: the
-tier of `y` hours begins after `round(y / dt)` periods of `dt` hours (at
-least 1), and of two hours that begin after the same periods the later one
-is kept. The StartUpCost of the unit is then 0.
 """
-function def_startup_tiers(grp, c::Float64, tau_max::Int, dt::Float64)
+    def_startup_tiers(grp, c, tiers, dt)
+
+Write in `grp` the start-up tiers of a unit whose cold start costs `c`:
+each pair `(h, k)` of `tiers` (see `STARTUP_TIERS`) is a tier that begins
+after `max(1, round(h / dt))` periods of `dt` hours and costs `c k / k_c`,
+`k_c` the cost of the last pair, the cold start; of two tiers that begin
+after the same periods the later one is kept. The StartUpCost of the unit
+is then 0.
+"""
+function def_startup_tiers(grp, c::Float64, tiers, dt::Float64)
     delay = Int[]
     cost = Float64[]
-    for y in 1:tau_max
-        L = max(1, round(Int, y / dt))
-        k = c * (1 - 1 / (y + 1))
+    kc = tiers[end][2]
+    for (h, k) in tiers
+        L = max(1, round(Int, h / dt))
         if !isempty(delay) && delay[end] == L
-            cost[end] = k
+            cost[end] = c * k / kc
         else
             push!(delay, L)
-            push!(cost, k)
+            push!(cost, c * k / kc)
         end
     end
     defDim(grp, "NumberStartUpTiers", length(delay))
@@ -79,18 +104,19 @@ end
     def_startup_cost(grp, c, th, g, su_tiers, dt)
 
 Write in `grp` the start-up cost `c` of the unit `g`: as StartUpCost, or,
-if `su_tiers` > 0, as the start-up tiers of `def_startup_tiers` whose
-`tau_max` is the field "tau_max" of the unit (hours) if the data have it,
-and `su_tiers` otherwise.
+with `su_tiers`, as the start-up tiers of the technology of the unit (the
+field "type" of the data, see `STARTUP_TIERS`) whose cold start costs `c`,
+if the technology has them.
 """
-function def_startup_cost(grp, c::Float64, th, g::Int, su_tiers::Int,
+function def_startup_cost(grp, c::Float64, th, g::Int, su_tiers::Bool,
                           dt::Float64)
-    if su_tiers > 0
-        tau_max = haskey(th, "tau_max") ? Int(th["tau_max"][g]) : su_tiers
-        defVar(grp, "StartUpCost", Float64, ())[:] = 0.0
-        def_startup_tiers(grp, c, tau_max, dt)
-    else
+    tiers = su_tiers && haskey(th, "type") ?
+            get(STARTUP_TIERS, String(th["type"][g]), nothing) : nothing
+    if tiers === nothing
         defVar(grp, "StartUpCost", Float64, ())[:] = c
+    else
+        defVar(grp, "StartUpCost", Float64, ())[:] = 0.0
+        def_startup_tiers(grp, c, tiers, dt)
     end
 end
 
@@ -107,7 +133,7 @@ With `nuclear` every unit is a NuclearUnitBlock, and the remaining keywords
 the start-up cost of every unit, whose real value is worth thousands of
 periods of production and therefore keeps the whole fleet on: with it the
 commitment of the marginal units becomes a decision, and they cycle. With
-`su_tiers` > 0 the start-up cost depends on the time off, see
+`su_tiers` the start-up cost depends on the time off, see
 `def_startup_cost`. `ramps` chooses the ramps, see `unit_ramps`; but for
 "tight" the secondary demand follows them, see `secondary_for_ramps`.
 
@@ -126,7 +152,7 @@ unit in the data, if any.
 function convert_json_to_nc4(json_path::String, nc_path::String;
                              nuclear::Bool = false, mod_time::Int = 8,
                              mod_frac::Float64 = 0.25,
-                             su_frac::Float64 = 1.0, su_tiers::Int = 0,
+                             su_frac::Float64 = 1.0, su_tiers::Bool = false,
                              nuclear_share::Float64 = 0.0,
                              ramps::String = "literature", rules...)
 
@@ -444,7 +470,7 @@ load-following target swinging between `MinPower` and `MaxPower` with the
 Returns the list of written file paths.
 """
 function emit_thermal_single_tubs(json_path::String, outdir::String;
-                                  n_units::Int = 5, su_tiers::Int = 0,
+                                  n_units::Int = 5, su_tiers::Bool = false,
                                   ramps::String = "literature")
     data = JSON.parsefile(json_path)
     meta = data["metadata"]
@@ -786,7 +812,8 @@ function emit_nuclear_single_tubs(json_path::String, outdir::String;
                                   week_length::Int = 0,
                                   init_off::Bool = false,
                                   swing::Float64 = 0.0,
-                                  su_frac::Float64 = 1.0, su_tiers::Int = 0,
+                                  su_frac::Float64 = 1.0,
+                                  su_tiers::Bool = false,
                                   deep::Bool = false, deeps_per_day::Int = -1,
                                   deep_frac::Float64 = 0.4,
                                   deep_pn::Float64 = 0.0,
@@ -985,10 +1012,10 @@ Options (nuclear modes; the operating rules of NuclearUnitBlock):
   --swing F           the trough of the load-following target goes F of the
                       range below MinPower, default 0
   --su-frac F         multiply the start-up cost by F, default 1
-  --su-tiers H        the start-up cost c depends on the hours y off,
-                      c (1 - 1 / (y + 1)) up to y = H (or to the field
-                      tau_max of the unit in the data), as start-up tiers
-                      (also in the other modes), default none
+  --su-tiers          the start-up cost depends on the time off, as the
+                      start-up tiers of the technology of the unit, whose
+                      cold start costs as the constant start-up cost (also
+                      in the other modes), default none
   --day-length D      periods of a day (DayLength), default the horizon
   --mods-per-day C    modulations per day, default unlimited
   --starts-per-day V  start-ups per day, default unlimited
@@ -1087,7 +1114,7 @@ function main()
         elseif a == "--su-frac"
             rules[:su_frac] = parse(Float64, ARGS[i += 1])
         elseif a == "--su-tiers"
-            rules[:su_tiers] = parse(Int, ARGS[i += 1])
+            rules[:su_tiers] = true
         elseif a == "--day-length"
             rules[:day_length] = parse(Int, ARGS[i += 1])
         elseif a == "--mods-per-day"
@@ -1161,7 +1188,7 @@ function main()
     if !isempty(thermal_single_dir)
         emit_thermal_single_tubs(json_path, thermal_single_dir;
                                  n_units = n_units, ramps = ramps,
-                                 su_tiers = pop!(rules, :su_tiers, 0))
+                                 su_tiers = pop!(rules, :su_tiers, false))
         return
     end
 
@@ -1178,7 +1205,7 @@ function main()
     nc_path = length(positional) >= 2 ? positional[2] :
               (replace(json_path, r"\.json$" => ".nc4") == json_path ?
                json_path * ".nc4" : replace(json_path, r"\.json$" => ".nc4"))
-    su_tiers = pop!(rules, :su_tiers, 0)
+    su_tiers = pop!(rules, :su_tiers, false)
 
     single_only = intersect(keys(rules),
                             (:periods, :reserve, :reactive, :suffix,

@@ -90,6 +90,28 @@ instances of `instances_singlebus/` and `instances_singlebus_nuclear/` were
 built, and `gen-all-nc4`, `gen-nuclear`, `gen-nuclear-scaling` and
 `gen-nuclear-uc` pass it.
 
+### Start-up tiers
+
+With `--su-tiers` the start-up cost depends on the time off, as the
+start-up tiers of `ThermalUnitBlock`: the cold start costs as the constant
+start-up cost of the data, and a hot and a warm start the fraction of it
+that they have in the median lower bounds of the capital and maintenance
+cost per start of Kumar et al., *Power Plant Cycling Costs*,
+NREL/SR-5500-55433 (2012), Table 1-1, a warm start being one after the
+"Warm Start Offline Hours" of the table:
+
+| type                    | report      | hot    | warm   | from | cold |
+|-------------------------|-------------|--------|--------|------|------|
+| `CCGT_*`                | Gas - CC    | 35/79  | 55/79  | 5 h  | 40 h |
+| `Coal_old`              | Coal - L SC | 59/105 | 65/105 | 12 h | 40 h |
+| `OCGT_peaker`           | Gas - Aero  | none   | 24/32  | 0 h  | 1 h  |
+| `Oil_peaker`            | Gas - Aero  | none   | 24/32  | 0 h  | 1 h  |
+
+(L SC the large sub-critical units, Aero the aero-derivative combustion
+turbines, as the peakers of 20 to 100 MW are). A tier of `h` hours begins
+after `max(1, round(h / dt))` periods. The nuclear units keep the constant
+cost, for which the report has no data.
+
 ### Usage
 
 ```bash

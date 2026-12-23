@@ -27,10 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of its off run, `ThermalUnitExtDPSolver` keeps the off states by duration
   from the minimum down time to the cold start, and their bounds take the
   least tier; so do the dynamic programs of `NuclearUnitBlock`.
-- `json2nc4.jl` writes the start-up cost of the catalogue,
-  `c (1 - 1 / (y + 1))` after `y` hours off up to the cold time, as
-  start-up tiers with `--su-tiers`, and `nc4generator` those of the
-  cooling and banking costs of the MOD files, which it refused; the script
+- `json2nc4.jl` writes with `--su-tiers` the start-up cost as the start-up
+  tiers of the technology of each unit, the hot and warm starts costing
+  the fraction of the cold one, and beginning after the hours off, of the
+  cycling costs of Kumar et al. (NREL, 2012), Table 1-1 (for a combined
+  cycle 44% below 5 hours off, 70% below 40), and `nc4generator` those of
+  the cooling and banking costs of the MOD files, which it refused; the script
   `data/gen_startup_tiers.py` gives the start-up tiers to single-unit
   instances.
 
