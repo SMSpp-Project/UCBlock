@@ -3992,6 +3992,69 @@ static void test_mod_changes( void )
  // a type that the class does not know says it may change anything
  one( UnitBlockMod( nullptr , 0 ) , any , "UnitBlock" );
  }
+
+/*--------------------------------------------------------------------------*/
+/* Fixing and unfixing a Variable of a ThermalUnitBlock: each VariableMod
+ * gives one ThermalUnitBlockMod, eFixVars if the Variable is now fixed and
+ * eUnfixVars if it is not, whose changes() have the region bits of the
+ * VariableMod, one way for a fixing or an unfixing and both ways when the
+ * VariableMod also changes another bit of the state, here the integrality
+ * of the commitment [see Variable::state_changes()]. */
+
+static void test_fix_mods( void )
+{
+ using M = Modification;
+ using TM = ThermalUnitBlockMod;
+ const auto vars = M::eModPhys | M::eModVarData;
+
+ TUData d;
+ d.T = 2;
+ d.maxP = d.su = d.sd = d.ru = d.rd = 5;
+ d.initUD = -10;
+ d.lin = { -10 , -10 };
+ auto tub = new_TU( d );
+ generate_all( tub );
+ auto fs = new WeightFakeSolver();
+ tub->register_Solver( fs );
+ fs->get_Modification_list().clear();
+ auto u = tub->get_commitment( 0 );
+
+ const auto one = [ & ]( int type , M::ModConcern c ,
+			 const std::string & what ) {
+  int n = 0;
+  for( const auto & m : received( fs ) )
+   if( auto tm = std::dynamic_pointer_cast< const TM >( m ) ) {
+    ++n;
+    check( tm->type() == type , "fix mods, " + what + ": the type is " +
+	   std::to_string( tm->type() ) + " instead of " +
+	   std::to_string( type ) );
+    check( tm->changes() == c , "fix mods, " + what + ": it says " +
+	   std::to_string( tm->changes() ) + " instead of " +
+	   std::to_string( c ) );
+    }
+  check( n == 1 , "fix mods, " + what + ": " + std::to_string( n ) +
+	 " ThermalUnitBlockMod instead of 1" );
+  fs->get_Modification_list().clear();
+  };
+
+ u[ 0 ].is_fixed( true );
+ one( TM::eFixVars , vars | M::eRegnShrink , "a fixing" );
+ u[ 0 ].is_fixed( false );
+ one( TM::eUnfixVars , vars | M::eRegnGrow , "an unfixing" );
+
+ // the commitment fixed and made continuous at once: the region may shrink
+ // and grow, and the unit says both
+ check( u[ 1 ].is_integer() , "fix mods: the commitment is not integer" );
+ const auto s = u[ 1 ].get_state();
+ tub->add_Modification( std::make_shared< VariableMod >(
+			 & u[ 1 ] , s , Variable::var_type( ( s | 1 ) & ~2 ) ) );
+ one( TM::eFixVars , vars | M::eRegnShrink | M::eRegnGrow ,
+      "a fixing that also makes the Variable continuous" );
+
+ tub->unregister_Solver( fs , true );
+ delete tub;
+ }
+
 /*--------------------------------------------------------------------------*/
 /* A Solver with one answer whatever the Block: kOK, with a solution of value
  * f_value and the lower bound f_lb, as a solve stopped at a feasible solution
@@ -23602,6 +23665,7 @@ int main( int argc , char ** argv )
   test_setters_thermal( 3 );
   test_setters_UCBlock();
   test_mod_changes();
+  test_fix_mods();
   test_zero_copy_lower_bound();
   test_few_copies_minimum();
   test_zero_copy_no_modification();
