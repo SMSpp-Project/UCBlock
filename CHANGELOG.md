@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ConversionUnitDPSolver` and `ConversionUnitExtDPSolver`, exact dynamic
+  programs for a `ConversionUnitBlock` with no ramp and no continuous
+  design: the cost of an instant at each position in a run (inside it, at
+  its start-up, last before its shut-down, alone) is the minimum of the
+  current prices over the vertices of the region of the instant, read off
+  the rows of the unit and enumerated once, and the commitment is solved by
+  `ThermalUnitDPSolver` or `ThermalUnitExtDPSolver` on a `ThermalUnitBlock`
+  of unit power whose costs carry those values, with all their parameters;
+  modules with no start-up or shut-down limit are split into those on and
+  those off before the horizon, and a binary or integer design is chosen
+  among the ends of its range. `intMaxVertices` (1000) bounds the vertices
+  of a region. Ramps, a continuous design, a quadratic cost with several
+  generators, modules or reserves, modules with start-up or shut-down
+  limits and a minimum up time of 1 with an instant whose region alone is
+  neither that of the start-up nor that of the last position are refused
+  with `std::logic_error`. The unit test compares them, with each
+  search and pool of `CUDPBSCfg.txt`, with a `:MILPSolver` on random units,
+  before and after changes of the costs and of the fixings.
+
 - `ThermalUnitBlock::form_bits()`, the bits of the formulation int that the
   class reads, extended by `NuclearUnitBlock`: a formulation int that is
   negative or has another bit is refused with `std::invalid_argument`
