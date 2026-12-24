@@ -1708,6 +1708,20 @@ class ConversionUnitBlock : public UnitBlock
  void issue_mod( int type , Index index , Subset && subset ,
                  ModParam issuePMod );
 
+ /// maps a physical Modification of this ConversionUnitBlock to its copy
+ /** As UnitBlock::map_forward_physical_Modification(): all the
+  * types of ConversionUnitBlockMod are mapped, each datum of the index()
+  * and at the instants nms() of \p mod being set on \p R3B to the value it
+  * has in this ConversionUnitBlock: the costs, the power limits, the sides
+  * of the operating rows and the ramps through the setters of the data
+  * indexed over the instants, the initial powers (whose generators are
+  * nms()), the powers delivered from before the horizon, the initial
+  * up/down time and the investment cost through their own setters. */
+
+ bool map_forward_physical_Modification( UnitBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
  /// the common part of the setters of a datum indexed over [ T ][ col ]
  void guts_of_set( MAdbl & data , double dflt , int type , Index col ,
                    MF_dbl_sp values , Subset && subset , bool ordered ,

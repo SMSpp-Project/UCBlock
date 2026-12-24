@@ -2789,6 +2789,57 @@ void DCNetworkBlock::resize( MF_dbl_sp values , Range rng ,
 
 /*--------------------------------------------------------------------------*/
 
+bool DCNetworkBlock::map_forward_physical_Modification( NetworkBlock * R3B ,
+                                                        c_p_Mod mod ,
+                                                        ModParam issuePMod ,
+                                                        ModParam issueAMod )
+{
+ auto R3 = static_cast< DCNetworkBlock * >( R3B );
+
+ if( const auto tmod = dynamic_cast< const NetworkBlockMod * >( mod ) )
+  if( tmod->type() == NetworkBlockMod::eSetActD )
+   return( UnitBlock::copy_R3_data< NetworkBlockRngdMod ,
+                                    NetworkBlockSbstMod >(
+            mod , v_ActiveDemand , get_number_nodes() , 0 ,
+            [ & ]( MF_dbl_sp v , Range r ) {
+             R3->set_active_demand( v , r , issuePMod , issueAMod ); } ,
+            [ & ]( MF_dbl_sp v , Subset && s ) {
+             R3->set_active_demand( v , std::move( s ) , false , issuePMod ,
+                                    issueAMod ); } ) );
+
+ if( const auto tmod = dynamic_cast< const DCNetworkBlockMod * >( mod ) )
+  switch( tmod->type() ) {
+   case( DCNetworkBlockMod::eSetKappa ):
+    // resize(), as set_kappa() of some derived classes refuses to size
+    return( UnitBlock::copy_R3_data< DCNetworkBlockRngdMod ,
+                                     DCNetworkBlockSbstMod >(
+             mod , v_kappa , get_number_lines() , 1 ,
+             [ & ]( MF_dbl_sp v , Range r ) {
+              R3->resize( v , r , issuePMod , issueAMod ); } ,
+             [ & ]( MF_dbl_sp v , Subset && s ) {
+              R3->resize( v , std::move( s ) , false , issuePMod ,
+                          issueAMod ); } ) );
+   case( DCNetworkBlockMod::eSetNetCost ):
+    return( UnitBlock::copy_R3_data< DCNetworkBlockRngdMod ,
+                                     DCNetworkBlockSbstMod >(
+             mod , f_NetworkData->get_network_cost() , get_number_lines() ,
+             0 ,
+             [ & ]( MF_dbl_sp v , Range r ) {
+              R3->set_network_cost( v , r , issuePMod , issueAMod ); } ,
+             [ & ]( MF_dbl_sp v , Subset && s ) {
+              R3->set_network_cost( v , std::move( s ) , false , issuePMod ,
+                                    issueAMod ); } ) );
+   default:
+    break;
+   }
+
+ return( NetworkBlock::map_forward_physical_Modification( R3B , mod ,
+                                                          issuePMod ,
+                                                          issueAMod ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void DCNetworkBlock::get_resize_linearization( MF_dbl_msp msp ,
                                                c_Subset & lines , bool ) const
 {

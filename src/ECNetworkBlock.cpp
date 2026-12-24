@@ -1452,6 +1452,77 @@ void ECNetworkBlock::set_penalty_price( MF_dbl_sp values ,
 
 /*--------------------------------------------------------------------------*/
 
+bool ECNetworkBlock::map_forward_physical_Modification( NetworkBlock * R3B ,
+                                                        c_p_Mod mod ,
+                                                        ModParam issuePMod ,
+                                                        ModParam issueAMod )
+{
+ const auto tmod = dynamic_cast< const NetworkBlockMod * >( mod );
+ if( ! tmod )
+  return( NetworkBlock::map_forward_physical_Modification( R3B , mod ,
+                                                           issuePMod ,
+                                                           issueAMod ) );
+
+ auto R3 = static_cast< ECNetworkBlock * >( R3B );
+ const auto T = get_number_intervals();
+
+ // the setter of R3 that has issued the Modification, by its pointer
+ using SetR = void ( ECNetworkBlock::* )( MF_dbl_sp , Range , c_ModParam ,
+                                          c_ModParam );
+ using SetS = void ( ECNetworkBlock::* )( MF_dbl_sp , Subset && , bool ,
+                                          c_ModParam , c_ModParam );
+ const auto map = [ & ]( const std::vector< double > & data , Index size ,
+                         SetR setr , SetS sets ) {
+  return( UnitBlock::copy_R3_data< ECNetworkBlockRngdMod ,
+                                   ECNetworkBlockSbstMod >(
+           mod , data , size , 0 ,
+           [ & ]( MF_dbl_sp v , Range r ) {
+            ( R3->*setr )( v , r , issuePMod , issueAMod ); } ,
+           [ & ]( MF_dbl_sp v , Subset && s ) {
+            ( R3->*sets )( v , std::move( s ) , false , issuePMod ,
+                           issueAMod ); } ) );
+  };
+
+ switch( tmod->type() ) {
+  case( NetworkBlockMod::eSetActD ): {
+   // the demand is an intervals x nodes matrix, the indices are its
+   // positions in row-major order
+   const std::vector< double > demand( v_ActiveDemand.data() ,
+                                       v_ActiveDemand.data() +
+                                       v_ActiveDemand.num_elements() );
+   return( map( demand , T * get_number_nodes() ,
+                & ECNetworkBlock::set_active_demand ,
+                & ECNetworkBlock::set_active_demand ) );
+   }
+  case( ECNetworkBlockMod::eSetBuyP ):
+   return( map( f_NetworkData->get_buy_price() , T ,
+                & ECNetworkBlock::set_buy_price ,
+                & ECNetworkBlock::set_buy_price ) );
+  case( ECNetworkBlockMod::eSetSellP ):
+   return( map( f_NetworkData->get_sell_price() , T ,
+                & ECNetworkBlock::set_sell_price ,
+                & ECNetworkBlock::set_sell_price ) );
+  case( ECNetworkBlockMod::eSetPenaltyP ):
+   return( map( f_NetworkData->get_penalty_price() , T ,
+                & ECNetworkBlock::set_penalty_price ,
+                & ECNetworkBlock::set_penalty_price ) );
+  case( ECNetworkBlockMod::eSetPeakT ):  // a scalar, index 0
+   return( map( { f_NetworkData->get_peak_tariff() } , 1 ,
+                & ECNetworkBlock::set_peak_tariff ,
+                & ECNetworkBlock::set_peak_tariff ) );
+  case( ECNetworkBlockMod::eSetConstT ):  // a scalar, index 0
+   return( map( { get_const_term() } , 1 ,
+                & ECNetworkBlock::set_const_term ,
+                & ECNetworkBlock::set_const_term ) );
+  default:
+   return( NetworkBlock::map_forward_physical_Modification( R3B , mod ,
+                                                            issuePMod ,
+                                                            issueAMod ) );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
 Solution * ECNetworkBlock::get_Solution( Configuration * csolc , bool emptys )
 {
  Index wsol = 31;  // by default: save everything

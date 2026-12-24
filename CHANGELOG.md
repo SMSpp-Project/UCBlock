@@ -1222,6 +1222,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A change of a `UnitBlock`, of a `NetworkBlock` or of a `UCBlock` reaches
+  its copy [see `get_R3_Block()`], e.g., the one that a
+  `LagrangianDualSolver` with `int_LDSlv_iBCopy` works on: their
+  `map_forward_Modification()` maps each physical `Modification` by calling
+  on the copy the setter that has issued it, with the data the original has
+  [see `UnitBlock::copy_R3_Modification()`], where the default of `Block`
+  returned false and the copy kept the old data, so that resizing a battery
+  of an `InvestmentFunction` left the Lagrangian dual at the old size. False
+  is returned for the abstract `Modification`, for the investment cost of a
+  `ThermalUnitBlock`, which comes from its `Objective`, and for the fixing of
+  its `Variable`. The accessors `rng()` and `nms()` of the `Modification` of
+  the classes are `const`.
 - After a `new_var_solution()` that returns true, `get_ub()` of
   `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver`, hence of the nuclear
   ones, is the value of the new schedule, as `Solver` asks and

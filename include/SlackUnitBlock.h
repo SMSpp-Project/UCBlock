@@ -619,6 +619,14 @@ class SlackUnitBlock : public UnitBlock
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
 /*--------------------------------------------------------------------------*/
 
+ /// maps a physical Modification of this SlackUnitBlock to its copy
+ /** As UnitBlock::map_forward_physical_Modification(): the only
+  * type of SlackUnitBlockMod, the active power cost, is mapped by
+  * set_active_power_cost() on \p R3B. */
+
+ bool map_forward_physical_Modification( UnitBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
 
 
 /*--------------------------------------------------------------------------*/
@@ -807,7 +815,7 @@ class SlackUnitBlockRngdMod : public SlackUnitBlockMod
  virtual ~SlackUnitBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -839,7 +847,7 @@ class SlackUnitBlockSbstMod : public SlackUnitBlockMod
  virtual ~SlackUnitBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

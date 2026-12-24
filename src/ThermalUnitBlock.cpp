@@ -7639,6 +7639,117 @@ void ThermalUnitBlock::set_min_up_down_time( Index min_up_time ,
 
 /*--------------------------------------------------------------------------*/
 
+bool ThermalUnitBlock::map_forward_physical_Modification( UnitBlock * R3B ,
+                                                          c_p_Mod mod ,
+                                                          ModParam issuePMod ,
+                                                          ModParam issueAMod )
+{
+ const auto tmod = dynamic_cast< const ThermalUnitBlockMod * >( mod );
+ if( ! tmod )
+  return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                        issuePMod ,
+                                                        issueAMod ) );
+
+ const auto copy = static_cast< ThermalUnitBlock * >( R3B );
+
+ using SetR = void ( ThermalUnitBlock::* )( MF_dbl_sp , Range , ModParam ,
+                                            ModParam );
+ using SetS = void ( ThermalUnitBlock::* )( MF_dbl_sp , Subset && , bool ,
+                                            ModParam , ModParam );
+
+ // the vector of data, of size, that the setters set_r and set_s change
+ const auto data = [ & ]( const std::vector< double > & v , Index size ,
+                          double dflt , SetR set_r , SetS set_s ) {
+  return( copy_R3_data< ThermalUnitBlockRngdMod , ThermalUnitBlockSbstMod >(
+           mod , v , size , dflt ,
+           [ & ]( MF_dbl_sp values , Range rng ) {
+            ( copy->*set_r )( values , rng , issuePMod , issueAMod );
+            } ,
+           [ & ]( MF_dbl_sp values , Subset && subset ) {
+            ( copy->*set_s )( values , std::move( subset ) , false ,
+                              issuePMod , issueAMod );
+            } ) );
+  };
+
+ const auto T = f_time_horizon;
+
+ switch( tmod->type() ) {
+  case( ThermalUnitBlockMod::eSetMaxP ):
+   return( data( v_MaxPower , T , 0 , & ThermalUnitBlock::set_maximum_power ,
+                 & ThermalUnitBlock::set_maximum_power ) );
+  case( ThermalUnitBlockMod::eSetAv ):
+   return( data( v_Availability , T , 1 ,
+                 & ThermalUnitBlock::set_availability ,
+                 & ThermalUnitBlock::set_availability ) );
+  case( ThermalUnitBlockMod::eSetSUC ):
+   return( data( v_StartUpCost , T , 0 ,
+                 & ThermalUnitBlock::set_startup_costs ,
+                 & ThermalUnitBlock::set_startup_costs ) );
+  case( ThermalUnitBlockMod::eSetSDC ):
+   return( data( v_ShutDownCost , T , 0 ,
+                 & ThermalUnitBlock::set_shutdown_costs ,
+                 & ThermalUnitBlock::set_shutdown_costs ) );
+  case( ThermalUnitBlockMod::eSetLinT ):
+   return( data( v_LinearTerm , T , 0 , & ThermalUnitBlock::set_linear_term ,
+                 & ThermalUnitBlock::set_linear_term ) );
+  case( ThermalUnitBlockMod::eSetQuadT ):
+   return( data( v_QuadTerm , T , 0 , & ThermalUnitBlock::set_quad_term ,
+                 & ThermalUnitBlock::set_quad_term ) );
+  case( ThermalUnitBlockMod::eSetConstT ):
+   return( data( v_ConstTerm , T , 0 , & ThermalUnitBlock::set_const_term ,
+                 & ThermalUnitBlock::set_const_term ) );
+  case( ThermalUnitBlockMod::eSetPrSpResCost ):
+   return( data( v_PrimarySpinningReserveCost , T , 0 ,
+                 & ThermalUnitBlock::set_primary_spinning_reserve_cost ,
+                 & ThermalUnitBlock::set_primary_spinning_reserve_cost ) );
+  case( ThermalUnitBlockMod::eSetSecSpResCost ):
+   return( data( v_SecondarySpinningReserveCost , T , 0 ,
+                 & ThermalUnitBlock::set_secondary_spinning_reserve_cost ,
+                 & ThermalUnitBlock::set_secondary_spinning_reserve_cost ) );
+  case( ThermalUnitBlockMod::eSetReactiveLinT ):
+   return( data( v_ReactiveLinearTerm , T , 0 ,
+                 & ThermalUnitBlock::set_reactive_linear_term ,
+                 & ThermalUnitBlock::set_reactive_linear_term ) );
+  case( ThermalUnitBlockMod::eSetSUTC ):
+   return( data( v_StartUpTierCost , v_StartUpTierCost.size() , 0 ,
+                 & ThermalUnitBlock::set_startup_tier_costs ,
+                 & ThermalUnitBlock::set_startup_tier_costs ) );
+  case( ThermalUnitBlockMod::eSetInitP ): {
+   std::vector< double > values = { f_InitialPower };
+   copy->set_initial_power( MF_dbl_sp( values ) , Range( 0 , 1 ) ,
+                            issuePMod , issueAMod );
+   return( true );
+   }
+  case( ThermalUnitBlockMod::eSetInitUD ): {
+   // the minimum times first, which clamp_min_time() cuts at the bound
+   // that InitUpDownTime puts on them, and that can only change before the
+   // Variable of the copy are generated
+   if( ( copy->f_MinUpTime != f_MinUpTime ) ||
+       ( copy->f_MinDownTime != f_MinDownTime ) )
+    copy->set_min_up_down_time( f_MinUpTime , f_MinDownTime , issuePMod );
+   if( copy->f_InitUpDownTime != f_InitUpDownTime ) {
+    std::vector< int > values = { f_InitUpDownTime };
+    copy->set_init_updown_time( MF_int_sp( values ) , Range( 0 , 1 ) ,
+                                issuePMod , issueAMod );
+    }
+   return( true );
+   }
+  case( ThermalUnitBlockMod::eSetInvCost ):
+   // issued by a change of the abstract Objective, the design cost having
+   // no datum of its own
+  case( ThermalUnitBlockMod::eFixVars ):
+  case( ThermalUnitBlockMod::eUnfixVars ):
+   // issued by a VariableMod of the abstract representation
+   return( false );
+  default:
+   return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                         issuePMod ,
+                                                         issueAMod ) );
+  }
+ }  // end( ThermalUnitBlock::map_forward_physical_Modification )
+
+/*--------------------------------------------------------------------------*/
+
 void ThermalUnitBlock::update_objective_start_up( const Subset & subset ,
                                                   c_ModParam issueAMod ) const
 {

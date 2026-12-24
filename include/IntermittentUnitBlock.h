@@ -954,6 +954,17 @@ class IntermittentUnitBlock : public UnitBlock
 /*--------------------------------------------------------------------------*/
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
 /*--------------------------------------------------------------------------*/
+ /// maps a physical Modification of this IntermittentUnitBlock to its copy
+ /** The IntermittentUnitBlockMod are mapped by calling on \p R3B the
+  * setter that has issued them with the data of this IntermittentUnitBlock:
+  * the maximum power, the cost of the active power and \f$ \kappa \f$
+  * [see UnitBlock::map_forward_physical_Modification()]. */
+
+ bool map_forward_physical_Modification( UnitBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
+/*--------------------------------------------------------------------------*/
  /// kappa times the size of this unit, i.e., set_kappa( kappa )
  /** Registered in the methods factory as "IntermittentUnitBlock::resize",
   * the name under which a Block of unknown class is sized by a kappa [see
@@ -1323,7 +1334,7 @@ class IntermittentUnitBlockRngdMod : public IntermittentUnitBlockMod
  virtual ~IntermittentUnitBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -1357,7 +1368,7 @@ class IntermittentUnitBlockSbstMod : public IntermittentUnitBlockMod
  virtual ~IntermittentUnitBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

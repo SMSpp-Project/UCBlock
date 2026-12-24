@@ -3065,6 +3065,24 @@ class ThermalUnitBlock : public UnitBlock
 /*--------------------------------------------------------------------------*/
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
 /*--------------------------------------------------------------------------*/
+ /// maps a physical Modification of this ThermalUnitBlock to its copy
+ /** Extends UnitBlock::map_forward_physical_Modification() to the
+  * ThermalUnitBlockMod: each of the data that a setter changes is set on
+  * \p R3B to its value in this ThermalUnitBlock, by the same setter, i.e.,
+  * the MaxPower, the availability, the costs, the terms of the Objective
+  * and the costs of the start-up tiers at the instants (or tiers) of
+  * \p mod, and the InitialPower; an eSetInitUD sets on \p R3B the
+  * minimum up and down times and then the InitUpDownTime, each only if it
+  * differs. False is returned for eSetInvCost, which a change of the
+  * abstract Objective issues (the design cost has no datum of its own),
+  * and for eFixVars and eUnfixVars, which a VariableMod of the abstract
+  * representation issues; the other types go to the base class. */
+
+ bool map_forward_physical_Modification( UnitBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
+/*--------------------------------------------------------------------------*/
  /// a dynamic group of rows whose number depends on the data
  /** The rows that build_rows() writes with put_dyn_row(), each with the key
   * that identifies it among the rows of the group (the indices of the loops
@@ -4670,7 +4688,7 @@ class ThermalUnitBlockRngdMod : public ThermalUnitBlockMod
  virtual ~ThermalUnitBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -4704,7 +4722,7 @@ class ThermalUnitBlockSbstMod : public ThermalUnitBlockMod
  virtual ~ThermalUnitBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

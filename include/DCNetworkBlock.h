@@ -2615,6 +2615,18 @@ class DCNetworkData : public NetworkData
   }
 
 /*--------------------------------------------------------------------------*/
+ /// maps a physical Modification of this DCNetworkBlock to its copy
+ /** Maps to the copy \p R3B the active demand (NetworkBlockMod eSetActD),
+  * the cost of the lines (eSetNetCost) and their kappa (eSetKappa), the
+  * last one with resize(), which sizes the lines of every derived class
+  * [see OTSNetworkBlock::resize()]; anything else is passed to
+  * NetworkBlock. */
+
+ bool map_forward_physical_Modification( NetworkBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
+/*--------------------------------------------------------------------------*/
  /// returns the voltage angle of node \p node
  /** The voltage angle \f$ \theta_n \f$ of the KIRCHHOFF formulation exists
   * only for a node that is an end of a line with nonzero susceptance: for
@@ -3060,7 +3072,7 @@ class DCNetworkBlockRngdMod : public DCNetworkBlockMod
  virtual ~DCNetworkBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -3092,7 +3104,7 @@ class DCNetworkBlockSbstMod : public DCNetworkBlockMod
  virtual ~DCNetworkBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

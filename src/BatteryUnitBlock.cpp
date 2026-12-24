@@ -2250,6 +2250,60 @@ void BatteryUnitBlock::set_cost( MF_dbl_sp values ,
 
 /*--------------------------------------------------------------------------*/
 
+bool BatteryUnitBlock::map_forward_physical_Modification( UnitBlock * R3B ,
+                                                          c_p_Mod mod ,
+                                                          ModParam issuePMod ,
+                                                          ModParam issueAMod )
+{
+ const auto tmod = dynamic_cast< const BatteryUnitBlockMod * >( mod );
+ if( ! tmod )
+  return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                        issuePMod ,
+                                                        issueAMod ) );
+
+ const auto copy = static_cast< BatteryUnitBlock * >( R3B );
+
+ switch( tmod->type() ) {
+  case( BatteryUnitBlockMod::eSetInitS ): {
+   std::vector< double > v = { f_InitialStorage };
+   copy->set_initial_storage( MF_dbl_sp( v ) , Range( 0 , 1 ) , issuePMod ,
+                              issueAMod );
+   return( true );
+   }
+  case( BatteryUnitBlockMod::eSetInitP ): {
+   std::vector< double > v = { f_InitialPower };
+   copy->set_initial_power( MF_dbl_sp( v ) , Range( 0 , 1 ) , issuePMod ,
+                            issueAMod );
+   return( true );
+   }
+  case( BatteryUnitBlockMod::eSetCost ):
+   return( copy_R3_data< BatteryUnitBlockRngdMod , BatteryUnitBlockSbstMod >(
+            mod , v_Cost , f_time_horizon , 0 ,
+            [ & ]( MF_dbl_sp v , Range r ) {
+             copy->set_cost( v , r , issuePMod , issueAMod );
+             } ,
+            [ & ]( MF_dbl_sp v , Subset && s ) {
+             copy->set_cost( v , std::move( s ) , false , issuePMod ,
+                             issueAMod );
+             } ) );
+  case( BatteryUnitBlockMod::eSetKappa ):
+   copy->set_kappa( f_kappa , issuePMod , issueAMod );
+   return( true );
+  case( BatteryUnitBlockMod::eSetConvKappa ):
+   // the converter has had a kappa of its own since the Modification
+   if( converter_follows_kappa() )
+    return( false );
+   copy->set_converter_kappa( f_conv_kappa , issuePMod , issueAMod );
+   return( true );
+  default:
+   return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                         issuePMod ,
+                                                         issueAMod ) );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void BatteryUnitBlock::set_weight( double k , c_ModParam issueMod )
 {
  // the copies and a design of more than one module are the same fleet, as

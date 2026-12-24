@@ -2764,6 +2764,68 @@ void NuclearUnitBlock::set_modulation_ramp( MF_dbl_sp values , Range rng ,
 
 /*--------------------------------------------------------------------------*/
 
+bool NuclearUnitBlock::map_forward_physical_Modification( UnitBlock * R3B ,
+                                                          c_p_Mod mod ,
+                                                          ModParam issuePMod ,
+                                                          ModParam issueAMod )
+{
+ const auto tmod = dynamic_cast< const NuclearUnitBlockMod * >( mod );
+ if( ( ! tmod ) || ( tmod->type() < NuclearUnitBlockMod::eTUBModLastParam ) )
+  return( ThermalUnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                               issuePMod ,
+                                                               issueAMod ) );
+
+ const auto copy = static_cast< NuclearUnitBlock * >( R3B );
+
+ using SetR = void ( NuclearUnitBlock::* )( MF_dbl_sp , Range , ModParam ,
+                                            ModParam );
+ using SetS = void ( NuclearUnitBlock::* )( MF_dbl_sp , Subset && , bool ,
+                                            ModParam , ModParam );
+
+ // the vector of data, one per instant, that the setters set_r and set_s
+ // change
+ const auto data = [ & ]( const std::vector< double > & v , SetR set_r ,
+                          SetS set_s ) {
+  return( copy_R3_data< NuclearUnitBlockRngdMod , NuclearUnitBlockSbstMod >(
+           mod , v , f_time_horizon , 0 ,
+           [ & ]( MF_dbl_sp values , Range rng ) {
+            ( copy->*set_r )( values , rng , issuePMod , issueAMod );
+            } ,
+           [ & ]( MF_dbl_sp values , Subset && subset ) {
+            ( copy->*set_s )( values , std::move( subset ) , false ,
+                              issuePMod , issueAMod );
+            } ) );
+  };
+
+ switch( tmod->type() ) {
+  case( NuclearUnitBlockMod::eSetModDP ):
+   return( data( v_modulation_ramp_up ,
+                 & NuclearUnitBlock::set_modulation_ramp_up ,
+                 & NuclearUnitBlock::set_modulation_ramp_up ) );
+  case( NuclearUnitBlockMod::eSetModDM ):
+   return( data( v_modulation_ramp_down ,
+                 & NuclearUnitBlock::set_modulation_ramp_down ,
+                 & NuclearUnitBlock::set_modulation_ramp_down ) );
+  case( NuclearUnitBlockMod::eSetModCost ):
+   return( data( v_down_modulation_cost ,
+                 & NuclearUnitBlock::set_down_modulation_costs ,
+                 & NuclearUnitBlock::set_down_modulation_costs ) );
+  case( NuclearUnitBlockMod::eSetDeepCost ):
+   return( data( v_deep_cost , & NuclearUnitBlock::set_deep_decrease_costs ,
+                 & NuclearUnitBlock::set_deep_decrease_costs ) );
+  case( NuclearUnitBlockMod::eSetModStartCost ):
+   return( data( v_down_mod_start_cost ,
+                 & NuclearUnitBlock::set_down_modulation_start_costs ,
+                 & NuclearUnitBlock::set_down_modulation_start_costs ) );
+  default:
+   return( ThermalUnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                                issuePMod ,
+                                                                issueAMod ) );
+  }
+ }  // end( NuclearUnitBlock::map_forward_physical_Modification )
+
+/*--------------------------------------------------------------------------*/
+
 void NuclearUnitBlock::update_initial_power_in_cnstrs( ModParam issueAMod )
 {
  // the rows of the band at 0 are built for the band of the initial power,

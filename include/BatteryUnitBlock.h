@@ -1923,6 +1923,17 @@ class BatteryUnitBlock : public UnitBlock
 /*--------------------------------------------------------------------------*/
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
 /*--------------------------------------------------------------------------*/
+ /// maps a physical Modification of this BatteryUnitBlock to its copy
+ /** The BatteryUnitBlockMod are mapped by calling on \p R3B the setter
+  * that has issued them with the data of this BatteryUnitBlock: the initial
+  * storage, the initial power, the cost, \f$ \kappa \f$ and the kappa of
+  * the converter [see UnitBlock::map_forward_physical_Modification()]. */
+
+ bool map_forward_physical_Modification( UnitBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
+/*--------------------------------------------------------------------------*/
  /// sets the sizes of the unit, that of the storage and that of the converter
  /** Sets \f$ \kappa \f$ to \p kappa and \f$ \kappa^{cv} \f$ to
   * \p conv_kappa [see get_converter_kappa()]: the storage is resized with its
