@@ -26090,7 +26090,7 @@ static CUData random_CU( unsigned kind )
   d.suc[ t ] = rnd( 0 , 120 );
   d.sdc[ t ] = rnd( 0 , 30 );
   }
- d.minUp = rnd( 1 , 3 );
+ d.minUp = ( kind & 128 ) ? 1 : rnd( 1 , 3 );  // 128: runs of one instant
  d.minDown = rnd( 1 , 3 );
  d.initUD = std::vector< int >{ -3 , -1 , 1 , 2 , 4 }[ rnd( 0 , 4 ) ];
  Index n = 1;
@@ -26119,6 +26119,53 @@ static CUData random_CU( unsigned kind )
   d.rup.assign( T * G , 30 );
   d.rdn.assign( T * G , 30 );
   }
+ return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a random ConversionUnitBlock of minimum up time 1 whose runs of one
+/// instant cost more than the sum that the ThermalUnitBlock of
+/// ConversionUnitDPSolver charges: two generators in [ 0 , 10 ] with
+/// y_0 + y_1 <= 12, a start-up limit on the first and a shut-down limit
+/// on the second, so that at prices ( - 1 , - 1 ) the inside, start-up,
+/// last and alone positions cost - 12 , - 12 , - 12 and - 4 [delta 8]
+
+static CUData random_CU_delta( void )
+{
+ CUData d;
+ d.T = rnd( 4 , 9 );
+ d.G = 2;
+ d.M = 1;
+ const Index T = d.T;
+ d.minP.assign( T * 2 , 0 );
+ d.maxP.assign( T * 2 , 10 );
+ d.A = { 1 , 1 };
+ d.lhs.assign( T , 0 );
+ d.rhs.assign( T , 12 );
+ d.sul.resize( T * 2 );
+ d.sdl.resize( T * 2 );
+ for( Index t = 0 ; t < T ; ++t ) {
+  d.sul[ 2 * t ] = rnd( 1 , 4 );
+  d.sul[ 2 * t + 1 ] = 10;
+  d.sdl[ 2 * t ] = 10;
+  d.sdl[ 2 * t + 1 ] = rnd( 1 , 4 );
+  }
+ d.lin.resize( T * 2 );
+ for( auto & v : d.lin )
+  v = - rnd( 1 , 12 );
+ d.cnst.resize( T );
+ d.suc.resize( T );
+ d.sdc.resize( T );
+ for( Index t = 0 ; t < T ; ++t ) {
+  d.cnst[ t ] = rnd( 0 , 60 );
+  d.suc[ t ] = rnd( 0 , 20 );
+  d.sdc[ t ] = rnd( 0 , 10 );
+  }
+ d.minUp = 1;
+ d.minDown = rnd( 1 , 2 );
+ d.initUD = std::vector< int >{ -3 , -1 , 1 , 2 }[ rnd( 0 , 3 ) ];
+ if( d.initUD > 0 )
+  d.initP = { 5 , 5 };
  return( d );
  }
 
@@ -26167,9 +26214,12 @@ static bool check_CU_solved( ConversionUnitBlock * cub , Solver * slv ,
  * and shut-down limits, reserves, delays, modules, a design and a
  * quadratic cost, are solved by every Solver of CUDPBSCfg.txt, whose value
  * and schedule have to be those of the :MILPSolver of ConvMILPBSCfg.txt;
- * the units that the Solvers refuse (ramps, the minimum up time 1 with both
- * limits, several modules with limits) have to make each of them throw
- * std::logic_error. On the accepted ones, the prices of some powers are
+ * the units that the Solvers refuse (ramps, several modules with limits,
+ * a start-up or a shut-down empty where the unit can be on) have to make
+ * each of them throw std::logic_error, and those with the minimum up time 1
+ * and limits, whose runs of one instant may cost more than the proxy says,
+ * are solved by its branching (random_CU_delta() gives some on which it is
+ * needed). On the accepted ones, the prices of some powers are
  * then changed in the Objective, as a Lagrangian dual does, a constant
  * term and a start-up cost by the setters of the unit and, with one module,
  * a commitment is fixed: the Solver, still registered, have to follow the
@@ -26179,7 +26229,7 @@ static bool check_CU_solved( ConversionUnitBlock * cub , Solver * slv ,
 
 static void test_conversion_DP( void )
 {
- int solved = 0 , refused = 0 , skipped = 0 , pooled = 0;
+ int solved = 0 , refused = 0 , skipped = 0 , pooled = 0 , single = 0;
  for( int i = 0 ; i < 160 ; ++i ) {
   unsigned kind = rnd( 0 , 31 );
   if( ( i % 8 ) == 7 )
@@ -26190,7 +26240,11 @@ static void test_conversion_DP( void )
    kind &= ~1u;                      // no limits with modules, mostly
   if( ( i % 16 ) == 5 )
    kind = 8 | 1;                     // modules with limits: refused
-  auto d = random_CU( kind );
+  if( ( i % 8 ) == 4 )
+   kind = 128 | 1 | ( kind & 6 );    // limits, MinUpTime 1: branching
+  if( ( i % 8 ) == 2 )
+   kind = 256 | 1;                   // runs of one instant dearer
+  auto d = ( kind & 256 ) ? random_CU_delta() : random_CU( kind );
   const auto what = "conversion DP " + std::to_string( i ) + " (kind " +
                     std::to_string( kind ) + ", T " + std::to_string( d.T ) +
                     ", G " + std::to_string( d.G ) + ")";
@@ -26231,8 +26285,10 @@ static void test_conversion_DP( void )
   if( thrown ) {
    check( thrown == int( nslv ) , what + ": refused by " +
           std::to_string( thrown ) + " Solver of " + std::to_string( nslv ) );
-   const bool may = ( kind & 64 ) || ( ( kind & 1 ) && ( ( d.minUp == 1 ) ||
-                                                         ( kind & 8 ) ) );
+   const bool may = ( kind & 64 ) || ( ( kind & 1 ) &&
+                    ( ( kind & 8 ) || ( msg.find( "-up at" ) !=
+                                         std::string::npos ) ||
+                      ( msg.find( "-down at" ) != std::string::npos ) ) );
    check( may , what + ": refused, " + msg );
    ++refused;
    clr->apply( cub.get() );
@@ -26241,6 +26297,8 @@ static void test_conversion_DP( void )
    }
   check( ! ( kind & 64 ) , what + ": ramps are not refused" );
   ++solved;
+  if( ( kind & 1 ) && ( d.minUp == 1 ) )
+   ++single;
 
   for( auto slv : cub->get_registered_solvers() )
    check_CU_solved( cub.get() , slv , V , what + ", " + CU_name( slv ) );
@@ -26361,7 +26419,8 @@ static void test_conversion_DP( void )
   delete clr;
   }
 
- std::cout << "conversion DP: " << solved << " units solved, " << refused
+ std::cout << "conversion DP: " << solved << " units solved (" << single
+           << " with MinUpTime 1 and limits), " << refused
            << " refused, " << skipped << " skipped (no :MILPSolver), "
            << pooled << " schedules of the pools checked" << std::endl;
  }

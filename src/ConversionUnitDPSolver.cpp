@@ -39,11 +39,15 @@
 
 #include "SMSnetCDF.h"
 
+#include <netcdf.h>
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
+#include <queue>
 #include <span>
 
 /*--------------------------------------------------------------------------*/
@@ -196,6 +200,13 @@ bool vertices( std::size_t D , const std::vector< double > & lb ,
   }
 
  return( V.size() <= maxv );
+ }
+
+/// the lock of the netCDF datasets of the proxies
+std::mutex & nc_mutex( void )
+{
+ static std::mutex m;
+ return( m );
  }
 
 /// true if the Variable is fixed
@@ -621,17 +632,13 @@ void ConversionUnitDPSolver::load_unit( void )
  for( Index t = 0 ; t < T ; ++t ) {
   const auto & p = f_pid[ t ];
   const bool su = ( p[ pSU ] != p[ pIn ] ) , sd = ( p[ pSD ] != p[ pIn ] );
+  // with N > 1 the rows of the instant bound y by a combination of the
+  // counts of the modules in each position, a set that in general strictly
+  // contains the Minkowski sum of the regions of the positions, hence whose
+  // minimum is not the sum of those of the modules
   if( ( f_N > 1 ) && ( su || sd || ( p[ pSG ] != p[ pIn ] ) ) )
    throw( std::logic_error( who + "several modules with start-up or "
                             "shut-down limits are not supported" ) );
-  // a run of one instant costs e^3 = e^1 + e^2 - e^0 + delta, and delta
-  // <= 0 if its region is that of the start-up or of the last position
-  if( ( t + 1 < T ) && ( f_minup <= 1 ) && ( p[ pSG ] != p[ pSU ] ) &&
-      ( p[ pSG ] != p[ pSD ] ) )
-   throw( std::logic_error( who + "MinUpTime 1 with a run of one instant "
-                            "at " + std::to_string( t ) + " whose region is "
-                            "not that of the start-up or of the shut-down "
-                            "is not supported" ) );
   if( f_polys[ p[ pIn ] ].nv == 0 )
    continue;  // the unit is off at t
   const Index from = ( ( f_tau0 > 0 ) && ( f_N > f_init_on ) ) ? 0 : f_t0;
@@ -878,8 +885,20 @@ void ConversionUnitDPSolver::build_proxies( void )
    continue;
   const int tau0 = ( k == 0 ) ? f_tau0 : - int( f_mindown );
 
-  NcMemFile file;
-  auto g = file.addGroup( "Proxy" );
+  // the data are written in a dataset in memory of the netCDF classic
+  // format, which needs no HDF5, and netCDF is not thread safe
+  std::lock_guard< std::mutex > guard( nc_mutex() );
+  int ncid;
+  if( nc_create( "ConversionUnitDPSolver" ,
+                 NC_DISKLESS | NC_64BIT_DATA | NC_CLOBBER , & ncid )
+      != NC_NOERR )
+   throw( std::runtime_error( classname() + "::build_proxies: cannot "
+                              "create a netCDF dataset in memory" ) );
+  struct NcClose {
+   int id;
+   ~NcClose() { nc_close( id ); }
+   } nc_close_guard{ ncid };
+  netCDF::NcGroup g( ncid );
   g.putAtt( "type" , "ThermalUnitBlock" );
   g.addDim( "TimeHorizon" , T );
   auto NI = g.addDim( "NumberIntervals" , T );
@@ -905,7 +924,6 @@ void ConversionUnitDPSolver::build_proxies( void )
    g.addVar( "InitialPower" , netCDF::NcDouble() ).putVar( & ip );
    }
   auto blk = Block::new_Block( g );
-  file.close();
   f_proxy[ k ] = dynamic_cast< ThermalUnitBlock * >( blk );
   if( ! f_proxy[ k ] ) {
    delete blk;
@@ -929,20 +947,22 @@ void ConversionUnitDPSolver::push_costs( void )
  std::array< std::vector< double > , 4 > c;
  for( auto & v : c )
   v.assign( T , 0 );
+ f_delta.assign( T , 0 );
  auto fin = []( double x ) { return( x < INF ); };
  for( Index t = 0 ; t < T ; ++t ) {
   const auto & e = f_E[ t ];
   if( ( f_minup <= 1 ) && ( t + 1 < T ) && fin( e[ pIn ] ) &&
-      fin( e[ pSU ] ) && fin( e[ pSD ] ) && fin( e[ pSG ] ) ) {
-   const double d = e[ pSG ] - e[ pSU ] - e[ pSD ] + e[ pIn ];
-   const double tol = 1e-9 * ( 1 + std::abs( e[ pSG ] ) +
+      fin( e[ pSU ] ) && fin( e[ pSD ] ) ) {
+   const double d = fin( e[ pSG ] ) ? e[ pSG ] - e[ pSU ] - e[ pSD ] +
+                                      e[ pIn ] : INF;
+   const double tol = d == INF ? 0 :
+                      1e-9 * ( 1 + std::abs( e[ pSG ] ) +
                                std::abs( e[ pSU ] ) + std::abs( e[ pSD ] ) +
                                std::abs( e[ pIn ] ) );
    if( d > tol )
-    throw( std::logic_error( classname() + "::push_costs: a run of one "
-                             "instant at " + std::to_string( t ) + " costs "
-                             "more than the reduction can say" ) );
-   c[ 3 ][ t ] = std::min( d , 0.0 );
+    f_delta[ t ] = d;  // left to the branching [see solve_class()]
+   else
+    c[ 3 ][ t ] = std::min( d , 0.0 );
    }
   c[ 0 ][ t ] = f_cu[ t ] + ( fin( e[ pIn ] ) ? e[ pIn ] : 0 ) - c[ 3 ][ t ];
   c[ 1 ][ t ] = f_cv[ t ] + ( fin( e[ pIn ] ) && fin( e[ pSU ] )
@@ -986,48 +1006,50 @@ void ConversionUnitDPSolver::push_costs( void )
 
 /*--------------------------------------------------------------------------*/
 
-void ConversionUnitDPSolver::push_fixings( void )
+bool ConversionUnitDPSolver::push_fixings( Index k ,
+                                           const std::vector< int > & fix )
 {
- // the commitment of a proxy is fixed to 0 where the inside region is
- // empty and, for one module, where the unit is fixed; the fixings of the
- // proxy itself (its initial state) are left alone, and a clash with them
- // is recorded as the infeasibility of the class
- for( Index k = 0 ; k < 2 ; ++k ) {
-  auto pb = f_proxy[ k ];
-  if( ! pb )
-   continue;
-  auto u = pb->get_commitment( 0 );
-  for( Index t = 0 ; t < f_T ; ++t ) {
-   int want = f_fix[ t ];
-   if( f_polys[ f_pid[ t ][ pIn ] ].nv == 0 )
-    want = ( want == 1 ) ? 2 : 0;  // 2: on where it cannot be
-   const bool ours = f_ourfix[ k ][ t ];
-   if( want < 0 ) {
-    if( ours ) {
-     u[ t ].is_fixed( false );
-     f_ourfix[ k ][ t ] = false;
-     }
-    continue;
-    }
-   const double val = ( want == 1 ) ? 1 : 0;
-   if( want == 2 ) {
-    f_clash[ k ] = true;
-    continue;
-    }
-   if( u[ t ].is_fixed() && ( ! ours ) ) {
-    if( std::abs( u[ t ].get_value() - val ) > 0.5 )
-     f_clash[ k ] = true;
-    continue;
-    }
-   if( ours && ( u[ t ].get_value() == val ) )
-    continue;
-   if( ours )
-    u[ t ].is_fixed( false );
-   u[ t ].set_value( val );
-   u[ t ].is_fixed( true );
-   f_ourfix[ k ][ t ] = true;
+ // the commitment of the proxy is fixed to 0 where the inside region is
+ // empty and, for one module, where the unit is fixed, and as the node of
+ // the branching says; the fixings of the proxy itself (its initial state)
+ // are left alone, and a clash with any of them makes the node infeasible
+ auto u = f_proxy[ k ]->get_commitment( 0 );
+ bool ok = true;
+ for( Index t = 0 ; t < f_T ; ++t ) {
+  int want = f_fix[ t ];
+  if( fix[ t ] >= 0 ) {
+   if( ( want >= 0 ) && ( want != fix[ t ] ) )
+    ok = false;
+   want = fix[ t ];
    }
+  if( f_polys[ f_pid[ t ][ pIn ] ].nv == 0 ) {
+   if( want == 1 )
+    ok = false;
+   want = 0;
+   }
+  const bool ours = f_ourfix[ k ][ t ];
+  if( want < 0 ) {
+   if( ours ) {
+    u[ t ].is_fixed( false );
+    f_ourfix[ k ][ t ] = false;
+    }
+   continue;
+   }
+  const double val = want;
+  if( u[ t ].is_fixed() && ( ! ours ) ) {
+   if( std::abs( u[ t ].get_value() - val ) > 0.5 )
+    ok = false;
+   continue;
+   }
+  if( ours && ( u[ t ].get_value() == val ) )
+   continue;
+  if( ours )
+   u[ t ].is_fixed( false );
+  u[ t ].set_value( val );
+  u[ t ].is_fixed( true );
+  f_ourfix[ k ][ t ] = true;
   }
+ return( ok );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1158,9 +1180,6 @@ int ConversionUnitDPSolver::compute( bool changedvars )
    f_ourfix[ k ].assign( f_T , false );
   }
  push_costs();
- f_clash = { false , false };
- push_fixings();
-
  // the design candidates and the classes they need
  std::vector< double > xs = { 1 };
  if( f_design ) {
@@ -1181,7 +1200,9 @@ int ConversionUnitDPSolver::compute( bool changedvars )
   need[ 1 ] = need[ 1 ] || ( nB > 0 );
   }
 
- f_pool = ( f_N == 1 ) && ( ! f_design );
+ f_pool = ( f_N == 1 ) && ( ! f_design ) &&
+          std::all_of( f_delta.begin() , f_delta.end() ,
+                       []( double d ) { return( d == 0 ); } );
  std::array< double , 2 > V{ INF , INF } , L{ INF , INF };
  for( Index k = 0 ; k < 2 ; ++k ) {
   if( ! need[ k ] )
@@ -1189,16 +1210,9 @@ int ConversionUnitDPSolver::compute( bool changedvars )
   if( ! f_inner[ k ] || ! f_proxy[ k ] )
    throw( std::logic_error( classname() + "::compute: a class of modules "
                             "with no Solver" ) );
-  if( f_clash[ k ] )
-   continue;  // infeasible
-  f_inner[ k ]->set_par( dblUpCutOff , f_pool ? f_up_cut - f_const : INF );
-  const int st = f_inner[ k ]->compute( changedvars );
-  if( st == kInfeasible )
-   continue;
-  if( ( st != kOK ) && ( st != kStopTime ) && ( st != kStopIter ) )
+  const int st = solve_class( k , changedvars , V[ k ] , L[ k ] );
+  if( ( st != kOK ) && ( st != kInfeasible ) )
    return( f_status = st );
-  V[ k ] = f_inner[ k ]->get_var_value();
-  L[ k ] = f_inner[ k ]->get_lb();
   }
 
  // the best design, the larger at a tie
@@ -1235,6 +1249,122 @@ int ConversionUnitDPSolver::compute( bool changedvars )
 
 /*--------------------------------------------------------------------------*/
 
+void ConversionUnitDPSolver::capture( Index k )
+{
+ f_inner[ k ]->get_var_solution();
+ auto u = f_proxy[ k ]->get_commitment( 0 );
+ f_sched[ k ].resize( f_T );
+ for( Index t = 0 ; t < f_T ; ++t )
+  f_sched[ k ][ t ] = u[ t ].get_value() >= 0.5;
+ }
+
+/*--------------------------------------------------------------------------*/
+
+int ConversionUnitDPSolver::solve_class( Index k , bool changedvars ,
+                                         double & val , double & lb )
+{
+ /* With delta_t > 0 at some t, the proxy charges a run of one instant at t
+  * delta_t less than it costs, hence its optimum is a lower bound: the
+  * nodes of a best-first branching fix the commitment of the proxy so that
+  * a run of one instant at t is either impossible (u_t = 0, or u_t = 1
+  * with u_{t-1} = 1, or with u_{t-1} = 0 and u_{t+1} = 1) or forced, and
+  * then paid delta_t on top; the four children partition the schedules of
+  * the node, and a node whose schedule has no run of one instant at such
+  * a t that it does not force is solved exactly. */
+ const Index T = f_T;
+ const bool before = ( k == 0 ) && ( f_tau0 > 0 );
+ struct Node {
+  double lb;
+  double extra;
+  std::vector< int > fix;
+  std::vector< char > forced;
+  };
+ auto cmp = []( const Node & a , const Node & b ) { return( a.lb > b.lb ); };
+ std::priority_queue< Node , std::vector< Node > , decltype( cmp ) > open(
+                                                                       cmp );
+ open.push( Node{ -INF , 0 , std::vector< int >( T , -1 ) ,
+                  std::vector< char >( T , 0 ) } );
+ val = lb = INF;
+ const bool pool = f_pool && ( k == 0 );
+ bool first = true;
+ while( ! open.empty() ) {
+  Node nd = open.top();
+  open.pop();
+  if( nd.lb >= val - 1e-9 * std::max( 1.0 , std::abs( val ) ) )
+   break;
+  if( ! push_fixings( k , nd.fix ) )
+   continue;
+  f_inner[ k ]->set_par( dblUpCutOff , pool ? f_up_cut - f_const : INF );
+  const int st = f_inner[ k ]->compute( first && changedvars );
+  first = false;
+  if( st == kInfeasible )
+   continue;
+  if( ( st != kOK ) && ( st != kStopTime ) && ( st != kStopIter ) )
+   return( st );
+  const double v = f_inner[ k ]->get_var_value() + nd.extra;
+  if( v >= val )
+   continue;
+  auto u = f_proxy[ k ]->get_commitment( 0 );
+  auto on = [ & ]( Index t ) { return( u[ t ].get_value() >= 0.5 ); };
+  double truev = v;
+  Index br = T;
+  for( Index t = 0 ; t + 1 < T ; ++t )
+   if( ( f_delta[ t ] > 0 ) && ( ! nd.forced[ t ] ) && on( t ) &&
+       ( ! on( t + 1 ) ) && ( t ? ! on( t - 1 ) : ! before ) ) {
+    truev += f_delta[ t ];
+    if( br == T )
+     br = t;
+    }
+  if( truev < val ) {
+   val = truev;
+   lb = f_inner[ k ]->get_lb() + nd.extra;
+   capture( k );
+   }
+  if( br == T )
+   continue;
+  // the four children of the run of one instant at br
+  auto child = [ & ]( std::initializer_list< std::pair< Index , int > > f ,
+                      bool force ) {
+   Node c{ v , nd.extra , nd.fix , nd.forced };
+   for( auto [ t , x ] : f ) {
+    if( ( c.fix[ t ] >= 0 ) && ( c.fix[ t ] != x ) )
+     return;
+    c.fix[ t ] = x;
+    }
+   if( force ) {
+    if( f_delta[ br ] == INF )
+     return;
+    c.extra += f_delta[ br ];
+    c.lb += f_delta[ br ];
+    c.forced[ br ] = 1;
+    }
+   open.push( std::move( c ) );
+   };
+  child( { { br , 0 } } , false );
+  if( br ) {
+   child( { { br , 1 } , { br - 1 , 1 } } , false );
+   child( { { br , 1 } , { br - 1 , 0 } , { br + 1 , 1 } } , false );
+   child( { { br , 1 } , { br - 1 , 0 } , { br + 1 , 0 } } , true );
+   }
+  else {
+   child( { { br , 1 } , { br + 1 , 1 } } , false );
+   child( { { br , 1 } , { br + 1 , 0 } } , true );
+   }
+  }
+ if( val == INF ) {
+  lb = INF;
+  return( kInfeasible );
+  }
+ // with no branching the bound is that of the inner Solver, otherwise the
+ // value, the search having closed the gap
+ if( ! std::all_of( f_delta.begin() , f_delta.end() ,
+                    []( double d ) { return( d == 0 ); } ) )
+  lb = val;
+ return( kOK );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 bool ConversionUnitDPSolver::new_var_solution( void )
 {
  if( ( ! f_has_sol ) || ( ! f_pool ) || ( ! f_inner[ 0 ] ) )
@@ -1242,6 +1372,7 @@ bool ConversionUnitDPSolver::new_var_solution( void )
  if( ! f_inner[ 0 ]->new_var_solution() )
   return( false );
  f_val = f_inner[ 0 ]->get_var_value() + f_const;
+ capture( 0 );
  return( true );
  }
 
@@ -1261,13 +1392,12 @@ void ConversionUnitDPSolver::get_var_solution( Configuration * solc )
  for( Index k = 0 ; k < 2 ; ++k ) {
   if( f_n[ k ] <= 0 )
    continue;
-  f_inner[ k ]->get_var_solution();
-  auto pu = f_proxy[ k ]->get_commitment( 0 );
+  const auto & pu = f_sched[ k ];
   const bool before = ( k == 0 ) && ( f_tau0 > 0 );
   for( Index t = 0 ; t < T ; ++t ) {
-   const bool on = pu[ t ].get_value() >= 0.5;
-   const bool prev = t ? ( pu[ t - 1 ].get_value() >= 0.5 ) : before;
-   const bool next = ( t + 1 < T ) && ( pu[ t + 1 ].get_value() >= 0.5 );
+   const bool on = pu[ t ];
+   const bool prev = t ? bool( pu[ t - 1 ] ) : before;
+   const bool next = ( t + 1 < T ) && pu[ t + 1 ];
    if( prev && ( ! on ) )
     ww[ t ] += f_n[ k ];
    if( ! on )

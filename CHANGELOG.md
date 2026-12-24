@@ -19,12 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of unit power whose costs carry those values, with all their parameters;
   modules with no start-up or shut-down limit are split into those on and
   those off before the horizon, and a binary or integer design is chosen
-  among the ends of its range. `intMaxVertices` (1000) bounds the vertices
-  of a region. Ramps, a continuous design, a quadratic cost with several
-  generators, modules or reserves, modules with start-up or shut-down
-  limits and a minimum up time of 1 with an instant whose region alone is
-  neither that of the start-up nor that of the last position are refused
-  with `std::logic_error`. The unit test compares them, with each
+  among the ends of its range. With a minimum up time of 1, a run of one
+  instant that costs more than the `ThermalUnitBlock` can say is handled by
+  a best-first branching on the commitment around it. `intMaxVertices`
+  (1000) bounds the vertices of a region. Ramps, a continuous design, a
+  quadratic cost with several generators, modules or reserves, and modules
+  with start-up or shut-down limits are refused with `std::logic_error`.
+  The `ThermalUnitBlock` is read from a netCDF classic dataset in memory,
+  which needs no HDF5. The unit test compares them, with each
   search and pool of `CUDPBSCfg.txt`, with a `:MILPSolver` on random units,
   before and after changes of the costs and of the fixings.
 

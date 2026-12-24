@@ -63,7 +63,18 @@
  * \f$ \mathcal{Q}^2_t \f$ are in \f$ \mathcal{Q}^0_t \f$,
  * \f$ \delta_t \leq 0 \f$ if \f$ \mathcal{Q}^3_t \f$ is one of them;
  * \f$ \delta_t \f$ is taken 0 if the minimum up time is at least 2, no
- * run having one instant then but at the end of the horizon. This
+ * run having one instant then but at the end of the horizon. Where
+ * \f$ \delta_t > 0 \f$ the proxy has linear cost 0 at \f$ t \f$, i.e.,
+ * it charges a run of one instant at \f$ t \f$ \f$ \delta_t \f$ less
+ * than it costs, and its optimum is a lower bound: then the Solver runs a
+ * best-first branching whose nodes fix the commitment of the proxy, the
+ * four children of a run of one instant at \f$ t \f$ being
+ * \f$ u_t = 0 \f$, \f$ u_t = u_{t-1} = 1 \f$, \f$ u_t = u_{t+1} = 1 ,
+ * u_{t-1} = 0 \f$ and the run itself, paid \f$ \delta_t \f$ on top
+ * (\f$ \delta_t = + \infty \f$ if \f$ \mathcal{Q}^3_t \f$ is empty);
+ * a node whose schedule has no run of one instant left unpaid at such a
+ * \f$ t \f$ is solved exactly, and the search stops when the bound of the
+ * best open node reaches the best schedule. This
  * ThermalUnitBlock is built by the Solver and solved by the inner Solver,
  * which therefore runs exactly its search on the costs (2), with all its
  * parameters; an instant
@@ -92,8 +103,11 @@
  * method that throws, what they would not solve exactly: the ramp rows, a
  * design of kind (c), a quadratic cost with more than one generator, a
  * reserve or several modules, several modules with start-up or shut-down
- * limits, the minimum up time 1 with an instant whose alone polytope is
- * neither the start-up nor the last one, a start-up or shut-down position
+ * limits (with \f$ N \f$ modules the rows bound \f$ y_t \f$ by a
+ * combination of the counts of the modules in each position, a set that
+ * in general strictly contains the Minkowski sum of the polytopes of the
+ * modules, so that its minimum is not the sum of theirs), a start-up or
+ * shut-down position
  * that is empty at an instant where the inside one is not, a fixed
  * Variable other than the commitment (with one module) and the design, a
  * Variable in the Objective that is not of the unit, and a polytope with
@@ -154,11 +168,12 @@ namespace SMSpp_di_unipi_it
  * are those of the inner ThermalUnitDPSolver, to which they are passed on
  * (the search of intBoundPrune and strAStarScheme, intMaxThread, intMaxSol,
  * the accuracies), plus intMaxVertices; the pool of intMaxSol is that of
- * the inner Solver for a unit of one module without a design, and empty
- * otherwise. The values are those of one copy of the unit, and they are
- * exact: get_lb() and get_ub() are those of the inner Solver plus the
- * constant of the Objective, the value of the reserves and the powers
- * included, with the error of its dblDomEps if any. After a
+ * the inner Solver for a unit of one module without a design and with no
+ * \f$ \delta_t > 0 \f$, and empty otherwise. The values are those of one
+ * copy of the unit, and they are exact: get_lb() and get_ub() are those of
+ * the inner Solver plus the constant of the Objective, the value of the
+ * reserves and the powers included, with the error of its dblDomEps if
+ * any (after a branching, get_lb() is the value found). After a
  * new_var_solution() that returns true, get_ub() and get_var_value() are
  * the value of the new schedule.
  *
@@ -327,7 +342,13 @@ class ConversionUnitDPSolver : public Solver
  void build_proxies( void );    ///< builds the ThermalUnitBlock(s)
  void delete_proxies( void );   ///< deletes them
  void push_costs( void );       ///< passes (2) on to the proxies
- void push_fixings( void );     ///< fixes their commitment
+ /// fixes the commitment of the proxy k, with the fixings fix of a node
+ bool push_fixings( Index k , const std::vector< int > & fix );
+
+ /// solves the class k, by branching on the runs of one instant if needed
+ int solve_class( Index k , bool changedvars , double & val , double & lb );
+
+ void capture( Index k );      ///< the schedule of the proxy k
  bool process_modifications( void );  ///< true if anything changed
  int guts_of_process( const Modification * mod );  ///< 0 / 1 / 2 / 3
 
@@ -390,7 +411,8 @@ class ConversionUnitDPSolver : public Solver
                                                  ///< or the power if quad
  std::vector< int > f_fix;   ///< fixed commitment: -1 no, 0 off, 1 on
  std::array< std::vector< bool > , 2 > f_ourfix;  ///< fixed by the Solver
- std::array< bool , 2 > f_clash{};  ///< a class has clashing fixings
+ std::vector< double > f_delta;  ///< delta_t > 0 of a run of one instant
+ std::array< std::vector< char > , 2 > f_sched;  ///< the schedules
 
  int f_status = kError;      ///< of the last compute()
  bool f_has_sol = false;

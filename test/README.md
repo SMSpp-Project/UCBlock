@@ -30,8 +30,10 @@ programming solvers of a `ConversionUnitBlock`, `ConversionUnitDPSolver` and
 compared with the `:MILPSolver` on random units with integer data (several
 generators and operating rows, start-up and shut-down limits, reserves,
 delays, modules, a design, a quadratic cost), before and after changes of the
-prices, of the costs and of the fixings; the units they do not solve (ramps,
-modules with limits) have to be refused by all of them.
+prices, of the costs and of the fixings, some of them with a minimum up time
+of 1 and start-up and shut-down limits, whose runs of one instant the solvers
+branch on; the units they do not solve (ramps, modules with limits) have to be
+refused by all of them.
 
 Every `UnitBlock` and `NetworkBlock` of the module, and a `UCBlock` with no
 unit or with one unit of each kind on two nodes, is then written in a netCDF
