@@ -43,7 +43,8 @@ electricity. Other kinds of units
 and networks can easily be added, and specialised solution methods for certain
 units (e.g., `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` for
 `ThermalUnitBlock`, `NuclearUnitDPSolver` and `NuclearUnitExtDPSolver` for
-`NuclearUnitBlock`) can be developed.
+`NuclearUnitBlock`, `BatteryUnitDPSolver` for `BatteryUnitBlock`) can be
+developed.
 
 
 ## Getting started

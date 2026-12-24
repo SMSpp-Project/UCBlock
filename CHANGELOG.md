@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `BatteryUnitDPSolver`, the dynamic programming Solver of a
+  `BatteryUnitBlock` without the binary variables of the charge: the
+  optimal cost to reach the level v_t is convex piecewise linear, the
+  infimal convolution of the cost of an instant with the one of the
+  previous instant scaled by the standing loss, and the recursion is exact,
+  with the reserves, the converter, the reference schedule and prices on
+  any `Variable` of the unit, as the ones of a `LagBFunction`. The cyclic
+  level is solved by maximizing the concave dual of the row that closes
+  the cycle by intersection of tangents. The changes of the coefficients of
+  the `Objective` resume the recursion at the first instant whose price
+  changed. A unit with ramps, a design variable or the binary variables of
+  the charge is refused with `std::logic_error`.
+- `test/BUDPBSCfg.txt`, and the unit test compares `BatteryUnitDPSolver`
+  with the `:MILPSolver` on random units, cyclic ones and repricings
+  included, and checks the refusals.
+
 - `ThermalUnitBlock::form_bits()`, the bits of the formulation int that the
   class reads, extended by `NuclearUnitBlock`: a formulation int that is
   negative or has another bit is refused with `std::invalid_argument`
