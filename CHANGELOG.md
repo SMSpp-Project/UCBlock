@@ -1219,7 +1219,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it read the missing duals out of bounds. The pieces only the argument
   has are ignored
 
-
 - `NuclearUnitExtDPSolver` and `NuclearUnitDPSolver` reload their data
   when a new InitialPower or initial state changes whether L^M may bind
   with the same `max_mod_length()`, where they let a modulation from the
