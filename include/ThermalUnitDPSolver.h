@@ -561,13 +561,15 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   * itself if no state has been so removed. */
  OFValue get_lb( void ) override;
 
- /// returns a valid upper bound on the optimal objective function value
- OFValue get_ub( void ) override { return( f_end.lab ); }
-
- /// returns the value of the current solution, if any
- OFValue get_var_value( void ) override {
+ /// returns the value of the schedule that get_var_solution() writes
+ /** The optimal value after compute(), that of the schedule of the pool
+  * after a new_var_solution() that returned true [see Solver::get_ub()]. */
+ OFValue get_ub( void ) override {
   return( f_pool_sols > 1 ? f_pool_val : f_end.lab );
   }
+
+ /// returns the value of the current solution, if any
+ OFValue get_var_value( void ) override { return( get_ub() ); }
 
  /// moves to the next schedule of the pool of the eps-optimal ones
  /** After compute(), the optimal schedule is the first of a pool of at most
@@ -585,13 +587,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   * the pool holds the arcs of the eps-optimal schedules, which a master
   * problem built on the arcs, as the restricted DP formulation of
   * ThermalUnitBlock, may need besides the optimal one. The schedule is
-  * written by get_var_solution() and its value is given by get_var_value(),
-  * while get_lb() and get_ub() stay at the optimal value; the next compute()
-  * goes back to the optimal schedule. The pool needs the labels of every
-  * node, hence it is empty with intBoundPrune nonzero, for a unit whose
-  * states carry labels and for a unit with a design decision. The backward
-  * pass costs as much as the shortest path, i.e., \f$ O( T^2 ) \f$ arcs
-  * without any economic dispatch, and each schedule as its recovery. */
+  * written by get_var_solution() and its value is given by get_var_value()
+  * and get_ub(), as Solver asks, while get_lb() stays at the optimal value;
+  * the next compute() goes back to the optimal schedule. The pool needs the
+  * labels of every node, hence it is empty with intBoundPrune nonzero, for
+  * a unit whose states carry labels and for a unit with a design decision.
+  * The backward pass costs as much as the shortest path, i.e.,
+  * \f$ O( T^2 ) \f$ arcs without any economic dispatch, and each schedule
+  * as its recovery. */
  bool new_var_solution( void ) override;
 
 /*--------------------------------------------------------------------------*/

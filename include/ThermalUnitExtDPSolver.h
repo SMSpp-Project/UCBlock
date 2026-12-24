@@ -517,23 +517,26 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   }
 
  /// returns a valid upper bound on the optimal objective function value
- OFValue get_ub( void ) override { return( f_best_cost ); }
-
- /// returns the value of the current solution, if any
- OFValue get_var_value( void ) override {
+ /** The value of the best schedule after compute(), that of the other
+  * schedule after a new_var_solution() that returned true [see
+  * Solver::get_ub()]. */
+ OFValue get_ub( void ) override {
   return( f_alt_sols > 1 ? f_alt_val : f_best_cost );
   }
+
+ /// returns the value of the current solution, if any
+ OFValue get_var_value( void ) override { return( get_ub() ); }
 
  /// computes another schedule, if any, out of the last run
  /** Up to intMaxSol - 1 schedules besides the optimal one, out of the
   * on-states at the last instant in increasing order of their least value,
   * and of the ending off, as LagBFunction asks for further linearizations:
   * each is the backtrack of a different final state, hence a feasible
-  * schedule, written by get_var_solution() and valued by get_var_value(),
-  * while get_lb() and get_ub() stay at those of the run; the next
-  * compute() goes back to the optimal schedule. None when the schedule
-  * returned is an incumbent rather than a path of the run, or with a
-  * design decision; each costs a backtrack, \f$ O( T ) \f$. */
+  * schedule, written by get_var_solution() and valued by get_var_value()
+  * and get_ub(), as Solver asks, while get_lb() stays at that of the run;
+  * the next compute() goes back to the optimal schedule. None when the
+  * schedule returned is an incumbent rather than a path of the run, or with
+  * a design decision; each costs a backtrack, \f$ O( T ) \f$. */
  bool new_var_solution( void ) override;
 
 /*--------------------------------------------------------------------------*/

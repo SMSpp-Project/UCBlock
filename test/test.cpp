@@ -995,6 +995,8 @@ static void test_DP_pool( void )
     check( v <= opt + eps + 1e-6 , what + ": a schedule beyond the "
 	   "tolerance" );
     check( close( slv->get_lb() , opt ) , what + ": the lb has moved" );
+    check( close( slv->get_ub() , v ) , what + ": get_ub() is not the "
+	   "value of the schedule" );
     std::vector< bool > u( d.T );
     for( Index t = 0 ; t < d.T ; ++t )
      u[ t ] = tub->get_commitment( 0 )[ t ].get_value() > 0.5;
@@ -25803,9 +25805,9 @@ static void test_nuclear_DP_dom_uses( void )
  * (TUEDPCfg-sols.txt): new_var_solution() gives one or two more (the
  * final states that the bounds have left), each feasible, valued by
  * get_var_value() as the Objective values it, not below the optimum and
- * different from the others, and no more; get_lb() and
- * get_ub() stay at the optimum, and the next compute() goes back to the
- * optimal schedule. */
+ * different from the others, and no more; get_ub() is the value of each
+ * schedule and get_lb() stays at that of the run, and the next compute()
+ * goes back to the optimal schedule. */
 
 static void test_nuclear_DP_more_schedules( void )
 {
@@ -25824,6 +25826,7 @@ static void test_nuclear_DP_more_schedules( void )
   };
  const auto st = slv->compute();
  const double z = slv->get_ub();
+ const double lb = slv->get_lb();
  const double tol = 1e-6 * std::max( 1.0 , std::abs( z ) );
  slv->get_var_solution();
  std::vector< std::vector< double > > seen = { power() };
@@ -25841,7 +25844,8 @@ static void test_nuclear_DP_more_schedules( void )
   check( std::find( seen.begin() , seen.end() , p ) == seen.end() , what +
          ": the same as an earlier one" );
   seen.push_back( p );
-  check( close( slv->get_ub() , z ) , what + ": get_ub() moves" );
+  check( close( slv->get_ub() , v ) && close( slv->get_lb() , lb ) , what +
+	 ": get_ub() is not its value, or get_lb() moves" );
   }
  check( ( st == Solver::kOK ) && ( more >= 1 ) && ( more <= 2 ) , "more "
         "schedules of a run: " + std::to_string( more ) +

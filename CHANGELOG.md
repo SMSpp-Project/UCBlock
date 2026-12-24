@@ -1206,6 +1206,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- After a `new_var_solution()` that returns true, `get_ub()` of
+  `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver`, hence of the nuclear
+  ones, is the value of the new schedule, as `Solver` asks and
+  `CPXMILPSolver` does; before, it stayed at the optimal value.
+  `get_var_value()`, which `LagBFunction` reads, was already right.
 - `UCBlockSolution::clone( true )` gives a `UCBlockSolution` of the same
   shape, empty: the sizes, the format of the networks, the empty clones of
   the `Solution` of the units and of the networks and the groups of duals,
