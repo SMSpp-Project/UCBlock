@@ -1222,6 +1222,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With `intUseCutOff` 1, `ThermalUnitExtDPSolver` bounds its states by
+  `dblUpCutOff` less the value of the reactive power, which the states do
+  not carry: `dblUpCutOff` is on the value of the unit, and a unit with a
+  priced reactive power was cut off at the wrong level, e.g., returning
+  `kCutOff` on a unit worth less than the cutoff. The value of the
+  reactive power is `ThermalUnitDPSolverBase::reactive_value()`, used also
+  by `design_value()`; `test/TUEDPCfg-cut-r.txt`, and the unit test checks
+  the case.
+
 - `ThermalUnitBlock::f_ignore_netcdf_vars`, written by `ignore_reserve()`
   and read when a `ThermalUnitBlock` is deserialized, is a
   `std::atomic<bool>`, as several threads (those of

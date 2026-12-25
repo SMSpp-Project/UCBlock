@@ -25753,7 +25753,9 @@ static void test_DP_chord_majorant( void )
  * have cut pieces.
  * Then a cutoff of -100 (TUEDPCfg-cut.txt) on a unit worth -200 on
  * throughout, which it has to find, and on one worth -40, at which it stops
- * with kCutOff and a lower bound not above the optimum. */
+ * with kCutOff and a lower bound not above the optimum. Last, a cutoff of
+ * -3030 (TUEDPCfg-cut-r.txt) on the ThermalUnitExtDPSolver of a thermal
+ * unit worth -3060, of which -60 the reactive power, that it has to find. */
 
 static void test_nuclear_DP_dom_uses( void )
 {
@@ -25832,6 +25834,25 @@ static void test_nuclear_DP_dom_uses( void )
   cub->unregister_Solver( slv , true );
   delete cub;
   }
+
+ auto tub = new_TU_vec( 3 , { { "MinPower" , { 10 , 10 , 10 } } ,
+                              { "MaxPower" , { 100 , 100 , 100 } } ,
+                              { "LinearTerm" , { -10 , -10 , -10 } } ,
+                              { "MinReactivePower" , { -20 , -20 , -20 } } ,
+                              { "MaxReactivePower" , { 30 , 30 , 30 } } } ,
+                        2 , 50 , 1 , 1 );
+ tub->set_reactive_power( true );
+ generate_from_file( tub , "TUBCfg-T.txt" );
+ std::vector< double > rt( 3 , 1 );
+ tub->set_reactive_linear_term( Block::MF_dbl_sp( rt ) , Range( 0 , 3 ) );
+ auto slv = new_DP( "ThermalUnitExtDPSolver TUEDPCfg-cut-r.txt" );
+ tub->register_Solver( slv );
+ const auto st = slv->compute();
+ check( ( st == Solver::kOK ) && close( slv->get_ub() , -3060 ) ,
+        "cutoff -3030 with reactive power, optimum -3060: status " +
+        std::to_string( st ) + ", value " + str( slv->get_ub() ) );
+ tub->unregister_Solver( slv , true );
+ delete tub;
  }
 
 /*--------------------------------------------------------------------------*/
