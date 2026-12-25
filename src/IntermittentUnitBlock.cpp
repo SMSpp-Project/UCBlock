@@ -1257,6 +1257,55 @@ void IntermittentUnitBlock::set_active_power_cost( MF_dbl_sp values ,
 
 /*--------------------------------------------------------------------------*/
 
+bool IntermittentUnitBlock::map_forward_physical_Modification(
+                                                  UnitBlock * R3B ,
+                                                  c_p_Mod mod ,
+                                                  ModParam issuePMod ,
+                                                  ModParam issueAMod )
+{
+ const auto tmod = dynamic_cast< const IntermittentUnitBlockMod * >( mod );
+ if( ! tmod )
+  return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                        issuePMod ,
+                                                        issueAMod ) );
+
+ const auto copy = static_cast< IntermittentUnitBlock * >( R3B );
+
+ switch( tmod->type() ) {
+  case( IntermittentUnitBlockMod::eSetMaxP ):
+   return( copy_R3_data< IntermittentUnitBlockRngdMod ,
+                         IntermittentUnitBlockSbstMod >(
+            mod , v_MaxPower , f_time_horizon , 0 ,
+            [ & ]( MF_dbl_sp v , Range r ) {
+             copy->set_maximum_power( v , r , issuePMod , issueAMod );
+             } ,
+            [ & ]( MF_dbl_sp v , Subset && s ) {
+             copy->set_maximum_power( v , std::move( s ) , false , issuePMod ,
+                                      issueAMod );
+             } ) );
+  case( IntermittentUnitBlockMod::eSetActPCost ):
+   return( copy_R3_data< IntermittentUnitBlockRngdMod ,
+                         IntermittentUnitBlockSbstMod >(
+            mod , v_ActivePowerCost , f_time_horizon , 0 ,
+            [ & ]( MF_dbl_sp v , Range r ) {
+             copy->set_active_power_cost( v , r , issuePMod , issueAMod );
+             } ,
+            [ & ]( MF_dbl_sp v , Subset && s ) {
+             copy->set_active_power_cost( v , std::move( s ) , false ,
+                                          issuePMod , issueAMod );
+             } ) );
+  case( IntermittentUnitBlockMod::eSetKappa ):
+   copy->set_kappa( f_kappa , issuePMod , issueAMod );
+   return( true );
+  default:
+   return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                         issuePMod ,
+                                                         issueAMod ) );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void IntermittentUnitBlock::set_weight( double k , c_ModParam issueMod )
 {
  // the copies and a design of more than one module are the same fleet, as

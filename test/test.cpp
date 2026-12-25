@@ -996,6 +996,8 @@ static void test_DP_pool( void )
     check( v <= opt + eps + 1e-6 , what + ": a schedule beyond the "
 	   "tolerance" );
     check( close( slv->get_lb() , opt ) , what + ": the lb has moved" );
+    check( close( slv->get_ub() , v ) , what + ": get_ub() is not the "
+	   "value of the schedule" );
     std::vector< bool > u( d.T );
     for( Index t = 0 ; t < d.T ; ++t )
      u[ t ] = tub->get_commitment( 0 )[ t ].get_value() > 0.5;
@@ -25804,9 +25806,9 @@ static void test_nuclear_DP_dom_uses( void )
  * (TUEDPCfg-sols.txt): new_var_solution() gives one or two more (the
  * final states that the bounds have left), each feasible, valued by
  * get_var_value() as the Objective values it, not below the optimum and
- * different from the others, and no more; get_lb() and
- * get_ub() stay at the optimum, and the next compute() goes back to the
- * optimal schedule. */
+ * different from the others, and no more; get_ub() is the value of each
+ * schedule and get_lb() stays at that of the run, and the next compute()
+ * goes back to the optimal schedule. */
 
 static void test_nuclear_DP_more_schedules( void )
 {
@@ -25825,6 +25827,7 @@ static void test_nuclear_DP_more_schedules( void )
   };
  const auto st = slv->compute();
  const double z = slv->get_ub();
+ const double lb = slv->get_lb();
  const double tol = 1e-6 * std::max( 1.0 , std::abs( z ) );
  slv->get_var_solution();
  std::vector< std::vector< double > > seen = { power() };
@@ -25842,7 +25845,8 @@ static void test_nuclear_DP_more_schedules( void )
   check( std::find( seen.begin() , seen.end() , p ) == seen.end() , what +
          ": the same as an earlier one" );
   seen.push_back( p );
-  check( close( slv->get_ub() , z ) , what + ": get_ub() moves" );
+  check( close( slv->get_ub() , v ) && close( slv->get_lb() , lb ) , what +
+	 ": get_ub() is not its value, or get_lb() moves" );
   }
  check( ( st == Solver::kOK ) && ( more >= 1 ) && ( more <= 2 ) , "more "
         "schedules of a run: " + std::to_string( more ) +
@@ -26426,6 +26430,278 @@ static void test_conversion_DP( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/*----------------------- BatteryUnitDPSolver ------------------------------*/
+/*--------------------------------------------------------------------------*/
+/// the data of a random BatteryUnitBlock of T instants for the test of
+/// BatteryUnitDPSolver; the bits of v ask for the split of the power (1),
+/// the cyclic level (2), the reserves (4, set by the caller), a converter
+/// (8), a reference schedule (16), an infinite power (32) and a standing
+/// loss with a demand (64)
+
+static std::vector< std::pair< std::string , std::vector< double > > >
+ random_BU( Index T , int v )
+{
+ std::vector< std::pair< std::string , std::vector< double > > > d;
+ auto vec = [ T ]( int lo , int hi , double step ) {
+  std::vector< double > x( T );
+  for( auto & e : x )
+   e = rnd( lo , hi ) * step;
+  return( x );
+  };
+ const double cap = rnd( 6 , 20 );
+ d.push_back( { "MinStorage" , vec( 0 , 2 , 1 ) } );
+ auto mx = vec( 0 , 3 , 1 );
+ for( auto & e : mx )
+  e += cap;
+ d.push_back( { "MaxStorage" , mx } );
+ if( v & 32 ) {
+  d.push_back( { "MaxPower" , std::vector< double >( T , INF ) } );
+  d.push_back( { "MinPower" , std::vector< double >( T , -INF ) } );
+  }
+ else {
+  d.push_back( { "MaxPower" , vec( 1 , 6 , 1 ) } );
+  d.push_back( { "MinPower" , vec( -6 , -1 , 1 ) } );
+  }
+ if( v & 1 ) {
+  d.push_back( { "StoringBatteryRho" , vec( 70 , 95 , 0.01 ) } );
+  d.push_back( { "ExtractingBatteryRho" , vec( 100 , 130 , 0.01 ) } );
+  }
+ if( v & 64 ) {
+  d.push_back( { "StandingBatteryRho" , vec( 90 , 100 , 0.01 ) } );
+  d.push_back( { "Demand" , vec( 0 , 2 , 0.5 ) } );
+  }
+ d.push_back( { "Cost" , vec( -5 , 10 , 1 ) } );
+ d.push_back( { "InitialStorage" , { ( v & 2 ) ? -1.0 : rnd( 0 , 6 ) } } );
+ if( v & 4 ) {
+  d.push_back( { "MaxPrimaryPower" , vec( 0 , 3 , 1 ) } );
+  d.push_back( { "MaxSecondaryPower" , vec( 0 , 3 , 1 ) } );
+  }
+ if( v & 8 )
+  d.push_back( { "ConverterMaxPower" , vec( 2 , 6 , 1 ) } );
+ if( v & 16 )
+  d.push_back( { "ReferenceSchedule" , vec( -3 , 3 , 1 ) } );
+ return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// prices in the Objective of the unit as a LagBFunction writes them: lam
+/// on the active power and the rewards rew on the reserves, added to the
+/// coefficients that are there
+
+static void price_BU( BatteryUnitBlock * bu ,
+                      const std::vector< double > & lam ,
+                      const std::vector< double > & rew )
+{
+ auto lf = static_cast< LinearFunction * >( static_cast< FRealObjective * >(
+                                   bu->get_objective() )->get_function() );
+ const Index T = bu->get_time_horizon();
+ auto add = [ & ]( ColVariable * x , double c ) {
+  const auto i = lf->is_active( x );
+  if( i < lf->get_num_active_var() )
+   lf->modify_coefficient( i , lf->get_coefficient( i ) + c );
+  else
+   lf->add_variable( x , c );
+  };
+ for( Index t = 0 ; t < T ; ++t ) {
+  add( bu->get_active_power( 0 ) + t , lam[ t ] );
+  if( auto r = bu->get_primary_spinning_reserve( 0 ) )
+   add( r + t , rew[ t ] );
+  if( auto r = bu->get_secondary_spinning_reserve( 0 ) )
+   add( r + t , rew[ t ] / 2 );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+/// solves bu with the Solver of BUDPBSCfg.txt registered to it (the DP
+/// first, the :MILPSolver second) and compares the two, the schedule of
+/// the DP being feasible and costing what the DP says
+
+static unsigned long n_BU[ 4 ] = { 0 , 0 , 0 , 0 };  ///< OK, inf, unb, other
+
+static void compare_BU( BatteryUnitBlock * bu , const std::string & what )
+{
+ auto & slv = bu->get_registered_solvers();
+ auto dp = slv.front();
+ auto milp = slv.back();
+
+ int sm = milp->compute();
+ double vm = ( sm == Solver::kOK ) ? double( milp->get_ub() )
+             : ( sm == Solver::kInfeasible ? INF
+                 : ( sm == Solver::kUnbounded ? -INF : std::nan( "" ) ) );
+
+ int sd;
+ try {
+  sd = dp->compute();
+  }
+ catch( std::exception & e ) {
+  check( false , what + ": the DP throws " + e.what() );
+  return;
+  }
+
+ if( std::isnan( vm ) ) {
+  std::cout << what << ": the :MILPSolver gives status " << sm
+            << ", the DP " << sd << std::endl;
+  ++n_BU[ 3 ];
+  return;
+  }
+ if( vm == INF ) {
+  check( sd == Solver::kInfeasible , what + ": the :MILPSolver says "
+         "infeasible, the DP status " + std::to_string( sd ) );
+  ++n_BU[ 1 ];
+  return;
+  }
+ if( vm == -INF ) {
+  check( sd == Solver::kUnbounded , what + ": the :MILPSolver says "
+         "unbounded, the DP status " + std::to_string( sd ) );
+  ++n_BU[ 2 ];
+  return;
+  }
+ check( sd == Solver::kOK , what + ": the DP status " + std::to_string( sd ) +
+        ", the :MILPSolver " + str( vm ) );
+ if( sd != Solver::kOK )
+  return;
+ ++n_BU[ 0 ];
+ const double vd = dp->get_ub();
+ check( close( vd , vm , 1e-7 ) , what + ": the DP gives " + str( vd ) +
+        ", the :MILPSolver " + str( vm ) );
+ check( close( dp->get_lb() , vd , 1e-9 ) , what + ": lb differs from ub" );
+ check( dp->new_var_solution() && ( ! dp->new_var_solution() ) ,
+        what + ": new_var_solution() is not true once" );
+
+ dp->get_var_solution();
+ SimpleConfiguration< double > tol( 1e-7 );
+ check( bu->is_feasible( true , & tol ) ,
+        what + ": the schedule of the DP is not feasible" );
+ auto obj = static_cast< FRealObjective * >( bu->get_objective() );
+ obj->compute();
+ check( close( obj->value() , vd , 1e-7 ) , what + ": the schedule of the "
+        "DP costs " + str( obj->value() ) + " instead of " + str( vd ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* BatteryUnitDPSolver against the :MILPSolver of BUDPBSCfg.txt, on random
+ * units of 1 to 24 instants with every combination of the variants of
+ * random_BU(): prices on the active power and rewards on the reserves as a
+ * LagBFunction writes them, then two changes of the coefficients of the
+ * Objective, which the DP follows by resuming its recursion. The units with
+ * ramps, with the binary variables of the charge and with a design
+ * variable are refused by compute(). With count = "dp", "milp" or "none"
+ * the same sequence is run on units of 24 and 168 instants and only the
+ * DP, only the :MILPSolver or neither of them solves, so that the
+ * instructions of a call of each are those of the run less those of the
+ * run with "none" over the number of calls printed. */
+
+static void test_battery_DP( const std::string & count = "" )
+{
+ unsigned long calls = 0;
+ const int n = count.empty() ? 256 : 64;
+ for( int i = 0 ; i < n ; ++i ) {
+  const int v = i % 128;
+  const Index T = count.empty() ? rnd( 1 , 24 ) : ( ( i % 2 ) ? 168 : 24 );
+  const auto what = "battery DP " + std::to_string( i ) + " (variant " +
+                    std::to_string( v ) + ", T = " + std::to_string( T ) +
+                    ")";
+  std::unique_ptr< BatteryUnitBlock > bu( new_BU( T , random_BU( T , v ) ) );
+  if( ! bu ) {
+   check( false , what + ": the unit cannot be read" );
+   continue;
+   }
+  if( v & 4 )
+   bu->set_reserve_vars( 3 );
+  generate_all( bu.get() );
+
+  std::vector< double > lam( T ) , rew( T );
+  for( Index t = 0 ; t < T ; ++t ) {
+   lam[ t ] = rnd( -8 , 8 ) * 0.5;
+   rew[ t ] = - rnd( 0 , 4 ) * 0.5;
+   }
+  price_BU( bu.get() , lam , rew );
+
+  auto clr = register_from_file( bu.get() , "BUDPBSCfg.txt" );
+  if( ! clr )
+   return;  // skipped [see have_solvers()]
+
+  auto lf = static_cast< LinearFunction * >( static_cast< FRealObjective * >(
+                                   bu->get_objective() )->get_function() );
+  for( int round = 0 ; round < 3 ; ++round ) {
+   if( round ) {  // new prices on some instants, from a random one on
+    const Index t0 = rnd( 0 , int( T ) - 1 );
+    for( Index t = t0 ; t < T ; t += rnd( 1 , 3 ) ) {
+     const auto k = lf->is_active( bu->get_active_power( 0 ) + t );
+     lf->modify_coefficient( k , lf->get_coefficient( k ) +
+                             rnd( -4 , 4 ) * 0.5 );
+     }
+    }
+   if( count.empty() )
+    compare_BU( bu.get() , what + ", round " + std::to_string( round ) );
+   else {
+    auto & slv = bu->get_registered_solvers();
+    if( count != "none" ) {
+     ( count == "dp" ? slv.front() : slv.back() )->compute();
+     ++calls;
+     }
+    }
+   }
+  clr->apply( bu.get() );
+  delete clr;
+  }
+ if( ! count.empty() ) {
+  std::cout << "battery DP count " << count << ": " << calls << " calls"
+            << std::endl;
+  return;
+  }
+ std::cout << "battery DP: " << n_BU[ 0 ] << " optimal, " << n_BU[ 1 ]
+           << " infeasible, " << n_BU[ 2 ] << " unbounded, " << n_BU[ 3 ]
+           << " other" << std::endl;
+
+ // the refusals- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+ auto refused = [ & ]( BatteryUnitBlock * b , const std::string & why ) {
+  auto clr = register_from_file( b , "BUDPBSCfg.txt" );
+  if( ! clr )
+   return;
+  bool thrown = false;
+  try {
+   b->get_registered_solvers().front()->compute();
+   }
+  catch( std::logic_error & ) {
+   thrown = true;
+   }
+  check( thrown , "battery DP: a unit with " + why + " is not refused" );
+  clr->apply( b );
+  delete clr;
+  };
+
+ auto d = random_BU( 6 , 1 );
+ d.push_back( { "DeltaRampUp" , std::vector< double >( 6 , 2 ) } );
+ std::unique_ptr< BatteryUnitBlock > bu( new_BU( 6 , d ) );
+ if( bu ) {
+  generate_all( bu.get() );
+  refused( bu.get() , "ramps" );
+  }
+
+ d = random_BU( 6 , 1 );
+ d.push_back( { "BatteryInvestmentCost" , { 3 } } );
+ for( auto & e : d )
+  if( e.first == "InitialStorage" )
+   e.second = { 0 };
+ bu.reset( new_BU( 6 , d ) );
+ if( bu ) {
+  generate_all( bu.get() );
+  refused( bu.get() , "a design variable" );
+  }
+
+ bu.reset( new_BU( 6 , random_BU( 6 , 1 ) ) );
+ if( bu ) {
+  SimpleConfiguration< int > neg( 1 );  // negative prices: u^ch
+  bu->generate_abstract_variables( & neg );
+  bu->generate_abstract_constraints();
+  bu->generate_objective();
+  refused( bu.get() , "the binary variables of the charge" );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 
 int main( int argc , char ** argv )
 {
@@ -26440,6 +26716,25 @@ int main( int argc , char ** argv )
    only_forms = true;
   if( a == "--require-milp" )
    require_milp = true;
+  }
+
+ // --battery-dp: only the test of BatteryUnitDPSolver; --battery-dp-count
+ // dp|milp|none: the sequence whose instructions are counted
+ // [see test_battery_DP()]
+ if( ( argc > 1 ) && ( std::string( argv[ 1 ] ).starts_with(
+                                                       "--battery-dp" ) ) ) {
+  try {
+   test_battery_DP( ( std::string( argv[ 1 ] ) == "--battery-dp-count" ) &&
+                    ( argc > 2 ) ? argv[ 2 ] : "" );
+   }
+  catch( std::exception & e ) {
+   std::cout << "uncaught exception: " << e.what() << std::endl;
+   ++failures;
+   }
+  std::cout << ( failures ? std::to_string( failures ) +
+                            " case(s) FAILED" : "All tests passed!!" )
+            << std::endl;
+  return( failures ? 1 : 0 );
   }
  if( only_forms ) {
   try {
@@ -26538,6 +26833,7 @@ int main( int argc , char ** argv )
   test_nuclear_DP_fixing_unlocks();
   test_thermal_update_rows_groups();
   test_thermal_init_updown_change();
+  test_battery_DP();
   failures += test_power_limits( UCBLOCK_TEST_DIR , { } );
 
   test_RT_thermal();

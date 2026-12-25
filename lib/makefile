@@ -53,6 +53,7 @@ include $(UCBckDIR)/../extlib/makefile-libADS
 
 UCBckOBJ = $(UCBckOdir)/ACNetworkBlock.o \
 	$(UCBckOdir)/BatteryUnitBlock.o \
+	$(UCBckOdir)/BatteryUnitDPSolver.o \
 	$(UCBckOdir)/ConversionUnitBlock.o \
 	$(UCBckOdir)/DesignNetworkBlock.o \
 	$(UCBckOdir)/DCNetworkBlock.o \
@@ -79,6 +80,7 @@ UCBckOBJ = $(UCBckOdir)/ACNetworkBlock.o \
 UCBckINC = -I$(UCBckINCdir)/
 
 UCBckH = $(UCBckINCdir)/BatteryUnitBlock.h \
+	$(UCBckINCdir)/BatteryUnitDPSolver.h \
 	$(UCBckINCdir)/ConversionUnitBlock.h \
 	$(UCBckINCdir)/DesignNetworkBlock.h \
 	$(UCBckINCdir)/DCNetworkBlock.h \
@@ -125,6 +127,12 @@ $(UCBckOdir)/BatteryUnitBlock.o: $(UCBckSRCdir)/BatteryUnitBlock.cpp \
         $(UCBckINCdir)/BatteryUnitBlock.h $(UCBckINCdir)/UnitBlock.h \
 	$(SMS++OBJ) 
 	$(CC) -c $(UCBckSRCdir)/BatteryUnitBlock.cpp -o $@ \
+	$(SMS++INC) $(UCBckINC) $(SW)
+
+$(UCBckOdir)/BatteryUnitDPSolver.o: $(UCBckSRCdir)/BatteryUnitDPSolver.cpp \
+	$(UCBckINCdir)/BatteryUnitDPSolver.h $(UCBckINCdir)/BatteryUnitBlock.h \
+	$(UCBckINCdir)/UnitBlock.h $(SMS++OBJ)
+	$(CC) -c $(UCBckSRCdir)/BatteryUnitDPSolver.cpp -o $@ \
 	$(SMS++INC) $(UCBckINC) $(SW)
 
 $(UCBckOdir)/DesignNetworkBlock.o: $(UCBckSRCdir)/DesignNetworkBlock.cpp \

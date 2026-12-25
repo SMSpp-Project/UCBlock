@@ -1172,6 +1172,17 @@ class ECNetworkBlock : public NetworkBlock
   }
 
 /*--------------------------------------------------------------------------*/
+ /// maps a physical Modification of this ECNetworkBlock to its copy
+ /** Maps to the copy \p R3B the active demand (NetworkBlockMod eSetActD),
+  * the buy, sell and penalty prices, the peak tariff and the constant term
+  * (the types of ECNetworkBlockMod); anything else is passed to
+  * NetworkBlock. */
+
+ bool map_forward_physical_Modification( NetworkBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
+/*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED FIELDS OF THE CLASS -----------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -1399,7 +1410,7 @@ class ECNetworkBlockRngdMod : public ECNetworkBlockMod
  virtual ~ECNetworkBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -1432,7 +1443,7 @@ class ECNetworkBlockSbstMod : public ECNetworkBlockMod
  virtual ~ECNetworkBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

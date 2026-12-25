@@ -1883,6 +1883,19 @@ class HydroUnitBlock : public UnitBlock
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
 /*--------------------------------------------------------------------------*/
 
+ /// maps a physical Modification of this HydroUnitBlock to its copy
+ /** As UnitBlock::map_forward_physical_Modification(): all the
+  * types of HydroUnitBlockMod are mapped, i.e., the inflows, the inertia
+  * power, the initial volumes, the initial flow rates and the active power
+  * costs, each by its setter on \p R3B with the Range or the Subset of
+  * \p mod. */
+
+ bool map_forward_physical_Modification( UnitBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
+/*--------------------------------------------------------------------------*/
+
  /// returns the index of the first piece of the given \p arc
 
  Index get_first_piece( Index arc ) const {
@@ -2338,7 +2351,7 @@ class HydroUnitBlockRngdMod : public HydroUnitBlockMod
  virtual ~HydroUnitBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -2370,7 +2383,7 @@ class HydroUnitBlockSbstMod : public HydroUnitBlockMod
  virtual ~HydroUnitBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

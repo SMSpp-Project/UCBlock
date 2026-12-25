@@ -59,6 +59,8 @@
 
 #include "Solution.h"
 
+#include <functional>
+
 /*--------------------------------------------------------------------------*/
 /*--------------------------- NAMESPACE ------------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -884,6 +886,101 @@ class UnitBlock : public Block
                             Configuration * solc = nullptr ) override;
 
 /*--------------------------------------------------------------------------*/
+ /// maps a Modification of the UnitBlock to its copy
+ /** If \p r3bc == nullptr and \p R3B is of the same class as this
+  * UnitBlock, i.e., it is its copy, the change that \p mod says is made to
+  * \p R3B [see copy_R3_Modification()]: a physical Modification of this
+  * UnitBlock is mapped by calling on \p R3B the setter that has issued it,
+  * with the data that this UnitBlock has now [see
+  * map_forward_physical_Modification()], and that of a sub-Block by its
+  * own map_forward_Modification() with the same sub-Block of \p R3B.
+  * Otherwise it is Block::map_forward_Modification().
+  *
+  * The setter changes the abstract representation of \p R3B as well, hence
+  * an abstract Modification of this UnitBlock, which comes with the
+  * physical one, is not mapped, and false is returned. So is false for a
+  * change made to the abstract representation alone, e.g., a Variable
+  * fixed, which has no setter that can make it to \p R3B, and for a
+  * physical Modification that the :UnitBlock does not map; true is returned
+  * if all of \p mod is mapped. Since the data are read when the mapping is
+  * done, it can be deferred, the last value of each datum being the one
+  * that \p R3B gets. */
+
+ bool map_forward_Modification( Block * R3B , c_p_Mod mod ,
+                                Configuration * r3bc = nullptr ,
+                                ModParam issuePMod = eNoBlck ,
+                                ModParam issueAMod = eModBlck ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// maps a Modification of a Block to its copy
+ /** The map_forward_Modification() of the UnitBlock, of the NetworkBlock
+  * and of the UCBlock, i.e., of \p block, whose copy is \p R3B [see
+  * copy_R3_Block()]. If \p r3bc != nullptr or \p R3B is not of the same
+  * class as \p block, it is Block::map_forward_Modification(). A
+  * GroupModification is mapped one sub-Modification at a time, within a
+  * GroupModification of \p R3B on each of the two channels; one of a
+  * sub-Block of \p block by Block::map_forward_Modification(), which calls
+  * that of the sub-Block with the same sub-Block of \p R3B; one of \p block
+  * itself by \p own, called with \p mod and the two ModParam, which maps
+  * the physical Modification of \p block and returns false for anything
+  * else. True is returned if all of \p mod is mapped. */
+
+ static bool copy_R3_Modification( Block * block , Block * R3B , c_p_Mod mod ,
+                                   Configuration * r3bc ,
+                                   ModParam issuePMod , ModParam issueAMod ,
+                                   const std::function< bool( c_p_Mod ,
+                                                              ModParam ,
+                                                              ModParam ) > &
+                                   own );
+
+/*--------------------------------------------------------------------------*/
+ /// maps a physical Modification that sets a vector of data to the copy
+ /** \p mod having been issued by the setter of the vector \p data of a
+  * Block, as a RngdMod for a Range or as a SbstMod for a Subset (its
+  * classes), the setter is called on the copy, \p set_range or
+  * \p set_subset being called with the values that \p data has now at the
+  * indices of \p mod and with the Range or the Subset of \p mod. The
+  * indices go up to \p size, at which the Range is cut; a \p data of one
+  * element is that value at every index, and \p dflt is the value of the
+  * indices beyond the end of \p data (if it is empty, or shorter than
+  * \p size, because the datum has its default value). Returns false
+  * if \p mod is neither a RngdMod nor a SbstMod, true otherwise. */
+
+ template< class RngdMod , class SbstMod , class SetR , class SetS >
+ static bool copy_R3_data( c_p_Mod mod , const std::vector< double > & data ,
+                           Index size , double dflt , SetR && set_range ,
+                           SetS && set_subset ) {
+  const auto value = [ & ]( Index i ) {
+   if( data.size() == 1 )  // the same value at every index
+    return( data.front() );
+   return( i < data.size() ? data[ i ] : dflt );
+   };
+
+  if( const auto tmod = dynamic_cast< const RngdMod * >( mod ) ) {
+   const Range rng( tmod->rng().first ,
+                    std::min( tmod->rng().second , size ) );
+   if( rng.first >= rng.second )
+    return( true );
+   std::vector< double > values( rng.second - rng.first );
+   for( Index i = rng.first ; i < rng.second ; ++i )
+    values[ i - rng.first ] = value( i );
+   set_range( MF_dbl_sp( values ) , rng );
+   return( true );
+   }
+
+  if( const auto tmod = dynamic_cast< const SbstMod * >( mod ) ) {
+   Subset nms( tmod->nms() );
+   std::vector< double > values( nms.size() );
+   for( Index h = 0 ; h < nms.size() ; ++h )
+    values[ h ] = value( nms[ h ] );
+   set_subset( MF_dbl_sp( values ) , std::move( nms ) );
+   return( true );
+   }
+
+  return( false );
+  }
+
+/*--------------------------------------------------------------------------*/
  /// the copy of a Block through its netCDF group
  /** Writes \p block, with serialize( netCDF::NcGroup & ), in a group of a
   * netCDF file in memory [see NcMemFile in SMSnetCDF.h] and reads it back:
@@ -1208,6 +1305,24 @@ class UnitBlock : public Block
   * Block::add_Modification()]. */
 
  void issue_unit_mod( sp_Mod mod , ModParam issuePMod );
+
+ /// maps a physical Modification of this UnitBlock to its copy
+ /** Called by map_forward_Modification() with a Modification \p mod of
+  * this UnitBlock and its copy \p R3B, of the same class: if \p mod is a
+  * physical Modification that the class maps, the setter that has issued
+  * it is called on \p R3B with the data that this UnitBlock has now, and
+  * with \p issuePMod and \p issueAMod, and true is returned; false is
+  * returned otherwise. The base class maps nothing; each :UnitBlock maps
+  * the types of its own UnitBlockMod and passes the others to its base
+  * class. */
+
+ virtual bool map_forward_physical_Modification(
+                                  [[maybe_unused]] UnitBlock * R3B ,
+                                  [[maybe_unused]] c_p_Mod mod ,
+                                  [[maybe_unused]] ModParam issuePMod ,
+                                  [[maybe_unused]] ModParam issueAMod ) {
+  return( false );
+  }
 
  /// sorts the indices of a Subset given unordered, with their values
  /** The values in \p values, one for each index of \p subset, are copied

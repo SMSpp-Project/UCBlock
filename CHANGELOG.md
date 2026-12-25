@@ -30,6 +30,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   search and pool of `CUDPBSCfg.txt`, with a `:MILPSolver` on random units,
   before and after changes of the costs and of the fixings.
 
+- `BatteryUnitDPSolver`, the dynamic programming Solver of a
+  `BatteryUnitBlock` without the binary variables of the charge: the
+  optimal cost to reach the level v_t is convex piecewise linear, the
+  infimal convolution of the cost of an instant with the one of the
+  previous instant scaled by the standing loss, and the recursion is exact,
+  with the reserves, the converter, the reference schedule and prices on
+  any `Variable` of the unit, as the ones of a `LagBFunction`. The cyclic
+  level is solved by maximizing the concave dual of the row that closes
+  the cycle by intersection of tangents. The changes of the coefficients of
+  the `Objective` resume the recursion at the first instant whose price
+  changed. A unit with ramps, a design variable or the binary variables of
+  the charge is refused with `std::logic_error`.
+- `test/BUDPBSCfg.txt`, and the unit test compares `BatteryUnitDPSolver`
+  with the `:MILPSolver` on random units, cyclic ones and repricings
+  included, and checks the refusals.
+
 - `ThermalUnitBlock::form_bits()`, the bits of the formulation int that the
   class reads, extended by `NuclearUnitBlock`: a formulation int that is
   negative or has another bit is refused with `std::invalid_argument`
@@ -1227,6 +1243,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A change of a `UnitBlock`, of a `NetworkBlock` or of a `UCBlock` reaches
+  its copy [see `get_R3_Block()`], e.g., the one that a
+  `LagrangianDualSolver` with `int_LDSlv_iBCopy` works on: their
+  `map_forward_Modification()` maps each physical `Modification` by calling
+  on the copy the setter that has issued it, with the data the original has
+  [see `UnitBlock::copy_R3_Modification()`], where the default of `Block`
+  returned false and the copy kept the old data, so that resizing a battery
+  of an `InvestmentFunction` left the Lagrangian dual at the old size. False
+  is returned for the abstract `Modification`, for the investment cost of a
+  `ThermalUnitBlock`, which comes from its `Objective`, and for the fixing of
+  its `Variable`. The accessors `rng()` and `nms()` of the `Modification` of
+  the classes are `const`.
+- After a `new_var_solution()` that returns true, `get_ub()` of
+  `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver`, hence of the nuclear
+  ones, is the value of the new schedule, as `Solver` asks and
+  `CPXMILPSolver` does; before, it stayed at the optimal value.
+  `get_var_value()`, which `LagBFunction` reads, was already right.
 - `UCBlockSolution::clone( true )` gives a `UCBlockSolution` of the same
   shape, empty: the sizes, the format of the networks, the empty clones of
   the `Solution` of the units and of the networks and the groups of duals,

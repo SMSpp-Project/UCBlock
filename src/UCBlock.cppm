@@ -29,6 +29,7 @@ module;
 
 #include "ACNetworkBlock.h"
 #include "BatteryUnitBlock.h"
+#include "BatteryUnitDPSolver.h"
 #include "ConversionUnitBlock.h"
 #include "ConversionUnitDPSolver.h"
 #include "DesignNetworkBlock.h"
@@ -62,6 +63,9 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::BatteryUnitBlockRngdMod;
  using SMSpp_di_unipi_it::BatteryUnitBlockSbstMod;
  using SMSpp_di_unipi_it::BatteryUnitBlockSolution;
+
+ // BatteryUnitDPSolver.h
+ using SMSpp_di_unipi_it::BatteryUnitDPSolver;
 
  // ConversionUnitBlock.h
  using SMSpp_di_unipi_it::ConversionUnitBlock;

@@ -2066,6 +2066,119 @@ void UCBlock::map_forward_solution( Block * R3B , Configuration * r3bc ,
  }
 
 /*--------------------------------------------------------------------------*/
+
+bool UCBlock::map_forward_Modification( Block * R3B , c_p_Mod mod ,
+                                        Configuration * r3bc ,
+                                        ModParam issuePMod ,
+                                        ModParam issueAMod )
+{
+ return( UnitBlock::copy_R3_Modification( this , R3B , mod , r3bc ,
+                                          issuePMod , issueAMod ,
+                                          [ this , R3B ]( c_p_Mod m ,
+                                                          ModParam iPM ,
+                                                          ModParam iAM ) {
+   return( map_forward_physical_Modification(
+            static_cast< UCBlock * >( R3B ) , m , iPM , iAM ) );
+   } ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool UCBlock::map_forward_physical_Modification( UCBlock * R3B ,
+                                                 c_p_Mod mod ,
+                                                 ModParam issuePMod ,
+                                                 ModParam issueAMod )
+{
+ // anything else of the UCBlock, such as its weights, the bounds of the
+ // node injections that it derives from the units or a change of its
+ // abstract representation, is not mapped
+ const auto tmod = dynamic_cast< const UCBlockMod * >( mod );
+ if( ! tmod )
+  return( false );
+
+ switch( tmod->type() ) {
+  case( UCBlockMod::eSetActD ): {
+   // issued only with no NetworkBlock, the demand being in this UCBlock:
+   // the index of node n at time t is n * T + t, i.e., the position in
+   // the nodes x time matrix
+   const std::vector< double > demand( v_active_power_demand.data() ,
+                                       v_active_power_demand.data() +
+                                       v_active_power_demand.num_elements() );
+   return( UnitBlock::copy_R3_data< UCBlockRngdMod , UCBlockSbstMod >(
+            mod , demand , get_number_nodes() * f_time_horizon , 0 ,
+            [ & ]( MF_dbl_sp v , Range r ) {
+             R3B->set_active_power_demand( v , r , issuePMod , issueAMod ); } ,
+            [ & ]( MF_dbl_sp v , Subset && s ) {
+             R3B->set_active_power_demand( v , std::move( s ) , false ,
+                                           issuePMod , issueAMod ); } ) );
+   }
+
+  case( UCBlockMod::eSetEnD ): {
+   // the nodes of all the carriers one after the other, carrier 0 first,
+   // the index of node n of a carrier at time t being its position times
+   // T plus t; the demand of a carrier c > 0 is in its NetworkBlock if it
+   // has any, and in this UCBlock otherwise [see set_carrier_demand()]
+   Index nodes = 0;
+   for( Index c = 0 ; c < get_number_carriers() ; ++c )
+    nodes += get_number_nodes( c );
+   std::vector< double > demand( nodes * f_time_horizon , 0 );
+   if( ! v_active_power_demand.empty() )
+    std::copy( v_active_power_demand.data() ,
+               v_active_power_demand.data() +
+               v_active_power_demand.num_elements() , demand.begin() );
+   for( Index c = 1 , first = get_number_nodes() ;
+        c < get_number_carriers() ; first += get_number_nodes( c++ ) ) {
+    const auto & cd = v_carrier[ c ];
+    for( Index n = 0 ; n < get_number_nodes( c ) ; ++n )
+     for( Index t = 0 ; t < f_time_horizon ; ++t ) {
+      auto & d = demand[ ( first + n ) * f_time_horizon + t ];
+      if( ! cd.v_network_blocks.empty() ) {
+       const auto [ nw , i ] = cd.v_network_of_instant[ t ];
+       const auto nbi = cd.v_network_blocks[ nw ];
+       if( nbi && nbi->get_active_demand( i ) )
+        d = nbi->get_active_demand( i )[ n ];
+       }
+      else
+       if( ! cd.v_demand.empty() )
+        d = cd.v_demand[ n ][ t ];
+      }
+    }
+   return( UnitBlock::copy_R3_data< UCBlockRngdMod , UCBlockSbstMod >(
+            mod , demand , demand.size() , 0 ,
+            [ & ]( MF_dbl_sp v , Range r ) {
+             R3B->set_energy_demand( v , r , issuePMod , issueAMod ); } ,
+            [ & ]( MF_dbl_sp v , Subset && s ) {
+             R3B->set_energy_demand( v , std::move( s ) , false , issuePMod ,
+                                     issueAMod ); } ) );
+   }
+
+  case( UCBlockMod::eSetPolB ):
+   return( UnitBlock::copy_R3_data< UCBlockRngdMod , UCBlockSbstMod >(
+            mod , v_pollutant_budget , f_total_number_pollutant_zones ,
+            Inf< double >() ,
+            [ & ]( MF_dbl_sp v , Range r ) {
+             R3B->set_pollutant_budget( v , r , issuePMod , issueAMod ); } ,
+            [ & ]( MF_dbl_sp v , Subset && s ) {
+             R3B->set_pollutant_budget( v , std::move( s ) , false ,
+                                        issuePMod , issueAMod ); } ) );
+
+  case( UCBlockMod::eSetPolMinB ):
+   return( UnitBlock::copy_R3_data< UCBlockRngdMod , UCBlockSbstMod >(
+            mod , v_pollutant_min_budget , f_total_number_pollutant_zones ,
+            -Inf< double >() ,
+            [ & ]( MF_dbl_sp v , Range r ) {
+             R3B->set_pollutant_min_budget( v , r , issuePMod ,
+                                            issueAMod ); } ,
+            [ & ]( MF_dbl_sp v , Subset && s ) {
+             R3B->set_pollutant_min_budget( v , std::move( s ) , false ,
+                                            issuePMod , issueAMod ); } ) );
+
+  default:
+   return( false );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /*----------------------- Methods for handling Solution --------------------*/
 /*--------------------------------------------------------------------------*/
 

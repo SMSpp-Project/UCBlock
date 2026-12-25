@@ -1030,6 +1030,17 @@ class NetworkBlock : public Block
  void map_forward_solution( Block * R3B , Configuration * r3bc = nullptr ,
                             Configuration * solc = nullptr ) override;
 
+/*--------------------------------------------------------------------------*/
+ /// maps a Modification of the NetworkBlock to its copy
+ /** As UnitBlock::map_forward_Modification(): the physical Modification of
+  * this NetworkBlock are mapped to its copy \p R3B by
+  * map_forward_physical_Modification(), the others give false. */
+
+ bool map_forward_Modification( Block * R3B , c_p_Mod mod ,
+                                Configuration * r3bc = nullptr ,
+                                ModParam issuePMod = eNoBlck ,
+                                ModParam issueAMod = eModBlck ) override;
+
 /** @} ---------------------------------------------------------------------*/
 /*--------------------- METHODS FOR SAVING THE NetworkBlock ----------------*/
 /*--------------------------------------------------------------------------*/
@@ -1119,6 +1130,22 @@ class NetworkBlock : public Block
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
+/*--------------------------------------------------------------------------*/
+
+ /// maps a physical Modification of this NetworkBlock to its copy
+ /** As UnitBlock::map_forward_physical_Modification(), \p R3B being the
+  * copy of this NetworkBlock, of the same class. The base class maps
+  * nothing; each :NetworkBlock maps the types of its own NetworkBlockMod
+  * and passes the others to its base class. */
+
+ virtual bool map_forward_physical_Modification(
+                                  [[maybe_unused]] NetworkBlock * R3B ,
+                                  [[maybe_unused]] c_p_Mod mod ,
+                                  [[maybe_unused]] ModParam issuePMod ,
+                                  [[maybe_unused]] ModParam issueAMod ) {
+  return( false );
+  }
+
 /*--------------------------------------------------------------------------*/
 
  /// returns the "right" NetworkData for this NetworkBlock
@@ -1300,7 +1327,7 @@ class NetworkBlockRngdMod : public NetworkBlockMod
  virtual ~NetworkBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -1332,7 +1359,7 @@ class NetworkBlockSbstMod : public NetworkBlockMod
  virtual ~NetworkBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

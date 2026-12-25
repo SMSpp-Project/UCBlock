@@ -2432,6 +2432,19 @@ class NuclearUnitBlock : public ThermalUnitBlock
 /*------------------- PROTECTED METHODS OF THE CLASS -----------------------*/
 /*--------------------------------------------------------------------------*/
 
+ /// maps a physical Modification of this NuclearUnitBlock to its copy
+ /** Extends ThermalUnitBlock::map_forward_physical_Modification() to the
+  * NuclearUnitBlockMod: the modulation ramps (eSetModDP and eSetModDM)
+  * and the costs of the rules (eSetModCost, eSetDeepCost and
+  * eSetModStartCost) at the instants of \p mod are set on \p R3B to their
+  * values in this NuclearUnitBlock, by the same setter; the other types go
+  * to ThermalUnitBlock. */
+
+ bool map_forward_physical_Modification( UnitBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
+/*--------------------------------------------------------------------------*/
  /// verify whether the data in this NuclearUnitBlock is consistent
  /** This function checks whether the data in this NuclearUnitBlock is
   * consistent, i.e., that
@@ -3469,7 +3482,7 @@ class NuclearUnitBlockRngdMod : public NuclearUnitBlockMod {
  virtual ~NuclearUnitBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -3501,7 +3514,7 @@ class NuclearUnitBlockSbstMod : public NuclearUnitBlockMod {
  virtual ~NuclearUnitBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

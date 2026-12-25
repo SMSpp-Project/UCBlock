@@ -44,7 +44,8 @@ and networks can easily be added, and specialised solution methods for certain
 units (e.g., `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` for
 `ThermalUnitBlock`, `NuclearUnitDPSolver` and `NuclearUnitExtDPSolver` for
 `NuclearUnitBlock`, `ConversionUnitDPSolver` and `ConversionUnitExtDPSolver`
-for `ConversionUnitBlock`) can be developed.
+for `ConversionUnitBlock`, `BatteryUnitDPSolver` for `BatteryUnitBlock`) can
+be developed.
 
 
 ## Getting started

@@ -217,6 +217,23 @@ void NetworkBlock::map_forward_solution( Block * R3B , Configuration * r3bc ,
  }
 
 /*--------------------------------------------------------------------------*/
+
+bool NetworkBlock::map_forward_Modification( Block * R3B , c_p_Mod mod ,
+                                             Configuration * r3bc ,
+                                             ModParam issuePMod ,
+                                             ModParam issueAMod )
+{
+ return( UnitBlock::copy_R3_Modification( this , R3B , mod , r3bc ,
+                                          issuePMod , issueAMod ,
+                                          [ this , R3B ]( c_p_Mod m ,
+                                                          ModParam iPM ,
+                                                          ModParam iAM ) {
+   return( map_forward_physical_Modification(
+            static_cast< NetworkBlock * >( R3B ) , m , iPM , iAM ) );
+   } ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 /*---------- METHODS FOR LOADING, PRINTING & SAVING THE NetworkBlock -------*/
 /*--------------------------------------------------------------------------*/
 
