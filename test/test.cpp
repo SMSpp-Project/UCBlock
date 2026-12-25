@@ -19899,7 +19899,7 @@ static void test_nuclear_tail_change_channel( void )
 
  Index loose = 0;
  Index grouped = 0;
- fs->lock_Modification_list();
+ auto lck = fs->scoped_lock_Modification_list();
  for( const auto & mod : fs->get_Modification_list() )
   if( std::dynamic_pointer_cast< NuclearUnitBlockMod >( mod ) )
    ++loose;
@@ -19908,7 +19908,7 @@ static void test_nuclear_tail_change_channel( void )
     for( const auto & sm : gm->sub_Modifications() )
      if( std::dynamic_pointer_cast< NuclearUnitBlockMod >( sm ) )
       ++grouped;
- fs->unlock_Modification_list();
+ lck.unlock();
  check( ( loose == 0 ) && ( grouped == 1 ) , "nuclear cost through the "
         "Objective on a channel: " + std::to_string( loose ) +
         " Modification of the cost outside the group and " +
