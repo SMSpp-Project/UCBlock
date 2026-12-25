@@ -1237,12 +1237,7 @@ void BatteryUnitDPSolver::classify( const Modification * mod )
 
 void BatteryUnitDPSolver::process_modifications( void )
 {
- while( f_mod_lock.test_and_set( std::memory_order_acquire ) )
-  ;
- struct ModUnlock {
-  std::atomic_flag & f;
-  ~ModUnlock() { f.clear( std::memory_order_release ); }
-  } mod_unlock{ f_mod_lock };
+ FlagLock lck( f_mod_lock );
 
  for( const auto & mod : v_mod )
   classify( mod.get() );

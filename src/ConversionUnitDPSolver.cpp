@@ -1183,12 +1183,7 @@ bool ConversionUnitDPSolver::process_modifications( void )
 {
  int what = 0;
  {
-  while( f_mod_lock.test_and_set( std::memory_order_acquire ) )
-   ;
-  struct ModUnlock {
-   std::atomic_flag & f;
-   ~ModUnlock() { f.clear( std::memory_order_release ); }
-   } mod_unlock{ f_mod_lock };
+  FlagLock lck( f_mod_lock );
   for( const auto & mod : v_mod )
    what = std::max( what , guts_of_process( mod.get() ) );
   v_mod.clear();

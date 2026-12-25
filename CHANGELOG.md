@@ -520,6 +520,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the active lock on the queue of the `Modification` is taken by the
+  `FlagLock` of SMS++, which does the same, rather than by a spin and a
+  private guard (`ModUnlock`)
+
 - The copies of the rules of the bit `RunRules` of `NuclearUnitBlock`
   also bound their output before and after the move by their cases, the
   rows (45) and (45') of F2 without the split of the deep decreases
