@@ -253,15 +253,7 @@ double ThermalUnitDPSolverBase::design_value( double v )
 {
  f_raw_value = v;
 
- // the reactive power, separable from the schedule: the end of the box
- // that minimises the cost of each instant
- double Q_star = 0;
- if( ( v < TUEDPINF ) && ( ! reactive_linear_term.empty() ) )
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   const double c = reactive_linear_term[ t ];
-   if( c != 0 )
-    Q_star += std::min( c * reactive_min[ t ] , c * reactive_max[ t ] );
-   }
+ const double Q_star = v < TUEDPINF ? reactive_value() : 0;
 
  if( ! has_design )
   return( v + Q_star );  // the reactive term is always incurred
@@ -279,6 +271,23 @@ double ThermalUnitDPSolverBase::design_value( double v )
  return( f_must_build ? TUEDPINF : 0.0 );
 
  }  // end( ThermalUnitDPSolverBase::design_value )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::reactive_value( void ) const
+{
+ // the reactive power, separable from the schedule: the end of the box
+ // that minimises the cost of each instant
+ double Q_star = 0;
+ if( ! reactive_linear_term.empty() )
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   const double c = reactive_linear_term[ t ];
+   if( c != 0 )
+    Q_star += std::min( c * reactive_min[ t ] , c * reactive_max[ t ] );
+   }
+ return( Q_star );
+
+ }  // end( ThermalUnitDPSolverBase::reactive_value )
 
 /*--------------------------------------------------------------------------*/
 

@@ -1252,6 +1252,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With `intUseCutOff` 1, `ThermalUnitExtDPSolver` bounds its states by
+  `dblUpCutOff` less the value of the reactive power, which the states do
+  not carry: `dblUpCutOff` is on the value of the unit, and a unit with a
+  priced reactive power was cut off at the wrong level, e.g., returning
+  `kCutOff` on a unit worth less than the cutoff. The value of the
+  reactive power is `ThermalUnitDPSolverBase::reactive_value()`, used also
+  by `design_value()`; `test/TUEDPCfg-cut-r.txt`, and the unit test checks
+  the case.
+
+- `ThermalUnitBlock::f_ignore_netcdf_vars`, written by `ignore_reserve()`
+  and read when a `ThermalUnitBlock` is deserialized, is a
+  `std::atomic<bool>`, as several threads (those of
+  `BendersDecompositionSolver`) deserialize `ThermalUnitBlock` at once;
+  the Doxygen of `ignore_reserve()` says that the setting is process-wide
+  and is meant to be made once, before any deserialization
+
+- The unit test is given `--require-milp` only where `MILPSolver` is
+  built with Gurobi, as the property `MILPSolver_BACKENDS` of its target
+  says: the option `MILPSolver_USE_GUROBI`, which stays ON when Gurobi is
+  not found, made it fail on the comparisons where Gurobi is not there
+
+- The unit test passes in a build whose only `:MILPSolver` is
+  `HiGHSMILPSolver`: the formulations of a unit with a quadratic cost,
+  which HiGHS cannot solve with the integer variables, are checked with
+  the first `:MILPSolver` of a MIQP and counted as skipped if there is
+  none (the start-up tiers below the minimum down time gave NaN), and the
+  number of the relaxations of `NuclearUnitBlock` compared is asked for
+  only if the `:MILPSolver` of `LPRelaxBSCfg.txt` is in the build (F2
+  against F0 and JZ compared none).
+
 - A change of a `UnitBlock`, of a `NetworkBlock` or of a `UCBlock` reaches
   its copy [see `get_R3_Block()`], e.g., the one that a
   `LagrangianDualSolver` with `int_LDSlv_iBCopy` works on: their

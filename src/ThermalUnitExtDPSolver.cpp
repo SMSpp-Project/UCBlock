@@ -534,9 +534,11 @@ void ThermalUnitExtDPSolver::run_DP( void )
  bool cb_ready = false;
  double f_ub = TUEDPINF;
  // the cutoff, which bounds as an incumbent with no schedule would, on a
- // unit with no design variable [see intUseCutOff]
+ // unit with no design variable [see intUseCutOff]; dblUpCutOff is on the
+ // value of the unit, the paths are without the reactive power
  const double cut = ( f_use_cut && ( ! has_design ) &&
-                      std::isfinite( f_up_cut ) ) ? f_up_cut : TUEDPINF;
+                      std::isfinite( f_up_cut ) ) ?
+                    f_up_cut - reactive_value() : TUEDPINF;
  // where the schedule of f_ub comes from [see Incumbent]
  f_inc = Incumbent();
  const auto ub_tol = [ & ]( double u ) {

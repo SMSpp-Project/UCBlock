@@ -42,6 +42,8 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <atomic>
+
 #include <map>
 
 #include <set>
@@ -1612,10 +1614,16 @@ class ThermalUnitBlock : public UnitBlock
  /// ignore reserve netCDF variables when a ThermalUnitBlock is deserialized
  /** This function instructs the ThermalUnitBlock to ignore the reserve netCDF
   * variables, namely "PrimaryRho" and "SecondaryRho", when it is
-  * deserialized. */
+  * deserialized.
+  *
+  * The setting is process-wide (it holds for every ThermalUnitBlock) and
+  * cannot be undone; it is meant to be made once, before any
+  * ThermalUnitBlock is deserialized. The flag is atomic, so calling this
+  * while other threads deserialize ThermalUnitBlock is not a data race, but
+  * whether those deserializations see the setting is then unspecified. */
 
  static void ignore_reserve( void ) {
-  f_ignore_netcdf_vars |= 1;
+  f_ignore_netcdf_vars.store( true , std::memory_order_relaxed );
   }
 
 /** @} ---------------------------------------------------------------------*/
@@ -4098,8 +4106,8 @@ class ThermalUnitBlock : public UnitBlock
  /// "FixToMaximum": if positive, p_t >= the operational maximum power
  int f_fixToMax = 0;
 
- // this variable indicates which netCDF variables must be ignored
- inline static bool f_ignore_netcdf_vars;
+ /// true if the reserve netCDF variables must be ignored (ignore_reserve())
+ inline static std::atomic< bool > f_ignore_netcdf_vars{ false };
 
 /*-------------------------------- variables -------------------------------*/
 

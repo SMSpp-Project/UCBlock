@@ -9587,6 +9587,19 @@ static std::string milp_solver( bool quadratic )
  }
 
 /*--------------------------------------------------------------------------*/
+/// true if the Objective of the Block, with its abstract representation, has
+/// a quadratic term, which only a :MILPSolver of milp_solver( true ) solves
+/// with the integer Variable
+
+static bool quadratic_objective( Block * b )
+{
+ auto obj = dynamic_cast< FRealObjective * >( b->get_objective() );
+ auto qf = obj ? dynamic_cast< DQuadFunction * >( obj->get_function() )
+                : nullptr;
+ return( qf && ( ! qf->is_linear() ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the value of the Block, with its abstract representation, that the
 /// :MILPSolver sname finds: INF if infeasible, NaN if it finds none
 
@@ -11010,7 +11023,9 @@ static ThermalUnitBlock * new_unit_gen(
 
 /*--------------------------------------------------------------------------*/
 /// the value of the unit in every formulation (MILP, if a :MILPSolver is
-/// there) and with every DP Solver, against the expected one
+/// there, and with a quadratic cost only if one of them solves a MIQP, the
+/// formulation being otherwise counted as skipped) and with every DP
+/// Solver, against the expected one
 
 static void check_all_forms( const std::function< ThermalUnitBlock *( void )
                              > & make , double expected ,
@@ -11018,16 +11033,19 @@ static void check_all_forms( const std::function< ThermalUnitBlock *( void )
                              std::vector< int > forms = { 0 , 1 , 2 , 3 ,
                                                           4 , 5 , 6 } )
 {
- const auto sname = milp_solver();
  for( int wf : forms ) {
   auto tub = make();
   generate_all_wf( tub , wf );
   const auto who = what + ", wf " + std::to_string( wf );
+  const auto sname = milp_solver( quadratic_objective( tub ) );
   if( ! sname.empty() ) {
    const auto v = milp_value( tub , sname );
    check( close( v , expected ) , who + ": " + sname + " gives " + str( v ) +
           " instead of " + str( expected ) );
    }
+  else
+   if( ! milp_solver().empty() )
+    skipped( who + ", the MIQP (" + milp_solver() + ")" );
   check_all_DP_wf( tub , expected , who , wf );
   delete tub;
   }
@@ -14585,6 +14603,23 @@ static double relaxation_value( ThermalUnitBlock * tub ,
  bsc->apply( tub );
  delete bsc;
  return( v );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// true if every Solver of the BlockSolverConfig file bscf of
+/// relaxation_value() is in the build, so that a count of the relaxations
+/// compared can be asked for
+
+static bool relaxation_in_build( const char * bscf = "LPRelaxBSCfg.txt" )
+{
+ std::unique_ptr< BlockSolverConfig > bsc(
+  dynamic_cast< BlockSolverConfig * >( read_test_cfg( bscf ) ) );
+ if( ! bsc )
+  return( false );
+ for( const auto & s : bsc->get_SolverNames() )
+  if( ! Solver::has_Solver( s ) )
+   return( false );
+ return( true );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -18629,7 +18664,7 @@ static void test_nuclear_forms_LP_chain( void )
     }
    }
   }
- if( ! milp_solver().empty() )
+ if( relaxation_in_build() )
   check( ( compared > 10 ) && ( built7 > 0 ) , "LP chain: only " +
          std::to_string( compared ) + " cases compared, F7 built in " +
          std::to_string( built7 ) );
@@ -24750,7 +24785,7 @@ static void test_nuclear_F2_dominates( void )
           "of F2 (" + str( lp[ "F2" ] ) + ") is below that of " + x + " (" +
           str( lp[ x ] ) + ")" );
   }
- if( ! milp_solver().empty() )
+ if( relaxation_in_build() )
   check( compared > 50 , "F2 against F0 and JZ: only " +
          std::to_string( compared ) + " cases compared" );
  }
@@ -25719,7 +25754,9 @@ static void test_DP_chord_majorant( void )
  * have cut pieces.
  * Then a cutoff of -100 (TUEDPCfg-cut.txt) on a unit worth -200 on
  * throughout, which it has to find, and on one worth -40, at which it stops
- * with kCutOff and a lower bound not above the optimum. */
+ * with kCutOff and a lower bound not above the optimum. Last, a cutoff of
+ * -3030 (TUEDPCfg-cut-r.txt) on the ThermalUnitExtDPSolver of a thermal
+ * unit worth -3060, of which -60 the reactive power, that it has to find. */
 
 static void test_nuclear_DP_dom_uses( void )
 {
@@ -25798,6 +25835,25 @@ static void test_nuclear_DP_dom_uses( void )
   cub->unregister_Solver( slv , true );
   delete cub;
   }
+
+ auto tub = new_TU_vec( 3 , { { "MinPower" , { 10 , 10 , 10 } } ,
+                              { "MaxPower" , { 100 , 100 , 100 } } ,
+                              { "LinearTerm" , { -10 , -10 , -10 } } ,
+                              { "MinReactivePower" , { -20 , -20 , -20 } } ,
+                              { "MaxReactivePower" , { 30 , 30 , 30 } } } ,
+                        2 , 50 , 1 , 1 );
+ tub->set_reactive_power( true );
+ generate_from_file( tub , "TUBCfg-T.txt" );
+ std::vector< double > rt( 3 , 1 );
+ tub->set_reactive_linear_term( Block::MF_dbl_sp( rt ) , Range( 0 , 3 ) );
+ auto slv = new_DP( "ThermalUnitExtDPSolver TUEDPCfg-cut-r.txt" );
+ tub->register_Solver( slv );
+ const auto st = slv->compute();
+ check( ( st == Solver::kOK ) && close( slv->get_ub() , -3060 ) ,
+        "cutoff -3030 with reactive power, optimum -3060: status " +
+        std::to_string( st ) + ", value " + str( slv->get_ub() ) );
+ tub->unregister_Solver( slv , true );
+ delete tub;
  }
 
 /*--------------------------------------------------------------------------*/

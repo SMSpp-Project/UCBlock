@@ -582,6 +582,11 @@ class ThermalUnitDPSolverBase : public Solver
   * variable, but not for a continuous one. */
  double design_value( double v );
 
+ /// the value \f$ Q^* \f$ of the reactive power [see design_value()]
+ /** What design_value() adds to the value of the best schedule of a unit
+  * built, 0 if the reactive power is not priced. */
+ double reactive_value( void ) const;
+
  /// the least cost of being on at \p t
  /** The minimum of \f$ f_t \f$ plus the constant \p c and the reserve term
   * \p disc (none if empty) over the operational bounds of \p t, TUEDPINF
