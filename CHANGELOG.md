@@ -34,7 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which needs no HDF5. The unit test compares them, with each
   search and pool of `CUDPBSCfg.txt`, with a `:MILPSolver` on random units,
   before and after changes of the costs and of the fixings, with random
-  ramps that cannot bind (accepted) and that can (refused).
+  ramps that cannot bind (accepted) and that can (refused);
+  `data/gen_conversion.py` also writes `chp_3n_3g_1cl_ramp1`, the CHP with
+  the ramps of PyPSA-Eur (one `p_nom` per hour, the start-up and the
+  shut-down at the minimum power), which the dynamic programs take.
 
 - `BatteryUnitDPSolver`, the dynamic programming Solver of a
   `BatteryUnitBlock` without the binary variables of the charge: the

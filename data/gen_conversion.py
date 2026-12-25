@@ -11,6 +11,9 @@ a solar generator, with a heat pump whose COP changes over time (also
 delayed), with a delayed heat output, with modules, with the modules built
 (also with one on before the horizon) and with a continuous design (also
 with ramps and start-up and shut-down limits, and on before the horizon).
+The case with ramps is also written with those of PyPSA-Eur
+(chp_3n_3g_1cl_ramp1): one p_nom per hour, which cannot bind, and the
+start-up and shut-down at the minimum power.
 
 Each network is built as test_ucblock builds it (the slack units included),
 solved by PyPSA with HiGHS, whose optimum is the reference, and written by
@@ -59,18 +62,30 @@ def main():
     cases = sorted(p for p in (root / "test/configs/data/test").glob("*.xlsx")
                    if p.name.startswith(("chp_", "chpx_", "chpy_")))
 
+    nets = []
     for xlsx in cases:
         n = clean_ciclicity_storage(NetworkDefinition(
             create_test_config(xlsx)).n)
         n = add_slack_unit(n)
+        nets.append((xlsx.stem, n))
+        if xlsx.stem == "chp_3n_3g_1cl_ramp":
+            # the ramps of PyPSA-Eur: one p_nom per hour, which cannot
+            # bind, and the start-up and shut-down at the minimum power
+            m = n.copy()
+            c = m.links.index[m.links.committable.astype(bool)]
+            m.links.loc[c, ["ramp_limit_up", "ramp_limit_down"]] = 1.0
+            for attr in ("ramp_limit_start_up", "ramp_limit_shut_down"):
+                m.links.loc[c, attr] = m.links.loc[c, "p_min_pu"]
+            nets.append((xlsx.stem + "1", m))
 
+    for stem, n in nets:
         reference = n.copy()
         reference.optimize(solver_name="highs")
         objective = float(reference.objective
                           + getattr(reference, "objective_constant", 0.0))
 
         for multi_carrier in forms:
-            name = xlsx.stem + ("_carriers" if multi_carrier else "")
+            name = stem + ("_carriers" if multi_carrier else "")
             transformation = Transformation(
                 capacity_expansion_ucblock=True,
                 enable_thermal_units=bool(n.generators.committable.any()),
