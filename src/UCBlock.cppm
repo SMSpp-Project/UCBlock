@@ -31,6 +31,7 @@ module;
 #include "BatteryUnitBlock.h"
 #include "BatteryUnitDPSolver.h"
 #include "ConversionUnitBlock.h"
+#include "ConversionUnitDPSolver.h"
 #include "DesignNetworkBlock.h"
 #include "ECNetworkBlock.h"
 #include "HydroSystemUnitBlock.h"
@@ -70,6 +71,10 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::ConversionUnitBlock;
  using SMSpp_di_unipi_it::ConversionUnitBlockMod;
  using SMSpp_di_unipi_it::ConversionUnitBlockSolution;
+
+ // ConversionUnitDPSolver.h
+ using SMSpp_di_unipi_it::ConversionUnitDPSolver;
+ using SMSpp_di_unipi_it::ConversionUnitExtDPSolver;
 
  // DCNetworkBlock.h
  using SMSpp_di_unipi_it::DCNetworkBlock;

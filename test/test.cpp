@@ -89,6 +89,7 @@
 
 #include "BatteryUnitBlock.h"
 #include "ConversionUnitBlock.h"
+#include "ConversionUnitDPSolver.h"
 #include "DCNetworkBlock.h"
 #include "ACNetworkBlock.h"
 #include "DesignNetworkBlock.h"
@@ -26048,6 +26049,461 @@ static void test_nuclear_forms_setters_each( void )
   }
  }
 /*--------------------------------------------------------------------------*/
+/*------------------ THE DP SOLVERS OF THE CONVERSION UNIT -----------------*/
+/*--------------------------------------------------------------------------*/
+/// the name of a DP Solver of a ConversionUnitBlock with the parameters
+/// that tell it apart
+
+static std::string CU_name( Solver * slv )
+{
+ std::string n = slv->classname();
+ if( n == "ConversionUnitDPSolver" )
+  n += "/b" + std::to_string( slv->get_int_par( slv->int_par_str2idx(
+                                                     "intBoundPrune" ) ) ) +
+       "/" + slv->get_str_par( slv->str_par_str2idx( "strAStarScheme" ) );
+ return( n + "/sols " + std::to_string( slv->get_int_par( Solver::intMaxSol
+                                                          ) ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a random ConversionUnitBlock with integer data: its regions contain the
+/// point c of each instant, through which its operating rows pass, and the
+/// start-up and shut-down limits are above it; kind says what it has (bit
+/// 0 limits, 1 reserves, 2 delays, 3 modules, 4 design, 5 quadratic cost,
+/// 6 ramps that bind, one generator with a ramp below its range, 9 ramps
+/// that cannot bind, at least the range of each generator)
+
+static CUData random_CU( unsigned kind )
+{
+ CUData d;
+ d.T = rnd( 3 , 9 );
+ const Index T = d.T;
+ const bool quad = kind & 32;
+ d.G = ( quad || ( kind & 64 ) ) ? 1 : rnd( 1 , 3 );
+ const Index G = d.G;
+ std::vector< double > c( G );
+ d.minP.resize( T * G );
+ d.maxP.resize( T * G );
+ for( Index g = 0 ; g < G ; ++g ) {
+  const bool neg = ( g > 0 ) && rnd( 0 , 1 );
+  const double lo = neg ? - rnd( 20 , 100 ) : rnd( 0 , 20 );
+  const double hi = neg ? - rnd( 0 , 10 ) : rnd( 40 , 100 );
+  c[ g ] = rnd( int( lo ) , int( hi ) );
+  for( Index t = 0 ; t < T ; ++t ) {
+   d.minP[ t * G + g ] = lo;
+   d.maxP[ t * G + g ] = hi;
+   }
+  }
+ if( G > 1 ) {
+  d.M = rnd( 1 , 2 );
+  for( Index m = 0 ; m < d.M ; ++m )
+   for( Index g = 0 ; g < G ; ++g )
+    d.A.push_back( rnd( -2 , 2 ) );
+  for( Index t = 0 ; t < T ; ++t )
+   for( Index m = 0 ; m < d.M ; ++m ) {
+    double v = 0;
+    for( Index g = 0 ; g < G ; ++g )
+     v += d.A[ m * G + g ] * c[ g ];
+    const bool eq = rnd( 0 , 3 ) == 0;
+    d.lhs.push_back( eq ? v : v - rnd( 0 , 30 ) );
+    d.rhs.push_back( eq ? v : v + rnd( 0 , 30 ) );
+    }
+  }
+ if( kind & 1 ) {  // limits above c
+  d.sul.resize( T * G );
+  d.sdl.resize( T * G );
+  for( Index t = 0 ; t < T ; ++t )
+   for( Index g = 0 ; g < G ; ++g ) {
+    const double hi = d.maxP[ t * G + g ];
+    d.sul[ t * G + g ] = rnd( int( c[ g ] ) , int( hi ) );
+    d.sdl[ t * G + g ] = rnd( int( c[ g ] ) , int( hi ) );
+    }
+  }
+ if( ( kind & 2 ) && ( d.minP[ 0 ] >= 0 ) ) {  // reserve of generator 0
+  d.prho.assign( T * G , 0 );
+  d.prc.assign( T * G , 0 );
+  for( Index t = 0 ; t < T ; ++t ) {
+   d.prho[ t * G ] = 0.1 * rnd( 1 , 3 );
+   d.prc[ t * G ] = rnd( -20 , 10 );
+   }
+  }
+ if( ( kind & 4 ) && ( G > 1 ) && d.prho.empty() ) {  // a delayed output
+  d.delay.assign( G , 0 );
+  d.delay[ G - 1 ] = rnd( 1 , 2 );
+  if( rnd( 0 , 1 ) )
+   d.cyclic.assign( G , 0 ) , d.cyclic[ G - 1 ] = 1;
+  else
+   d.idp = std::vector< double >( 2 * G , c[ G - 1 ] );
+  }
+ d.lin.resize( T * G );
+ for( auto & v : d.lin )
+  v = rnd( -50 , 40 );
+ if( quad ) {
+  d.quad.resize( T );
+  for( auto & v : d.quad )
+   v = 0.1 * rnd( 0 , 5 );
+  }
+ d.cnst.resize( T );
+ d.suc.resize( T );
+ d.sdc.resize( T );
+ for( Index t = 0 ; t < T ; ++t ) {
+  d.cnst[ t ] = rnd( 0 , 60 );
+  d.suc[ t ] = rnd( 0 , 120 );
+  d.sdc[ t ] = rnd( 0 , 30 );
+  }
+ d.minUp = ( kind & 128 ) ? 1 : rnd( 1 , 3 );  // 128: runs of one instant
+ d.minDown = rnd( 1 , 3 );
+ d.initUD = std::vector< int >{ -3 , -1 , 1 , 2 , 4 }[ rnd( 0 , 4 ) ];
+ Index n = 1;
+ if( kind & 8 ) {  // modules, some on before the horizon
+  n = rnd( 2 , 3 );
+  d.modules = n;
+  if( d.initUD > 0 )
+   d.initK = rnd( 1 , int( n ) );
+  }
+ if( kind & 16 ) {  // a design: binary, or the number of modules
+  d.invCost = rnd( -40 , 40 );
+  if( d.invCost == 0 )
+   d.invCost = 5;
+  if( n > 1 ) {
+   d.maxX = - double( n );
+   d.modules = 0;
+   }
+  }
+ if( d.initUD > 0 ) {
+  const double k = d.initK ? d.initK : double( n );
+  d.initP.resize( G );
+  for( Index g = 0 ; g < G ; ++g )
+   d.initP[ g ] = k * c[ g ];
+  }
+ if( kind & ( 64 | 512 ) ) {
+  d.rup.resize( T * G );
+  d.rdn.resize( T * G );
+  for( Index i = 0 ; i < T * G ; ++i ) {
+   const int r = int( d.maxP[ i ] - d.minP[ i ] );
+   if( kind & 64 ) {
+    d.rup[ i ] = rnd( 0 , r - 1 );
+    d.rdn[ i ] = rnd( 0 , r - 1 );
+    }
+   else {
+    d.rup[ i ] = r + ( rnd( 0 , 1 ) ? 0 : rnd( 1 , 20 ) );
+    d.rdn[ i ] = r + ( rnd( 0 , 1 ) ? 0 : rnd( 1 , 20 ) );
+    }
+   }
+  }
+ return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// a random ConversionUnitBlock of minimum up time 1 whose runs of one
+/// instant cost more than the sum that the ThermalUnitBlock of
+/// ConversionUnitDPSolver charges: two generators in [ 0 , 10 ] with
+/// y_0 + y_1 <= 12, a start-up limit on the first and a shut-down limit
+/// on the second, so that at prices ( - 1 , - 1 ) the inside, start-up,
+/// last and alone positions cost - 12 , - 12 , - 12 and - 4 [delta 8]
+
+static CUData random_CU_delta( void )
+{
+ CUData d;
+ d.T = rnd( 4 , 9 );
+ d.G = 2;
+ d.M = 1;
+ const Index T = d.T;
+ d.minP.assign( T * 2 , 0 );
+ d.maxP.assign( T * 2 , 10 );
+ d.A = { 1 , 1 };
+ d.lhs.assign( T , 0 );
+ d.rhs.assign( T , 12 );
+ d.sul.resize( T * 2 );
+ d.sdl.resize( T * 2 );
+ for( Index t = 0 ; t < T ; ++t ) {
+  d.sul[ 2 * t ] = rnd( 1 , 4 );
+  d.sul[ 2 * t + 1 ] = 10;
+  d.sdl[ 2 * t ] = 10;
+  d.sdl[ 2 * t + 1 ] = rnd( 1 , 4 );
+  }
+ d.lin.resize( T * 2 );
+ for( auto & v : d.lin )
+  v = - rnd( 1 , 12 );
+ d.cnst.resize( T );
+ d.suc.resize( T );
+ d.sdc.resize( T );
+ for( Index t = 0 ; t < T ; ++t ) {
+  d.cnst[ t ] = rnd( 0 , 60 );
+  d.suc[ t ] = rnd( 0 , 20 );
+  d.sdc[ t ] = rnd( 0 , 10 );
+  }
+ d.minUp = 1;
+ d.minDown = rnd( 1 , 2 );
+ d.initUD = std::vector< int >{ -3 , -1 , 1 , 2 }[ rnd( 0 , 3 ) ];
+ if( d.initUD > 0 )
+  d.initP = { 5 , 5 };
+ return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the Solver slv on the unit cub: the value is expected (INF if
+/// infeasible), and the schedule it writes is feasible and worth it
+
+static bool check_CU_solved( ConversionUnitBlock * cub , Solver * slv ,
+                             double expected , const std::string & who )
+{
+ int status;
+ try {
+  status = slv->compute();
+  }
+ catch( std::exception & e ) {
+  check( false , who + ": compute() throws " + e.what() );
+  return( false );
+  }
+ if( expected == INF ) {
+  check( status == Solver::kInfeasible ,
+         who + ": infeasible expected, status " + std::to_string( status ) );
+  return( false );
+  }
+ check( status == Solver::kOK , who + ": status " + std::to_string( status ) );
+ const double ub = slv->get_ub();
+ check( close( ub , expected ) ,
+        who + ": value " + str( ub ) + " instead of " + str( expected ) );
+ check( close( slv->get_lb() , ub ) , who + ": lb differs from ub" );
+ if( ! slv->has_var_solution() ) {
+  check( false , who + ": no schedule" );
+  return( false );
+  }
+ slv->get_var_solution();
+ SimpleConfiguration< double > tol( 1e-7 );
+ check( cub->is_feasible( true , & tol ) ,
+        who + ": the schedule in the Variable is not feasible" );
+ auto obj = static_cast< FRealObjective * >( cub->get_objective() );
+ obj->compute();
+ check( close( obj->value() , ub ) , who + ": the Objective values the "
+        "schedule " + str( obj->value() ) + " instead of " + str( ub ) );
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* Random ConversionUnitBlock with integer data, with and without start-up
+ * and shut-down limits, reserves, delays, modules, a design and a
+ * quadratic cost, are solved by every Solver of CUDPBSCfg.txt, whose value
+ * and schedule have to be those of the :MILPSolver of ConvMILPBSCfg.txt,
+ * also with ramps that cannot bind (the whole range of each generator, or
+ * more); the units that the Solvers refuse (ramps that can bind, several
+ * modules with limits, a start-up or a shut-down empty where the unit can
+ * be on) have to make each of them throw std::logic_error, and those with
+ * the minimum up time 1
+ * and limits, whose runs of one instant may cost more than the proxy says,
+ * are solved by its branching (random_CU_delta() gives some on which it is
+ * needed). On the accepted ones, the prices of some powers are
+ * then changed in the Objective, as a Lagrangian dual does, a constant
+ * term and a start-up cost by the setters of the unit and, with one module,
+ * a commitment is fixed: the Solver, still registered, have to follow the
+ * :MILPSolver on a copy that receives the same changes. The pools of the
+ * Solvers with intMaxSol > 1 give feasible schedules worth what get_ub()
+ * says and not less than the optimum. */
+
+static void test_conversion_DP( void )
+{
+ int solved = 0 , refused = 0 , skipped = 0 , pooled = 0 , single = 0;
+ for( int i = 0 ; i < 160 ; ++i ) {
+  unsigned kind = rnd( 0 , 31 );
+  if( ( i % 16 ) == 7 )
+   kind = 64 | ( kind & 7 );         // ramps that bind: refused
+  if( ( i % 16 ) == 15 )
+   kind = 512 | ( kind & 31 );       // ramps that cannot bind
+  if( ( i % 8 ) == 6 )
+   kind = 32 | ( kind & 1 );         // quadratic, one generator
+  if( kind & 8 )
+   kind &= ~1u;                      // no limits with modules, mostly
+  if( ( i % 16 ) == 5 )
+   kind = 8 | 1;                     // modules with limits: refused
+  if( ( i % 8 ) == 4 )
+   kind = 128 | 1 | ( kind & 6 );    // limits, MinUpTime 1: branching
+  if( ( i % 8 ) == 2 )
+   kind = 256 | 1;                   // runs of one instant dearer
+  auto d = ( kind & 256 ) ? random_CU_delta() : random_CU( kind );
+  const auto what = "conversion DP " + std::to_string( i ) + " (kind " +
+                    std::to_string( kind ) + ", T " + std::to_string( d.T ) +
+                    ", G " + std::to_string( d.G ) + ")";
+
+  auto make = [ & ]( void ) {
+   auto cub = new_CU( d );
+   if( ! d.prho.empty() )
+    cub->set_reserve_vars( 1 );
+   generate_all( cub );
+   return( cub );
+   };
+  std::unique_ptr< ConversionUnitBlock > ref( make() );
+  std::unique_ptr< ConversionUnitBlock > cub( make() );
+
+  const double V = conv_milp( ref.get() );
+  if( std::isnan( V ) ) {
+   ++skipped;
+   continue;
+   }
+  auto clr = register_from_file( cub.get() , "CUDPBSCfg.txt" );
+  if( ! clr ) {
+   check( false , what + ": the Solver of CUDPBSCfg.txt are not there" );
+   return;
+   }
+
+  // the refusals: either all the Solver throw, or none
+  int thrown = 0;
+  std::string msg;
+  for( auto slv : cub->get_registered_solvers() )
+   try {
+    slv->compute();
+    }
+   catch( std::logic_error & e ) {
+    ++thrown;
+    msg = e.what();
+    }
+  const auto nslv = cub->get_registered_solvers().size();
+  if( thrown ) {
+   check( thrown == int( nslv ) , what + ": refused by " +
+          std::to_string( thrown ) + " Solver of " + std::to_string( nslv ) );
+   const bool may = ( ( kind & 64 ) &&
+                      ( msg.find( "ramp row" ) != std::string::npos ) ) ||
+                    ( ( kind & 1 ) &&
+                      ( ( kind & 8 ) ||
+                        ( msg.find( "-up at" ) != std::string::npos ) ||
+                        ( msg.find( "-down at" ) != std::string::npos ) ) );
+   check( may , what + ": refused, " + msg );
+   ++refused;
+   clr->apply( cub.get() );
+   delete clr;
+   continue;
+   }
+  check( ! ( kind & 64 ) , what + ": ramps that bind are not refused" );
+  ++solved;
+  if( ( kind & 1 ) && ( d.minUp == 1 ) )
+   ++single;
+
+  for( auto slv : cub->get_registered_solvers() )
+   check_CU_solved( cub.get() , slv , V , what + ", " + CU_name( slv ) );
+
+  // the pools
+  if( V < INF )
+   for( auto slv : cub->get_registered_solvers() ) {
+    if( slv->get_int_par( Solver::intMaxSol ) <= 1 )
+     continue;
+    const auto who = what + ", " + CU_name( slv ) + ", pool";
+    slv->compute();
+    for( int s = 0 ; ( s < 4 ) && slv->new_var_solution() ; ++s ) {
+     ++pooled;
+     slv->get_var_solution();
+     SimpleConfiguration< double > tol( 1e-7 );
+     check( cub->is_feasible( true , & tol ) , who + ": schedule " +
+            std::to_string( s ) + " is not feasible" );
+     auto obj = static_cast< FRealObjective * >( cub->get_objective() );
+     obj->compute();
+     check( close( obj->value() , slv->get_ub() ) , who + ": schedule " +
+            std::to_string( s ) + " worth " + str( obj->value() ) +
+            ", get_ub() " + str( slv->get_ub() ) );
+     check( slv->get_ub() >= V - 1e-6 * std::max( 1.0 , std::abs( V ) ) ,
+            who + ": a schedule below the optimum" );
+     }
+    }
+
+  // the changes, to both units
+  for( auto b : { ref.get() , cub.get() } ) {
+   std::mt19937 rg2( i );
+   auto qf = static_cast< DQuadFunction * >( static_cast< FRealObjective * >(
+                                       b->get_objective() )->get_function() );
+   for( int k = 0 ; k < 3 ; ++k ) {
+    const Index t = rg2() % d.T , g = rg2() % d.G;
+    qf->modify_linear_coefficient( qf->is_active( & b->get_operating_power(
+                                    g , t ) ) , double( rg2() % 90 ) - 50 );
+    }
+   const Index t = rg2() % d.T;
+   std::vector< double > ct{ double( rg2() % 60 ) };
+   b->set_const_term( std::span< const double >( ct ) ,
+                      Block::Subset{ t } , true , eModBlck , eModBlck );
+   std::vector< double > sc{ double( rg2() % 120 ) };
+   b->set_startup_costs( std::span< const double >( sc ) ,
+                         Block::Subset{ ( t + 1 ) % d.T } , true , eModBlck ,
+                         eModBlck );
+   if( ( d.modules <= 1 ) && ( d.maxX >= -1 ) && ( rg2() % 2 ) ) {
+    auto u = b->get_unit_commitment();
+    const Index s = rg2() % d.T;
+    if( ! u[ s ].is_fixed() ) {
+     u[ s ].set_value( double( rg2() % 2 ) );
+     u[ s ].is_fixed( true );
+     }
+    }
+   }
+  clr->apply( cub.get() );  // the DP Solver out, the MILP of the copy
+  const double V2 = conv_milp( ref.get() );
+  clr->clear();
+  delete clr;
+  clr = register_from_file( cub.get() , "CUDPBSCfg.txt" );
+  // registered again, to read the changes from scratch, and once more
+  // registered before them, to follow them [see below]
+  if( clr ) {
+   for( auto slv : cub->get_registered_solvers() )
+    check_CU_solved( cub.get() , slv , V2 , what + ", changed, " +
+                     CU_name( slv ) );
+   clr->apply( cub.get() );
+   delete clr;
+   }
+  }
+
+ // the changes followed by the registered Solver: the same as above, the
+ // Solver registered before the changes and computed before and after
+ for( int i = 0 ; i < 40 ; ++i ) {
+  auto d = random_CU( ( rnd( 0 , 7 ) & ~1u ) | ( ( i % 2 ) ? 512 : 0 ) );
+  const auto what = "conversion DP follows " + std::to_string( i );
+  auto make = [ & ]( void ) {
+   auto cub = new_CU( d );
+   if( ! d.prho.empty() )
+    cub->set_reserve_vars( 1 );
+   generate_all( cub );
+   return( cub );
+   };
+  std::unique_ptr< ConversionUnitBlock > ref( make() );
+  std::unique_ptr< ConversionUnitBlock > cub( make() );
+  auto clr = register_from_file( cub.get() , "CUDPBSCfg.txt" );
+  if( ! clr )
+   return;
+  for( auto slv : cub->get_registered_solvers() )
+   slv->compute();
+  for( auto b : { ref.get() , cub.get() } ) {
+   std::mt19937 rg2( 1000 + i );
+   auto qf = static_cast< DQuadFunction * >( static_cast< FRealObjective * >(
+                                       b->get_objective() )->get_function() );
+   for( int k = 0 ; k < 4 ; ++k ) {
+    const Index t = rg2() % d.T , g = rg2() % d.G;
+    qf->modify_linear_coefficient( qf->is_active( & b->get_operating_power(
+                                    g , t ) ) , double( rg2() % 90 ) - 50 );
+    }
+   if( rg2() % 2 ) {
+    auto u = b->get_unit_commitment();
+    const Index s = rg2() % d.T;
+    if( ! u[ s ].is_fixed() ) {
+     u[ s ].set_value( double( rg2() % 2 ) );
+     u[ s ].is_fixed( true );
+     }
+    }
+   }
+  const double V = conv_milp( ref.get() );
+  if( std::isnan( V ) ) {
+   clr->apply( cub.get() );
+   delete clr;
+   ++skipped;
+   continue;
+   }
+  for( auto slv : cub->get_registered_solvers() )
+   check_CU_solved( cub.get() , slv , V , what + ", " + CU_name( slv ) );
+  clr->apply( cub.get() );
+  delete clr;
+  }
+
+ std::cout << "conversion DP: " << solved << " units solved (" << single
+           << " with MinUpTime 1 and limits), " << refused
+           << " refused, " << skipped << " skipped (no :MILPSolver), "
+           << pooled << " schedules of the pools checked" << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
 /*----------------------- BatteryUnitDPSolver ------------------------------*/
 /*--------------------------------------------------------------------------*/
 /// the data of a random BatteryUnitBlock of T instants for the test of
@@ -26654,6 +27110,7 @@ int main( int argc , char ** argv )
   test_power_range_changes();
   test_conversion_design_ext();
   test_has_design();
+  test_conversion_DP();
   }
  catch( std::exception & e ) {
   std::cout << "uncaught exception: " << e.what() << std::endl;

@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ConversionUnitDPSolver` and `ConversionUnitExtDPSolver`, exact dynamic
+  programs for a `ConversionUnitBlock` with no continuous design whose
+  ramps cannot bind: the cost of an instant at each position in a run (inside it, at
+  its start-up, last before its shut-down, alone) is the minimum of the
+  current prices over the vertices of the region of the instant, read off
+  the rows of the unit and enumerated once, and the commitment is solved by
+  `ThermalUnitDPSolver` or `ThermalUnitExtDPSolver` on a `ThermalUnitBlock`
+  of unit power whose costs carry those values, with all their parameters;
+  modules with no start-up or shut-down limit are split into those on and
+  those off before the horizon, and a binary or integer design is chosen
+  among the ends of its range. With a minimum up time of 1, a run of one
+  instant that costs more than the `ThermalUnitBlock` can say is handled by
+  a best-first branching on the commitment around it. `intMaxVertices`
+  (1000) bounds the vertices of a region. A ramp row is dropped if no
+  vertex of the regions of two consecutive instants can violate it at any
+  transition of one module (on at both, a start-up, a shut-down, off at
+  both), which is exact, e.g., for the ramps of the whole range of the
+  power or those written with only start-up or shut-down limits; a ramp
+  that can bind, a continuous design, a quadratic cost with several
+  generators, modules or reserves, and modules with start-up or shut-down
+  limits are refused with `std::logic_error`.
+  The `ThermalUnitBlock` is read from a netCDF classic dataset in memory,
+  which needs no HDF5. The unit test compares them, with each
+  search and pool of `CUDPBSCfg.txt`, with a `:MILPSolver` on random units,
+  before and after changes of the costs and of the fixings, with random
+  ramps that cannot bind (accepted) and that can (refused);
+  `data/gen_conversion.py` also writes `chp_3n_3g_1cl_ramp1`, the CHP with
+  the ramps of PyPSA-Eur (one `p_nom` per hour, the start-up and the
+  shut-down at the minimum power), which the dynamic programs take.
+
 - `BatteryUnitDPSolver`, the dynamic programming Solver of a
   `BatteryUnitBlock` without the binary variables of the charge: the
   optimal cost to reach the level v_t is convex piecewise linear, the

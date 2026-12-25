@@ -24,7 +24,16 @@ to cost what the solver says. The design variable of a `ThermalUnitBlock`
 with an `InvestmentCost`, on random units of 6 to 24 instants (reserves priced
 and quadratic costs included), is checked against the optimum of the same
 unit without it, by every variant of the two solvers that `TUDPBSCfg.txt`
-attaches and by a `:MILPSolver` when the build has one.
+attaches and by a `:MILPSolver` when the build has one. The two dynamic
+programming solvers of a `ConversionUnitBlock`, `ConversionUnitDPSolver` and
+`ConversionUnitExtDPSolver`, with each search and pool of `CUDPBSCfg.txt`, are
+compared with the `:MILPSolver` on random units with integer data (several
+generators and operating rows, start-up and shut-down limits, reserves,
+delays, modules, a design, a quadratic cost), before and after changes of the
+prices, of the costs and of the fixings, some of them with a minimum up time
+of 1 and start-up and shut-down limits, whose runs of one instant the solvers
+branch on; the units they do not solve (ramps, modules with limits) have to be
+refused by all of them.
 
 `BatteryUnitDPSolver` is compared with the `:MILPSolver` that
 `BUDPBSCfg.txt` attaches next to it on random `BatteryUnitBlock` of 1 to 24
