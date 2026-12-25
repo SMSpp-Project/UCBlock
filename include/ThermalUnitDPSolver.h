@@ -571,6 +571,13 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// returns the value of the current solution, if any
  OFValue get_var_value( void ) override { return( get_ub() ); }
 
+ /// returns the number of calls to compute() so far
+ /** Each line of the log [see Solver::strLogFileName] carries it, so that
+  * the lines of a solve can be matched with the caller (e.g., with the
+  * iteration of a Lagrangian dual whose component is solved twice in the
+  * same iteration). */
+ long get_elapsed_calls( void ) const override { return( f_ncalls ); }
+
  /// moves to the next schedule of the pool of the eps-optimal ones
  /** After compute(), the optimal schedule is the first of a pool of at most
   * intMaxSol (default 1, i.e., no other) schedules. The others are found by
@@ -789,6 +796,19 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /*--------------------------------------------------------------------------*/
 
  protected:
+
+ /// one pass backward on the arcs of the graph, with their costs
+ /** Computes, backward in the topological order, the least cost from each
+  * node to the destination over the arcs of the graph with their costs, as
+  * the pool of new_var_solution() does, and returns that of the source,
+  * i.e., the optimal value if the economic dispatches of all the on nodes
+  * are solved; it allocates nothing after the first call on a graph. It
+  * needs the arcs of a full pass: after a compute() with intBoundPrune 0
+  * on a unit without labels nor design, and it returns +INF otherwise, as
+  * new_var_solution() returns false. It is the bare pass on the arcs,
+  * with no economic dispatch, which a derived class may time to compare it
+  * with a solve. */
+ double backward_pass( void );
 
  /// builds the graph
  void build_graph( void );
@@ -1615,6 +1635,13 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// builds v_pool_arcs, v_pool_succ and v_pool_used
  void pool_build( void );
 
+ /// the least cost from each node to d in f_back, by the topological
+ /// order, and the successor that gives it in v_pool_succ if Succ
+ template< bool Succ >
+ void back_costs( void );
+
+ std::vector< double > f_back;  ///< the least costs of back_costs()
+
  /// puts back the predecessors of the shortest path
  void pool_restore( void );
 
@@ -1678,6 +1705,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_reopen{ 0 } , f_selected{ 0 } ,
    f_ed_steps{ 0 } , f_st_built{ 0 } , f_st_kept{ 0 } , f_st_peak{ 0 } ,
    f_ndom{ 0 };
+
+ /// the calls to compute() [see get_elapsed_calls()], and the seconds that
+ /// the bounds of the last solve took, measured only with a log
+ long f_ncalls{ 0 };
+ double f_bnd_time{ 0 };
 
 /// the graph as the domain of the best-first searches of intBoundPrune = 2,
  /// and the searches with the structures that they keep from one solve to

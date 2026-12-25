@@ -1022,6 +1022,48 @@ static void test_DP_pool( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// the pass backward on the arcs of ThermalUnitDPSolver: after a full pass
+/// it gives the optimal value, after a search by bounds (TUDPCfg-b2.txt)
+/// +INF, there being no arcs of a full pass
+
+struct TUDPBackward : public ThermalUnitDPSolver {
+ using ThermalUnitDPSolver::backward_pass;
+ };
+
+static void test_DP_backward( void )
+{
+ for( int i = 0 ; i < 40 ; ++i ) {
+  auto d = random_TU( i % 2 );
+  auto tub = new_TU( d );
+  generate_all( tub );
+  const auto what = "backward pass " + std::to_string( i ) + " (" +
+                    describe( d ) + ")";
+  auto slv = new TUDPBackward;
+  tub->register_Solver( slv );
+  if( slv->compute() == Solver::kOK ) {
+   const double opt = slv->get_ub();
+   const double bp = slv->backward_pass();
+   check( close( bp , opt ) , what + ": " + str( bp ) + " instead of " +
+	  str( opt ) );
+   check( close( slv->backward_pass() , bp ) , what + ": not the same "
+	  "the second time" );
+   auto cc = dynamic_cast< ComputeConfig * >(
+				    read_test_cfg( "TUDPCfg-b2.txt" ) );
+   check( cc != nullptr , what + ": TUDPCfg-b2.txt is not a ComputeConfig" );
+   if( cc ) {
+    slv->set_ComputeConfig( cc );
+    delete cc;
+    if( slv->compute() == Solver::kOK )
+     check( slv->backward_pass() == INF , what + ": a pass after a search "
+	    "by bounds" );
+    }
+   }
+  tub->unregister_Solver( slv , true );
+  delete tub;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /// the commitment fixed ON or OFF in some instants
 
 static void test_DP_fixed( void )
@@ -26863,6 +26905,7 @@ int main( int argc , char ** argv )
   test_DP_random_linear();
   test_DP_random_quadratic();
   test_DP_pool();
+  test_DP_backward();
   test_DP_fixed();
   test_DP_design();
   test_DP_set_min_up_down();

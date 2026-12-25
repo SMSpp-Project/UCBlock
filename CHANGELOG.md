@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitDPSolver::get_elapsed_calls()`, the number of calls to
+  `compute()`, which each line of the log now carries (`call`), so that
+  the lines can be matched with the caller, e.g., with the iteration of a
+  Lagrangian dual that solves a unit twice in one iteration; the line of a
+  search by bounds (`intBoundPrune` 1 or 2) also gives the seconds that
+  the bounds took (`bounds time`), measured only when there is a log. The
+  protected `backward_pass()` makes one pass backward on the arcs of the
+  graph of a full pass, the one of the pool of `new_var_solution()`, for a
+  derived class that times it against a solve
+
 - `ConversionUnitDPSolver` and `ConversionUnitExtDPSolver`, exact dynamic
   programs for a `ConversionUnitBlock` with no continuous design whose
   ramps cannot bind: the cost of an instant at each position in a run (inside it, at

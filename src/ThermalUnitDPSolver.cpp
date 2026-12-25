@@ -51,6 +51,8 @@
 
 #include <algorithm>
 
+#include <chrono>
+
 #include <cmath>
 
 #include <cstdint>
@@ -330,6 +332,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
  // the mutex is released however compute() ends, a throw included
  std::lock_guard< Solver > guard( *this );
 
+ ++f_ncalls;
  process_modifications();
 
  // back to the optimal schedule if the pool has moved away from it, with a
@@ -399,7 +402,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   *f_log << "ThermalUnitDPSolver: on nodes expanded " << f_on_exp
 	 << " , off nodes expanded " << f_off_exp << " , bounded " << f_bounded
 	 << " , expanded again " << f_reopen << " , ED instants " << f_ed_steps
-	 << " , value " << f_end.lab;
+	 << " , value " << f_end.lab << " , call " << f_ncalls;
   if( f_labelled ) {
    unsigned long noff = 0;
    for( const auto & nd : v_off_nodes )
@@ -410,7 +413,8 @@ int ThermalUnitDPSolver::compute( bool changedvars )
 	  << " , dominated nodes " << f_ndom;
    }
   if( bounded )
-   *f_log << " , root bound " << f_hs << " , selected " << f_selected;
+   *f_log << " , root bound " << f_hs << " , selected " << f_selected
+	  << " , bounds time " << f_bnd_time;
   *f_log << std::endl;
   f_log->precision( prec );
   }
@@ -1671,8 +1675,14 @@ void ThermalUnitDPSolver::bound_search( void )
   throw( std::logic_error(
     "ThermalUnitDPSolver::bound_search: graph not ready." ) );
 
+ // the time of the bounds is taken only for the log
+ const auto t0 = f_log ? std::chrono::steady_clock::now()
+                       : std::chrono::steady_clock::time_point();
  build_reserve_discounts();
  build_bounds();
+ if( f_log )
+  f_bnd_time = std::chrono::duration< double >(
+		std::chrono::steady_clock::now() - t0 ).count();
 
  // reset labels and predecessors for all nodes (except f_start, that will
  // always have lab == 0 and predecessor == nullptr), as in min_path()
@@ -2033,13 +2043,14 @@ void ThermalUnitDPSolver::pool_restore( void )
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolver::pool_build( void )
+template< bool Succ >
+void ThermalUnitDPSolver::back_costs( void )
 {
- // the least cost from each node to d, backward in the topological order,
- // and the successor that gives it
  const auto n = v_topo.size();
- std::vector< double > back( n , TUDPINF );
- v_pool_succ.assign( n , nullptr );
+ auto & back = f_back;
+ back.assign( n , TUDPINF );
+ if( Succ )
+  v_pool_succ.assign( n , nullptr );
  back[ n - 1 ] = 0;
  for( std::size_t k = n - 1 ; k-- > 0 ; ) {
   const node & nd = *v_topo[ k ];
@@ -2050,10 +2061,35 @@ void ThermalUnitDPSolver::pool_build( void )
    const auto c = a.cost1 + a.cost2 + b;
    if( c < back[ k ] ) {
     back[ k ] = c;
-    v_pool_succ[ k ] = a.tail;
+    if( Succ )
+     v_pool_succ[ k ] = a.tail;
     }
    }
   }
+ }  // end( ThermalUnitDPSolver::back_costs )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolver::backward_pass( void )
+{
+ if( ( stage < path_OK ) || f_bound_prune || f_lazy || f_labelled ||
+     has_design || v_topo.empty() )
+  return( TUDPINF );
+
+ back_costs< false >();
+ return( f_back[ 0 ] );
+
+ }  // end( ThermalUnitDPSolver::backward_pass )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::pool_build( void )
+{
+ // the least cost from each node to d, backward in the topological order,
+ // and the successor that gives it
+ const auto n = v_topo.size();
+ back_costs< true >();
+ const auto & back = f_back;
 
  // the arcs whose reduced cost is within the tolerances, f_end.lab being
  // the optimal value plus the reactive term, which is the same for all the
