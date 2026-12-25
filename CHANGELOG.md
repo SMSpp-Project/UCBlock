@@ -1222,6 +1222,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThermalUnitBlock::f_ignore_netcdf_vars`, written by `ignore_reserve()`
+  and read when a `ThermalUnitBlock` is deserialized, is a
+  `std::atomic<bool>`, as several threads (those of
+  `BendersDecompositionSolver`) deserialize `ThermalUnitBlock` at once;
+  the Doxygen of `ignore_reserve()` says that the setting is process-wide
+  and is meant to be made once, before any deserialization
+
 - The unit test is given `--require-milp` only where `MILPSolver` is
   built with Gurobi, as the property `MILPSolver_BACKENDS` of its target
   says: the option `MILPSolver_USE_GUROBI`, which stays ON when Gurobi is

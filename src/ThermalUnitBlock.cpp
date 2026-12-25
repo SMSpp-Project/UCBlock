@@ -291,7 +291,7 @@ void ThermalUnitBlock::deserialize( const netCDF::NcGroup & group )
  ::deserialize( group , "InertiaCommitment" , f_time_horizon ,
                 v_InertiaCommitment , true , true , v_change_intervals );
 
- if( ! ( f_ignore_netcdf_vars & 1 ) ) {
+ if( ! f_ignore_netcdf_vars.load( std::memory_order_relaxed ) ) {
   ::deserialize( group , "PrimaryRho" , f_time_horizon , v_PrimaryRho ,
 		 true , true , v_change_intervals );
   if( std::all_of( v_PrimaryRho.begin() , v_PrimaryRho.end() ,
