@@ -1256,6 +1256,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` check whether the
+  `ThermalUnitBlock` has a reference schedule under the read lock of the
+  `Block`, with the rest of its data, while before they read it with no
+  lock when the `Solver` was registered to the `Block`
+
 - `NetworkBlock::NetworkData::new_NetworkData()` reads the factory of
   `NetworkData` under the shared lock of the factories of SMS++
   (`SMSpp_factory_mutex()`), as `new_Block()` and `new_Solver()` do, and
