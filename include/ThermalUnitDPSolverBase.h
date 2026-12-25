@@ -284,6 +284,15 @@ class ThermalUnitDPSolverBase : public Solver
 
  using Solver::set_par;  // keep the others visible
 
+ /// intLogVerb: 0 (default) writes nothing in the log, >= 1 the counters
+ /// of each run of the dynamic program [see set_log()]
+ void set_par( idx_type par , int value ) override {
+  if( par == intLogVerb )
+   f_log_verb = value;
+  else
+   Solver::set_par( par , value );
+  }
+
  void set_par( idx_type par , double value ) override {
   // another error asks for the run again, the schedule found staying
   // feasible [see invalidate()]
@@ -298,6 +307,10 @@ class ThermalUnitDPSolverBase : public Solver
    }
   if( f_Block && ( dom_eps() != eps ) )
    invalidate( eCosts );
+  }
+
+ [[nodiscard]] int get_int_par( idx_type par ) const override {
+  return( par == intLogVerb ? f_log_verb : Solver::get_int_par( par ) );
   }
 
  [[nodiscard]] double get_dbl_par( idx_type par ) const override {
@@ -1999,6 +2012,12 @@ class ThermalUnitDPSolverBase : public Solver
  double f_rel_acc = 1e-6;     ///< dblRelAcc [see dblDomAcc]
  double f_abs_acc = Inf< double >();    ///< dblAbsAcc [see dblDomAcc]
  double f_up_cut = Inf< double >();     ///< dblUpCutOff
+ int f_log_verb = 0;          ///< intLogVerb
+
+ /// true if the counters of the run go in the log [see intLogVerb]
+ [[nodiscard]] bool logging( void ) const {
+  return( f_log && ( f_log_verb > 0 ) );
+  }
 
  /// the error that the domination may make [see dblDomEps, dblDomAcc]
  double dom_eps( void ) const {

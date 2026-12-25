@@ -396,7 +396,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
  if( stage == path_OK )
   compute_solutions();
 
- if( f_log && solved ) {
+ if( logging() && solved ) {
   if( ! ( bounded || f_lazy ) ) {
    // every node with arcs has been scanned, and every on one solved
    // (f_ed_steps is counted by compute_EDPs())
@@ -1412,7 +1412,7 @@ ThermalUnitDPSolver::Index ThermalUnitDPSolver::solve_node(
  ed.compute_costs( cost );  // solve EDPs, retrieve optimal costs
  if( ! f_labelled )
   set_arc_costs( nd , cost );  // set the variable costs in the arcs
- if( f_log && count ) {   // the states of the labelled economic dispatch
+ if( logging() && count ) {   // the states of the labelled economic dispatch
   unsigned long b , k , p;
   ed.states( b , k , p );
   std::lock_guard< std::mutex > lg( f_st_mutex );
@@ -1690,11 +1690,11 @@ void ThermalUnitDPSolver::bound_search( void )
     "ThermalUnitDPSolver::bound_search: graph not ready." ) );
 
  // the time of the bounds is taken only for the log
- const auto t0 = f_log ? std::chrono::steady_clock::now()
-                       : std::chrono::steady_clock::time_point();
+ const auto t0 = logging() ? std::chrono::steady_clock::now()
+                           : std::chrono::steady_clock::time_point();
  build_reserve_discounts();
  build_bounds();
- if( f_log )
+ if( logging() )
   f_bnd_time = std::chrono::duration< double >(
 		std::chrono::steady_clock::now() - t0 ).count();
 

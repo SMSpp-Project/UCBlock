@@ -643,7 +643,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
     return;
     }
    }
-  Solver::set_par( par , value );
+  ThermalUnitDPSolverBase::set_par( par , value );
   }
 
  /// dblUpCutOff asks for the run again where it bounds [see intUseCutOff]
@@ -666,7 +666,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intUseCutOff ): return( f_use_cut ? 1 : 0 );
    case( intMaxSol ): return( f_max_sol );
    }
-  return( Solver::get_int_par( par ) );
+  return( ThermalUnitDPSolverBase::get_int_par( par ) );
   }
 
  [[nodiscard]] idx_type get_num_int_par( void ) const override {

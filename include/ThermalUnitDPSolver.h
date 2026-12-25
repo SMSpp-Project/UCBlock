@@ -691,7 +691,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_bound_prune = value;
    return;
    }
-  Solver::set_par( par , value );
+  ThermalUnitDPSolverBase::set_par( par , value );
   }
 
  [[nodiscard]] int get_int_par( idx_type par ) const override {
@@ -703,7 +703,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return( f_par_min_n );
   if( par == intBoundPrune )
    return( f_bound_prune );
-  return( Solver::get_int_par( par ) );
+  return( ThermalUnitDPSolverBase::get_int_par( par ) );
   }
 
  [[nodiscard]] idx_type get_num_int_par( void ) const override {

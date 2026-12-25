@@ -1306,6 +1306,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Block`, with the rest of its data, while before they read it with no
   lock when the `Solver` was registered to the `Block`
 
+- `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` (and the nuclear ones
+  derived from them) write the counters of each run in the log only with
+  `intLogVerb` >= 1, now handled by `ThermalUnitDPSolverBase`, while before
+  they wrote them whenever a log was given, so that a `LagBFunction` that
+  gives its log to the inner `Solver` printed one line per unit and per
+  iteration; the default of `intLogVerb` stays 0, as in `Solver`
+
 - `NetworkBlock::NetworkData::new_NetworkData()` reads the factory of
   `NetworkData` under the shared lock of the factories of SMS++
   (`SMSpp_factory_mutex()`), as `new_Block()` and `new_Solver()` do, and

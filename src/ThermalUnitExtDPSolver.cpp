@@ -98,7 +98,7 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
 
  if( stage < dp_OK ) {
   run_DP();
-  if( f_log ) {  // the counters of the run [see get_dp_stats()]
+  if( logging() ) {  // the counters of the run [see get_dp_stats()]
    const auto prec = f_log->precision( 17 );
    *f_log << classname() << ": states built " << f_stats.built
           << " , kept " << f_stats.kept << " , peak " << f_stats.peak
