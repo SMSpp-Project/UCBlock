@@ -4,16 +4,16 @@
 /** @file
  * Header file for the ConversionUnitDPSolver and ConversionUnitExtDPSolver
  * classes, two dynamic programming Solvers of the problem of a
- * ConversionUnitBlock without ramps. Both reduce the unit to a single-power
- * ThermalUnitBlock whose costs are those of the positions of an instant in
- * an on-run, and solve the latter with ThermalUnitDPSolver (the interval
- * graph and its searches) and with ThermalUnitExtDPSolver (the states by
- * run length), respectively.
+ * ConversionUnitBlock whose ramps cannot bind. Both reduce the unit to a
+ * single-power ThermalUnitBlock whose costs are those of the positions of
+ * an instant in an on-run, and solve the latter with ThermalUnitDPSolver
+ * (the interval graph and its searches) and with ThermalUnitExtDPSolver
+ * (the states by run length), respectively.
  *
  * We use the notation of ConversionUnitBlock [see
- * ConversionUnitBlock::generate_abstract_constraints()]. Let the unit have
- * no ramp rows, i.e., no rows (9) and (13). Then every row other than the
- * commitment rows (1)-(3) involves the continuous Variable of a single
+ * ConversionUnitBlock::generate_abstract_constraints()]. Every row other
+ * than the commitment rows (1)-(3) and the ramp rows (9) and (13), which
+ * are discussed below, involves the continuous Variable of a single
  * instant of operation \f$ t \f$, i.e., the powers \f$ q_{t,g} \f$ and the
  * reserves \f$ p^{pr}_{t,g} \f$, \f$ p^{sc}_{t,g} \f$, which we collect in
  * the vector \f$ y_t \f$, and the commitment only through \f$ u_t \f$,
@@ -84,6 +84,62 @@
  * horizon whose InitialPower is outside the shut-down box at 0 cannot shut
  * down at 0, which the ThermalUnitBlock says with InitialPower 1.
  *
+ * A ramp row (9) or (13) of the instant \f$ t \f$ reads \f$ a^\top y_t +
+ * b^\top y_{t-1} + \gamma_u u_t + \gamma_v v_t + \gamma_w w_t \leq \beta
+ * \f$ (or \f$ \geq \f$, which is the same with the signs changed), with
+ * \f$ y_{-1} \f$ a constant in \f$ \beta \f$ if \f$ t = 0 \f$. The
+ * Solvers drop it if it cannot bind, i.e., if
+ * \f[
+ *   \max \{ \, a^\top y + b^\top y' \, : \, y \in \mathcal{Y}^c_t \, ,
+ *     \, y' \in \mathcal{Y}'^c_{t-1} \, \} + \gamma^c \leq \beta^c
+ *   \tag{3}
+ * \f]
+ * for each transition \f$ c \f$ of one module from \f$ t - 1 \f$ to
+ * \f$ t \f$: on at both (\f$ \gamma^c = \gamma_u \f$, \f$
+ * \mathcal{Y}^c_t = \mathcal{Q}^0_t \cup \mathcal{Q}^2_t \f$, \f$
+ * \mathcal{Y}'^c_{t-1} = \mathcal{Q}^0_{t-1} \cup \mathcal{Q}^1_{t-1}
+ * \f$), a start-up (\f$ \gamma^c = \gamma_u + \gamma_v \f$, \f$
+ * \mathcal{Y}^c_t = \mathcal{Q}^1_t \cup \mathcal{Q}^3_t \f$, \f$ y' = 0
+ * \f$), a shut-down (\f$ \gamma^c = \gamma_w \f$, \f$ y = 0 \f$, \f$
+ * \mathcal{Y}'^c_{t-1} = \mathcal{Q}^2_{t-1} \cup \mathcal{Q}^3_{t-1}
+ * \f$) and off at both (\f$ \gamma^c = 0 \f$, \f$ y = y' = 0 \f$), a
+ * transition with an empty union being impossible and skipped. For
+ * \f$ t \geq 1 \f$, \f$ \beta^c = \beta \f$; for \f$ t = 0 \f$ the
+ * module is either on before the horizon, and then \f$ \beta^c = \beta /
+ * u_{-1} \f$ (the transitions on at both and, if \f$ w_0 \f$ is not
+ * fixed to 0, a shut-down), or off, and then \f$ \beta^c = 0 \f$ (a
+ * start-up and off at both). The maximum is that of the vertices of the
+ * polytopes, and (3) is checked up to a relative tolerance of
+ * \f$ 10^{-9} \f$.
+ *
+ * That (3) suffices is seen as follows. Let \f$ ( u , v , w , y ) \f$ be
+ * a schedule of one module that satisfies every row but the ramps. At each
+ * \f$ t \f$ the module makes one of the four transitions; if it is on at
+ * \f$ t \f$, \f$ y_t \in \mathcal{Q}^\sigma_t \f$ with \f$ \sigma \f$
+ * its position, which is a start-up or alone iff \f$ v_t = 1 \f$, and if
+ * it is on at \f$ t - 1 \f$, \f$ y_{t-1} \in \mathcal{Q}^{\sigma'}_{t-1}
+ * \f$ with \f$ \sigma' \f$ the last or alone iff \f$ w_t = 1 \f$; an off
+ * instant has \f$ y = 0 \f$. Hence \f$ y_t \in \mathcal{Y}^c_t \f$,
+ * \f$ y_{t-1} \in \mathcal{Y}'^c_{t-1} \f$ and the commitment terms are
+ * \f$ \gamma^c \f$, so that by (3) the row holds. The rows without the
+ * ramps thus have the same integer points as those with them, and the same
+ * optimum. With \f$ N \f$ modules the schedule of the Solver is the sum of
+ * \f$ N \f$ schedules of one module, each satisfying the row with
+ * \f$ \beta^c \f$, and the sum of the \f$ \beta^c \f$ is \f$ \beta \f$:
+ * a ramp row of \f$ t \geq 1 \f$ is homogeneous in the Variable of the unit
+ * (\f$ \beta = 0 \f$), and at \f$ t = 0 \f$ \f$ \beta \f$ is the
+ * combination of InitialPower, the power of the \f$ u_{-1} \f$ modules on
+ * before the horizon, each of which has \f$ 1 / u_{-1} \f$ of it.
+ * Conversely, if (3) fails, two vertices of the regions violate the row,
+ * which then cuts a schedule of the rows without it, and the unit is
+ * refused; (3) does not look at the commitment rows, so that a ramp that
+ * could bind only at a transition that they forbid is refused as well. For
+ * the ramp-up row (9) of one generator with the default limits, (3) says
+ * that \f$ \Delta^+_{t,k} \f$ is at least the largest power at \f$ t \f$
+ * minus the smallest at \f$ t - 1 \f$, the start-up and shut-down
+ * transitions holding by the bounds; e.g., a ramp of the whole range of
+ * the power in one instant cannot bind.
+ *
  * A unit of \f$ N > 1 \f$ modules without start-up and shut-down limits,
  * i.e., with the four polytopes equal at every instant, is solved as two
  * classes of identical modules [see ConversionUnitBlock]: the
@@ -100,7 +156,8 @@
  * end at a tie.
  *
  * The Solvers refuse, with an exception whose message starts with the
- * method that throws, what they would not solve exactly: the ramp rows, a
+ * method that throws, what they would not solve exactly: a ramp row that
+ * can bind, i.e., that violates (3), a
  * design of kind (c), a quadratic cost with more than one generator, a
  * reserve or several modules, several modules with start-up or shut-down
  * limits (with \f$ N \f$ modules the rows bound \f$ y_t \f$ by a
@@ -162,9 +219,11 @@ namespace SMSpp_di_unipi_it
 /*--------------------- CLASS ConversionUnitDPSolver -----------------------*/
 /*--------------------------------------------------------------------------*/
 /// the dynamic programming Solver of a ConversionUnitBlock without ramps
+/// that bind
 /** The ConversionUnitDPSolver solves the problem of a ConversionUnitBlock
- * without ramps by the interval graph of ThermalUnitDPSolver, run on the
- * ThermalUnitBlock with the costs (2) of the file comment. Its parameters
+ * whose ramps cannot bind [see (3) in the file comment] by the interval
+ * graph of ThermalUnitDPSolver, run on the ThermalUnitBlock with the costs
+ * (2) of the file comment. Its parameters
  * are those of the inner ThermalUnitDPSolver, to which they are passed on
  * (the search of intBoundPrune and strAStarScheme, intMaxThread, intMaxSol,
  * the accuracies), plus intMaxVertices; the pool of intMaxSol is that of

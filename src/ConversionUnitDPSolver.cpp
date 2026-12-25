@@ -49,6 +49,7 @@
 #include <mutex>
 #include <queue>
 #include <span>
+#include <tuple>
 
 /*--------------------------------------------------------------------------*/
 /*------------------------- NAMESPACE AND USING ----------------------------*/
@@ -412,8 +413,6 @@ void ConversionUnitDPSolver::load_unit( void )
                            "ConversionUnitBlock is required" ) );
  if( b->design_mode() == 'c' )
   throw( std::logic_error( who + "a continuous design is not supported" ) );
- if( b->get_number_ramp_rows() )
-  throw( std::logic_error( who + "ramps are not supported" ) );
 
  const Index T = f_T = b->get_time_horizon();
  const Index G = b->get_number_generators();
@@ -472,12 +471,13 @@ void ConversionUnitDPSolver::load_unit( void )
 
  // the rows - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
  // each row of an instant t, as ( a , cu , cv , cw , lhs , rhs ) with a the
- // coefficients of y_t; the boxes of y_t
+ // coefficients of y_t; each row of the transition to t (a ramp), the same
+ // with b those of y_{t-1} and cw that of w_t; the boxes of y_t
  struct Row {
-  std::vector< std::pair< Index , double > > a;
+  std::vector< std::pair< Index , double > > a , b;
   double cu = 0 , cv = 0 , cw = 0 , lhs , rhs;
   };
- std::vector< std::vector< Row > > rows( T );
+ std::vector< std::vector< Row > > rows( T ) , trans( T );
  std::vector< std::vector< double > > lb( T ) , ub( T );
  for( Index t = 0 ; t < T ; ++t ) {
   lb[ t ].assign( f_loc[ t ].size() , -INF );
@@ -527,8 +527,9 @@ void ConversionUnitDPSolver::load_unit( void )
                              "row" ) );
    Row row;
    double cst = lf->get_constant_term();
-   Index t = T;
+   Index t = 0 , tmin = T;
    bool cont = false;
+   std::vector< std::tuple< Index , Index , double > > ys;
    std::vector< std::pair< char , Index > > bins;
    for( const auto & [ var , coef ] : lf->get_v_var() ) {
     auto it = f_role.find( var );
@@ -538,13 +539,10 @@ void ConversionUnitDPSolver::load_unit( void )
     const auto & r = it->second;
     switch( r.kind ) {
      case( 'y' ):
-      if( cont && ( r.t != t ) )
-       throw( std::logic_error( who + "a row couples two instants (ramps "
-                                "are not supported)" ) );
       cont = true;
-      t = r.t;
-      row.a.emplace_back( r.j , coef );
-      big = std::max( big , std::abs( coef ) );
+      t = std::max( t , r.t );
+      tmin = std::min( tmin , r.t );
+      ys.emplace_back( r.t , r.j , coef );
       break;
      case( 'h' ):
       cst += coef * r.val;
@@ -558,14 +556,33 @@ void ConversionUnitDPSolver::load_unit( void )
     }
    if( ! cont )
     return;  // a commitment or design row, said by the DP
+   if( t > tmin + 1 )
+    throw( std::logic_error( who + "a row couples the instants " +
+                             std::to_string( tmin ) + " and " +
+                             std::to_string( t ) ) );
+   // a row of the transition to t has y_{t-1} (a constant if t = 0) and
+   // w_t, one of the instant t has y_t alone and w_{t+1}
+   const bool tr = ( tmin < t ) || std::any_of( bins.begin() , bins.end() ,
+                     [ t ]( const auto & k ) {
+                      return( ( k.first == 'w' ) && ( k.second == t ) ); } );
    for( const auto & [ k , s ] : bins )
     if( ( k == 'x' ) || ( ( k == 'u' ) && ( s != t ) ) ||
-        ( ( k == 'v' ) && ( s != t ) ) || ( ( k == 'w' ) && ( s != t + 1 ) ) )
+        ( ( k == 'v' ) && ( s != t ) ) ||
+        ( ( k == 'w' ) && ( s != ( tr ? t : t + 1 ) ) ) )
      throw( std::logic_error( who + "a row of the instant " +
                               std::to_string( t ) + " has a commitment "
                               "Variable of another instant or the design" ) );
+   for( const auto & [ s , j , coef ] : ys ) {
+    ( s == t ? row.a : row.b ).emplace_back( j , coef );
+    if( ! tr )
+     big = std::max( big , std::abs( coef ) );
+    }
    row.lhs = fr->get_lhs() - cst;
    row.rhs = fr->get_rhs() - cst;
+   if( tr ) {
+    trans[ t ].push_back( std::move( row ) );
+    return;
+    }
    if( row.lhs > -INF )
     big = std::max( big , std::abs( row.lhs ) );
    if( row.rhs < INF )
@@ -652,6 +669,70 @@ void ConversionUnitDPSolver::load_unit( void )
                             1 ) + " is infeasible while the unit can be on "
                             "before it, which is not supported" ) );
   }
+
+ // the ramps that cannot bind [see (3) in the file comment]- - - - - - - -
+ // the range of a y over the union of the regions pos of the instant s,
+ // false if it is empty
+ auto range = [ & ]( Index s , std::initializer_list< Index > pos ,
+                     const std::vector< std::pair< Index , double > > & a ,
+                     double & lo , double & hi ) {
+  lo = INF;
+  hi = -INF;
+  const Index D = f_loc[ s ].size();
+  for( auto p : pos ) {
+   const auto & P = f_polys[ f_pid[ s ][ p ] ];
+   for( Index i = 0 ; i < P.nv ; ++i ) {
+    double e = 0;
+    for( const auto & [ j , coef ] : a )
+     e += coef * P.V[ i * D + j ];
+    lo = std::min( lo , e );
+    hi = std::max( hi , e );
+    }
+   }
+  return( lo <= hi );
+  };
+ // whether a module can be on (off) before the horizon; the sides of a
+ // row of the transition to 0 are the terms of y_{-1}, of all the modules
+ // on, hence beta / u_{-1} for one of them and 0 for one off
+ const bool on0 = ( f_tau0 > 0 );
+ const bool off0 = ( ! on0 ) || ( f_N > f_init_on );
+ for( Index t = 0 ; t < T ; ++t )
+  for( const auto & r : trans[ t ] )
+   // c = 0: on at t - 1 and at t, 1: start-up, 2: shut-down, 3: off
+   for( Index c = 0 ; c < 4 ; ++c ) {
+    const bool prev = ( c == 0 ) || ( c == 2 ) , cur = ( c < 2 );
+    if( ( ! t ) && ( prev ? ( ! on0 ) || ( ( c == 2 ) && f_w0_forbidden )
+                          : ( ! off0 ) ) )
+     continue;
+    double lo = 0 , hi = 0 , l , h;
+    if( cur ) {
+     if( ! range( t , c ? std::initializer_list< Index >{ pSU , pSG }
+                        : std::initializer_list< Index >{ pIn , pSD } ,
+                  r.a , l , h ) )
+      continue;
+     lo += l;
+     hi += h;
+     }
+    if( prev && t ) {
+     if( ! range( t - 1 , c ? std::initializer_list< Index >{ pSD , pSG }
+                            : std::initializer_list< Index >{ pIn , pSU } ,
+                  r.b , l , h ) )
+      continue;
+     lo += l;
+     hi += h;
+     }
+    const double k = ( c == 0 ) ? r.cu : ( c == 1 ) ? r.cu + r.cv
+                   : ( c == 2 ) ? r.cw : 0;
+    const double sc = t ? 1 : prev ? 1.0 / f_init_on : 0;
+    const double rl = r.lhs * sc , rh = r.rhs * sc;
+    const double tol = 1e-9 * ( big + std::abs( lo ) + std::abs( hi ) +
+                                std::abs( k ) );
+    if( ( ( r.rhs < INF ) && ( hi + k > rh + tol ) ) ||
+        ( ( r.lhs > -INF ) && ( lo + k < rl - tol ) ) )
+     throw( std::logic_error( who + "a ramp row of the instant " +
+                              std::to_string( t ) + " can bind, which is "
+                              "not supported" ) );
+    }
 
  f_E.assign( T , {} );
  f_arg.assign( T , {} );

@@ -26014,7 +26014,8 @@ static std::string CU_name( Solver * slv )
 /// point c of each instant, through which its operating rows pass, and the
 /// start-up and shut-down limits are above it; kind says what it has (bit
 /// 0 limits, 1 reserves, 2 delays, 3 modules, 4 design, 5 quadratic cost,
-/// 6 ramps)
+/// 6 ramps that bind, one generator with a ramp below its range, 9 ramps
+/// that cannot bind, at least the range of each generator)
 
 static CUData random_CU( unsigned kind )
 {
@@ -26022,7 +26023,7 @@ static CUData random_CU( unsigned kind )
  d.T = rnd( 3 , 9 );
  const Index T = d.T;
  const bool quad = kind & 32;
- d.G = quad ? 1 : rnd( 1 , 3 );
+ d.G = ( quad || ( kind & 64 ) ) ? 1 : rnd( 1 , 3 );
  const Index G = d.G;
  std::vector< double > c( G );
  d.minP.resize( T * G );
@@ -26119,9 +26120,20 @@ static CUData random_CU( unsigned kind )
   for( Index g = 0 ; g < G ; ++g )
    d.initP[ g ] = k * c[ g ];
   }
- if( kind & 64 ) {
-  d.rup.assign( T * G , 30 );
-  d.rdn.assign( T * G , 30 );
+ if( kind & ( 64 | 512 ) ) {
+  d.rup.resize( T * G );
+  d.rdn.resize( T * G );
+  for( Index i = 0 ; i < T * G ; ++i ) {
+   const int r = int( d.maxP[ i ] - d.minP[ i ] );
+   if( kind & 64 ) {
+    d.rup[ i ] = rnd( 0 , r - 1 );
+    d.rdn[ i ] = rnd( 0 , r - 1 );
+    }
+   else {
+    d.rup[ i ] = r + ( rnd( 0 , 1 ) ? 0 : rnd( 1 , 20 ) );
+    d.rdn[ i ] = r + ( rnd( 0 , 1 ) ? 0 : rnd( 1 , 20 ) );
+    }
+   }
   }
  return( d );
  }
@@ -26217,10 +26229,12 @@ static bool check_CU_solved( ConversionUnitBlock * cub , Solver * slv ,
 /* Random ConversionUnitBlock with integer data, with and without start-up
  * and shut-down limits, reserves, delays, modules, a design and a
  * quadratic cost, are solved by every Solver of CUDPBSCfg.txt, whose value
- * and schedule have to be those of the :MILPSolver of ConvMILPBSCfg.txt;
- * the units that the Solvers refuse (ramps, several modules with limits,
- * a start-up or a shut-down empty where the unit can be on) have to make
- * each of them throw std::logic_error, and those with the minimum up time 1
+ * and schedule have to be those of the :MILPSolver of ConvMILPBSCfg.txt,
+ * also with ramps that cannot bind (the whole range of each generator, or
+ * more); the units that the Solvers refuse (ramps that can bind, several
+ * modules with limits, a start-up or a shut-down empty where the unit can
+ * be on) have to make each of them throw std::logic_error, and those with
+ * the minimum up time 1
  * and limits, whose runs of one instant may cost more than the proxy says,
  * are solved by its branching (random_CU_delta() gives some on which it is
  * needed). On the accepted ones, the prices of some powers are
@@ -26236,8 +26250,10 @@ static void test_conversion_DP( void )
  int solved = 0 , refused = 0 , skipped = 0 , pooled = 0 , single = 0;
  for( int i = 0 ; i < 160 ; ++i ) {
   unsigned kind = rnd( 0 , 31 );
-  if( ( i % 8 ) == 7 )
-   kind = 64 | ( kind & 7 );         // ramps
+  if( ( i % 16 ) == 7 )
+   kind = 64 | ( kind & 7 );         // ramps that bind: refused
+  if( ( i % 16 ) == 15 )
+   kind = 512 | ( kind & 31 );       // ramps that cannot bind
   if( ( i % 8 ) == 6 )
    kind = 32 | ( kind & 1 );         // quadratic, one generator
   if( kind & 8 )
@@ -26289,17 +26305,19 @@ static void test_conversion_DP( void )
   if( thrown ) {
    check( thrown == int( nslv ) , what + ": refused by " +
           std::to_string( thrown ) + " Solver of " + std::to_string( nslv ) );
-   const bool may = ( kind & 64 ) || ( ( kind & 1 ) &&
-                    ( ( kind & 8 ) || ( msg.find( "-up at" ) !=
-                                         std::string::npos ) ||
-                      ( msg.find( "-down at" ) != std::string::npos ) ) );
+   const bool may = ( ( kind & 64 ) &&
+                      ( msg.find( "ramp row" ) != std::string::npos ) ) ||
+                    ( ( kind & 1 ) &&
+                      ( ( kind & 8 ) ||
+                        ( msg.find( "-up at" ) != std::string::npos ) ||
+                        ( msg.find( "-down at" ) != std::string::npos ) ) );
    check( may , what + ": refused, " + msg );
    ++refused;
    clr->apply( cub.get() );
    delete clr;
    continue;
    }
-  check( ! ( kind & 64 ) , what + ": ramps are not refused" );
+  check( ! ( kind & 64 ) , what + ": ramps that bind are not refused" );
   ++solved;
   if( ( kind & 1 ) && ( d.minUp == 1 ) )
    ++single;
@@ -26376,7 +26394,7 @@ static void test_conversion_DP( void )
  // the changes followed by the registered Solver: the same as above, the
  // Solver registered before the changes and computed before and after
  for( int i = 0 ; i < 40 ; ++i ) {
-  auto d = random_CU( rnd( 0 , 7 ) & ~1u );
+  auto d = random_CU( ( rnd( 0 , 7 ) & ~1u ) | ( ( i % 2 ) ? 512 : 0 ) );
   const auto what = "conversion DP follows " + std::to_string( i );
   auto make = [ & ]( void ) {
    auto cub = new_CU( d );
