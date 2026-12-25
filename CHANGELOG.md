@@ -1222,6 +1222,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The unit test is given `--require-milp` only where `MILPSolver` is
+  built with Gurobi, as the property `MILPSolver_BACKENDS` of its target
+  says: the option `MILPSolver_USE_GUROBI`, which stays ON when Gurobi is
+  not found, made it fail on the comparisons where Gurobi is not there
+
 - A change of a `UnitBlock`, of a `NetworkBlock` or of a `UCBlock` reaches
   its copy [see `get_R3_Block()`], e.g., the one that a
   `LagrangianDualSolver` with `int_LDSlv_iBCopy` works on: their
