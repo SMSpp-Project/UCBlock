@@ -1231,6 +1231,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by `design_value()`; `test/TUEDPCfg-cut-r.txt`, and the unit test checks
   the case.
 
+- `ThermalUnitBlock::build_rows()` throws `std::invalid_argument` on an
+  unknown formulation, as `generate_abstract_variables()` does, instead of
+  ending the process with `exit( 1 )`
+
 - `ThermalUnitBlock::f_ignore_netcdf_vars`, written by `ignore_reserve()`
   and read when a `ThermalUnitBlock` is deserialized, is a
   `std::atomic<bool>`, as several threads (those of

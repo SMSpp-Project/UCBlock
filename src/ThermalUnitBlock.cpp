@@ -1662,8 +1662,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
   }
 
   default:
-
-   exit( 1 );
+   throw( std::invalid_argument(
+    "ThermalUnitBlock::build_rows: invalid formulation" ) );
 
  }  // end( switch )
 
