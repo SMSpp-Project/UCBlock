@@ -41,14 +41,18 @@ smspp_copy_runtime(${modName}_unit_test)
 
 # The tester builds its instances in memory and needs no data; it writes its
 # netCDF groups in a file of the build directory and removes it.
-# The comparisons with the formulations need GRBMILPSolver, and they fail
-# rather than being skipped where MILPSolver has built it; the option
-# MILPSolver_USE_GUROBI stays ON where Gurobi is not found, and MILPSolver
-# comes after this module, hence the target is looked at when the build
-# files are generated.
+# the comparisons with the formulations need GRBMILPSolver, and they fail
+# rather than being skipped where MILPSolver is built with Gurobi, which
+# the property MILPSolver_BACKENDS of its target says at generation, also
+# if MILPSolver is configured after this module [see MILPSolver]
+set(_unitArgs "")
+if (TARGET SMS++::MILPSolver OR BUILD_MILPSolver)
+    set(_bks $<TARGET_PROPERTY:SMS++::MILPSolver,MILPSolver_BACKENDS>)
+    set(_unitArgs $<$<IN_LIST:GUROBI,${_bks}>:--require-milp>)
+    unset(_bks)
+endif ()
 add_test(NAME ${modName}_unit_test
-         COMMAND ${modName}_unit_test
-                 $<$<TARGET_EXISTS:SMS++::GRBMILPSolver>:--require-milp>
+         COMMAND ${modName}_unit_test ${_unitArgs}
          WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # ----- the label of this module's tests ------------------------------------ #

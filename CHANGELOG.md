@@ -1222,6 +1222,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The unit test is given `--require-milp` only where `MILPSolver` is
+  built with Gurobi, as the property `MILPSolver_BACKENDS` of its target
+  says: the option `MILPSolver_USE_GUROBI`, which stays ON when Gurobi is
+  not found, made it fail on the comparisons where Gurobi is not there
+
 - The unit test passes in a build whose only `:MILPSolver` is
   `HiGHSMILPSolver`: the formulations of a unit with a quadratic cost,
   which HiGHS cannot solve with the integer variables, are checked with
@@ -1229,10 +1234,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none (the start-up tiers below the minimum down time gave NaN), and the
   number of the relaxations of `NuclearUnitBlock` compared is asked for
   only if the `:MILPSolver` of `LPRelaxBSCfg.txt` is in the build (F2
-  against F0 and JZ compared none). The unit test is given
-  `--require-milp`, which makes the skipped comparisons fail, only where
-  `GRBMILPSolver` is built, not wherever the option `MILPSolver_USE_GUROBI`
-  is on, which it stays when Gurobi is not found.
+  against F0 and JZ compared none).
 
 - A change of a `UnitBlock`, of a `NetworkBlock` or of a `UCBlock` reaches
   its copy [see `get_R3_Block()`], e.g., the one that a
