@@ -46,7 +46,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <mutex>
 #include <queue>
 #include <span>
 #include <tuple>
@@ -201,13 +200,6 @@ bool vertices( std::size_t D , const std::vector< double > & lb ,
   }
 
  return( V.size() <= maxv );
- }
-
-/// the lock of the netCDF datasets of the proxies
-std::mutex & nc_mutex( void )
-{
- static std::mutex m;
- return( m );
  }
 
 /// true if the Variable is fixed
@@ -967,44 +959,49 @@ void ConversionUnitDPSolver::build_proxies( void )
   const int tau0 = ( k == 0 ) ? f_tau0 : - int( f_mindown );
 
   // the data are written in a dataset in memory of the netCDF classic
-  // format, which needs no HDF5, and netCDF is not thread safe
-  std::lock_guard< std::mutex > guard( nc_mutex() );
-  int ncid;
-  if( nc_create( "ConversionUnitDPSolver" ,
-                 NC_DISKLESS | NC_64BIT_DATA | NC_CLOBBER , & ncid )
-      != NC_NOERR )
-   throw( std::runtime_error( classname() + "::build_proxies: cannot "
-                              "create a netCDF dataset in memory" ) );
-  struct NcClose {
-   int id;
-   ~NcClose() { nc_close( id ); }
-   } nc_close_guard{ ncid };
-  netCDF::NcGroup g( ncid );
-  g.putAtt( "type" , "ThermalUnitBlock" );
-  g.addDim( "TimeHorizon" , T );
-  auto NI = g.addDim( "NumberIntervals" , T );
-  auto put = [ & ]( const std::string & n ,
-                    const std::vector< double > & v ) {
-   g.addVar( n , netCDF::NcDouble() , NI ).putVar( v.data() );
-   };
-  const std::vector< double > zero( T , 0 ) , one( T , 1 );
-  put( "MinPower" , zero );
-  put( "MaxPower" , one );
-  put( "StartUpLimit" , zero );
-  put( "ShutDownLimit" , zero );
-  put( "LinearTerm" , zero );
-  put( "ConstTerm" , zero );
-  put( "StartUpCost" , zero );
-  put( "ShutDownCost" , zero );
-  g.addVar( "InitUpDownTime" , netCDF::NcInt() ).putVar( & tau0 );
-  const unsigned int mu = f_minup , md = f_mindown;
-  g.addVar( "MinUpTime" , netCDF::NcUint() ).putVar( & mu );
-  g.addVar( "MinDownTime" , netCDF::NcUint() ).putVar( & md );
-  if( tau0 > 0 ) {
-   const double ip = f_w0_forbidden ? 1 : 0;
-   g.addVar( "InitialPower" , netCDF::NcDouble() ).putVar( & ip );
-   }
-  auto blk = Block::new_Block( g );
+  // format, which needs no HDF5, and read back by the factory, all under
+  // the NcLock of the program since netCDF is not thread safe (the factory
+  // within it, as Block::deserialize() of a file does); the rest of the
+  // proxy is done after the dataset is closed and the NcLock given back
+  auto blk = [ & ]() -> Block * {
+   NcLock lock;
+   int ncid;
+   if( nc_create( "ConversionUnitDPSolver" ,
+                  NC_DISKLESS | NC_64BIT_DATA | NC_CLOBBER , & ncid )
+       != NC_NOERR )
+    throw( std::runtime_error( classname() + "::build_proxies: cannot "
+                               "create a netCDF dataset in memory" ) );
+   struct NcClose {
+    int id;
+    ~NcClose() { nc_close( id ); }
+    } nc_close_guard{ ncid };
+   netCDF::NcGroup g( ncid );
+   g.putAtt( "type" , "ThermalUnitBlock" );
+   g.addDim( "TimeHorizon" , T );
+   auto NI = g.addDim( "NumberIntervals" , T );
+   auto put = [ & ]( const std::string & n ,
+                     const std::vector< double > & v ) {
+    g.addVar( n , netCDF::NcDouble() , NI ).putVar( v.data() );
+    };
+   const std::vector< double > zero( T , 0 ) , one( T , 1 );
+   put( "MinPower" , zero );
+   put( "MaxPower" , one );
+   put( "StartUpLimit" , zero );
+   put( "ShutDownLimit" , zero );
+   put( "LinearTerm" , zero );
+   put( "ConstTerm" , zero );
+   put( "StartUpCost" , zero );
+   put( "ShutDownCost" , zero );
+   g.addVar( "InitUpDownTime" , netCDF::NcInt() ).putVar( & tau0 );
+   const unsigned int mu = f_minup , md = f_mindown;
+   g.addVar( "MinUpTime" , netCDF::NcUint() ).putVar( & mu );
+   g.addVar( "MinDownTime" , netCDF::NcUint() ).putVar( & md );
+   if( tau0 > 0 ) {
+    const double ip = f_w0_forbidden ? 1 : 0;
+    g.addVar( "InitialPower" , netCDF::NcDouble() ).putVar( & ip );
+    }
+   return( Block::new_Block( g ) );
+  }();
   f_proxy[ k ] = dynamic_cast< ThermalUnitBlock * >( blk );
   if( ! f_proxy[ k ] ) {
    delete blk;

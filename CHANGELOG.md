@@ -1266,6 +1266,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ConversionUnitDPSolver` writes and reads back the netCDF dataset in
+  memory of its proxies under the `NcLock` of SMS++, in place of a mutex of
+  its own that other users of netCDF did not see, and gives it back before
+  `generate_abstract_variables()` and `register_Solver()` of the proxy
+
 - `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` check whether the
   `ThermalUnitBlock` has a reference schedule under the read lock of the
   `Block`, with the rest of its data, while before they read it with no
