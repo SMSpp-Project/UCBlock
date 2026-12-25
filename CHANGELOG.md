@@ -1252,6 +1252,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NetworkBlock::NetworkData::new_NetworkData()` reads the factory of
+  `NetworkData` under the shared lock of the factories of SMS++
+  (`SMSpp_factory_mutex()`), as `new_Block()` and `new_Solver()` do, and
+  constructs the object out of it, while before it read it with no lock,
+  racing with a plugin that registers a class in it, which a thread may be
+  loading meanwhile under the exclusive lock
+
 - With `intUseCutOff` 1, `ThermalUnitExtDPSolver` bounds its states by
   `dblUpCutOff` less the value of the reactive power, which the states do
   not carry: `dblUpCutOff` is on the value of the unit, and a unit with a

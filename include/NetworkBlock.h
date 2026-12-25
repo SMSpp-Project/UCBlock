@@ -48,6 +48,8 @@
 
 #include <functional>
 
+#include <shared_mutex>
+
 #include "FRowConstraint.h"
 
 #include "OneVarConstraint.h"
@@ -249,11 +251,20 @@ class NetworkBlock : public Block
   static NetworkData * new_NetworkData( const std::string & classname ) {
    const std::string classname_( SMSpp_classname_normalise(
                                                 std::string( classname ) ) );
-   const auto it = NetworkData::f_factory().find( classname_ );
-   if( it == NetworkData::f_factory().end() )
+   // read under the lock of the factories, which a plugin being loaded by
+   // another thread may be writing [see SMSpp_factory_mutex()], and the
+   // object is constructed out of it
+   NetworkDataFactory f;
+   {
+    std::shared_lock< std::shared_mutex > lock( SMSpp_factory_mutex() );
+    const auto it = NetworkData::f_factory().find( classname_ );
+    if( it != NetworkData::f_factory().end() )
+     f = it->second;
+   }
+   if( ! f )
     throw( std::invalid_argument( classname +
                                    " not present in NetworkData factory" ) );
-   return( ( it->second )() );
+   return( f() );
    }
 
 /** @} ---------------------------------------------------------------------*/
