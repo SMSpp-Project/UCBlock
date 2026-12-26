@@ -46,6 +46,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
 #include <queue>
 #include <span>
 #include <tuple>
@@ -1219,6 +1220,9 @@ void ConversionUnitDPSolver::classes_of( double x , double & nA ,
 
 int ConversionUnitDPSolver::compute( bool changedvars )
 {
+ // the mutex is released however compute() ends, a throw included
+ std::lock_guard< Solver > guard( *this );
+
  if( ! f_Block )
   throw( std::logic_error( classname() + "::compute: no Block" ) );
 
@@ -1440,6 +1444,8 @@ int ConversionUnitDPSolver::solve_class( Index k , bool changedvars ,
 
 bool ConversionUnitDPSolver::new_var_solution( void )
 {
+ std::lock_guard< Solver > guard( *this );
+
  if( ( ! f_has_sol ) || ( ! f_pool ) || ( ! f_inner[ 0 ] ) )
   return( false );
  if( ! f_inner[ 0 ]->new_var_solution() )
