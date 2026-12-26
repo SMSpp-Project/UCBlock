@@ -114,7 +114,15 @@ struct ThermalUnitDPSolver::Pool : ADS::ThreadPool {
 // min_path(); the candidate dominators of an on node of a unit with labels
 // are the on nodes of its instant whose label and range dominate its own
 // [see dominated()], and the instant is a rank that grows along every arc
-// but those out of s, which no node dominates
+// but those out of s, which no node dominates. The costs of the domain are
+// those of the graph plus M times the instants that each arc covers, and
+// its heuristic is h( v ) + M ( T - t( v ) ), t( v ) being the instant of
+// v (0 for s, T for d): every path from s to d covers the T instants once,
+// hence its cost grows by M T, and h stays consistent, while M >= 0, the
+// least that makes every finite h( v ) + M ( T - t( v ) ) nonnegative, gives
+// the searches the nonnegative heuristic they require even if the costs of
+// the graph are negative; the budget L - Lambda( v ) of an expansion is
+// that of the graph plus M ( T - t( v ) )
 
 struct ThermalUnitDPSolver::SearchDomain {
 
@@ -128,6 +136,7 @@ struct ThermalUnitDPSolver::SearchDomain {
                                        // and the budgets [see Search]
  std::vector< unsigned long > * f_made = nullptr;  // the arcs made by each
                                                    // worker
+ double f_m = 0;                       // M, the cost of an instant
 
  [[nodiscard]] Index initial_state( void ) const { return( 0 ); }
 
@@ -136,12 +145,15 @@ struct ThermalUnitDPSolver::SearchDomain {
   }
 
  [[nodiscard]] double heuristic( Index k ) const {
-  if( ! k )
-   return( f_s->f_hs );
   const node & n = *f_s->v_topo[ k ];
   if( &n == &f_s->f_end )
    return( 0 );
-  return( n.on ? f_s->f_hon[ n.id ] : f_s->f_hoff[ n.id ] );
+  const double h = k ? ( n.on ? f_s->f_hon[ n.id ] : f_s->f_hoff[ n.id ] )
+                     : f_s->f_hs;
+  if( ! ( h < TUDPINF ) )
+   return( h );
+  // not below 0 by the rounding of M ( T - t( v ) )
+  return( std::max( h + f_m * double( f_s->time_horizon - n.h ) , 0.0 ) );
   }
 
  [[nodiscard]] std::uint64_t hash( Index k ) const {
@@ -184,7 +196,7 @@ struct ThermalUnitDPSolver::SearchDomain {
     return;
    const double hw = heuristic( w.topo );
    if( hw < TUDPINF )
-    f( w.topo , c , hw );
+    f( w.topo , c + f_m * ( double( w.h ) - double( nd.h ) ) , hw );
    };
   if( ! f_s->f_labelled )
    for( const auto & a : nd.v_arcs )
@@ -218,7 +230,9 @@ struct ThermalUnitDPSolver::SearchDomain {
  void for_each_successor( Index k , pbefs::WorkerIndex w ,
                           pbefs::SuccessorBudget< double > b ,
                           F && f ) const {
-  f_s->expand_node( k , w.value , b.value , f_par );
+  const double m = f_m * double( f_s->time_horizon -
+                                 f_s->v_topo[ k ]->h );
+  f_s->expand_node( k , w.value , b.value - m , f_par );
   const EDSolver & ed = f_par ? *f_s->f_wed[ w.value ] : *f_s->f_ed;
   const auto & cost = f_par ? f_s->f_tcost[ w.value ] : *f_cost;
   unsigned long made = 0;
@@ -1802,10 +1816,21 @@ void ThermalUnitDPSolver::bound_search( void )
   S.budget.assign( NT , - TUDPINF );
   S.cost.resize( T * f_E );
 
+  // M of the SearchDomain, the least that makes h( v ) + M ( T - t( v ) )
+  // nonnegative at every node of a finite h( v )
+  double m = 0;
+  for( Index k = 0 ; k + 1 < NT ; ++k ) {
+   const double hv = heur( k );
+   if( hv < 0 )
+    m = std::max( m , - hv / double( T - node_of( k ).h ) );
+   }
+  S.dom.f_m = m;
+
   // the costs compared exactly, as min_path() does, so that a tie is
-  // one of costs equal to the last bit
+  // one of costs equal to the last bit, on the scale of the costs of the
+  // search, which M T enlarges
   pbefs::ParallelOptions opt;
-  opt.tie_gap_abs = 1e-9 * ( 1 + f_bscale );
+  opt.tie_gap_abs = 1e-9 * ( 1 + f_bscale + m * double( T ) );
   opt.tie_gap_rel = 1e-9;
   opt.goal_at_generation = true;
   opt.cost_tolerance = 0;

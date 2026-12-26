@@ -1266,6 +1266,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the search by bounds of `ThermalUnitDPSolver` (`intBoundPrune` = 2), and
+  that of `NuclearUnitDPSolver`, adds to the cost of each arc M times the
+  instants it covers and M ( T - t( v ) ) to the heuristic h( v ), M >= 0
+  being the least that makes every h nonnegative: with costs below 0 the
+  heuristic at the source was negative, which the A* of PBeFS at `920e22e`
+  refuses ("AStar: a negative heuristic at the initial state"), and
+  `compute()` threw; every path from s to d costs M T more, hence the
+  search and the schedule it finds are those of before
+
 - `compute()` and `new_var_solution()` of `ConversionUnitDPSolver` hold
   the mutex of the `Solver` (`std::lock_guard< Solver >`) while they run,
   as those of the other dynamic programs of the module do, so that two
