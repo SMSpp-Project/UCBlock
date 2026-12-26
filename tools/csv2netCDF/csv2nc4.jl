@@ -1597,13 +1597,18 @@ n_steps = length(time_set)
 # Peak set is required as a global by scen_eps_sampler / scenario_definition.
 peak_set = unique(ec_profile("peak_categories")[time_set])
 
-# Number of scenarios; `scen_s_sample == scen_eps_sample == 1` means deterministic.
+# Number of scenarios. A YAML that gives them (`n_s`, `n_eps`, or the older
+# `scen_s_sample`, `scen_eps_sample`) is stochastic, and it is sampled even
+# with n_s = n_eps = 1, as EnergyCommunity.jl samples it: its one scenario has
+# the noise of the loads and the renewables scaled by `mean_pv` and
+# `mean_wind`, which the profiles of the YAML have not.
 scen_s_sample = field_d(gen_data, "n_s",
                         field_d(gen_data, "scen_s_sample", 1))
 scen_eps_sample = field_d(gen_data, "n_eps",
                           field_d(gen_data, "scen_eps_sample", 1))
 
-is_det = (scen_s_sample == 1 && scen_eps_sample == 1)
+is_det = !any(k -> haskey(gen_data, k),
+              ("n_s", "n_eps", "scen_s_sample", "scen_eps_sample"))
 
 # Long-period uncertainty parameters; `uncertain_var` is a string of letters
 # in {"L","P","W"} selecting which sources are sampled.
