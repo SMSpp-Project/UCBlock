@@ -1581,7 +1581,7 @@ void IntermittentUnitBlockSolution::write( Block * block )
 
  auto IUB = dynamic_cast< IntermittentUnitBlock * >( block );
  if( ! IUB )
-  throw( std::invalid_argument( "IntermittentUnitBlockSolution::read: block "
+  throw( std::invalid_argument( "IntermittentUnitBlockSolution::write: block "
 				"is not a IntermittentUnitBlock" ) );
 
  // write the design - - - - - - - - - - - - - - - - - - - - - - - - - - - -

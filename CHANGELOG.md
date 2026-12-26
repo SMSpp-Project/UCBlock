@@ -1271,6 +1271,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as those of the other dynamic programs of the module do, so that two
   threads cannot run them at the same time [see `Solver::compute()`]
 
+- `BatteryUnitBlockSolution::write()` and
+  `IntermittentUnitBlockSolution::write()` say `write` rather than `read`
+  in the message of the exception thrown when the Block is not of their
+  type
+
 - `NetworkBlock::NetworkData::new_NetworkData()` reads its factory by
   `SMSpp_find_or_load()` of SMS++, which loads the plugin that registers a
   class that the program does not link (e.g., `ACNetworkData`), as the

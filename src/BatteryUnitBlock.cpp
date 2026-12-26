@@ -3257,7 +3257,7 @@ void BatteryUnitBlockSolution::write( Block * block )
  auto BUB = dynamic_cast< BatteryUnitBlock * >( block );
  if( ! BUB )
   throw( std::invalid_argument(
-       "BatteryUnitBlockSolution::read: block is not a BatteryUnitBlock" ) );
+       "BatteryUnitBlockSolution::write: block is not a BatteryUnitBlock" ) );
 
  if( ! v_storage.empty() ) {
   // write the storage levels- - - - - - - - - - - - - - - - - - - - - - - -
