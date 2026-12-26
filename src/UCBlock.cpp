@@ -3092,7 +3092,7 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
                                         f_BlockConfig->f_extra_Configuration );
 
  if( ( ! bsc ) || bsc->get_SolverNames().empty() )
-  throw( std::logic_error( "UCBlock::get_replicate_linearization: unit " +
+  throw( std::logic_error( "UCBlock::get_zero_copy_linearization: unit " +
                            std::to_string( unit ) + " has no copies, and "
                            "the derivative is then the minimum over one "
                            "copy of the unit, for which a Solver is needed: "
@@ -3145,7 +3145,7 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
                             auto cvar = copy->mirror_of( var );
                             if( ! cvar )
                              throw( std::logic_error(
-                              "UCBlock::get_replicate_linearization: a "
+                              "UCBlock::get_zero_copy_linearization: a "
                               "Variable of the unit " + std::to_string( unit )
                               + " has no copy" ) );
                             coefficients[ cvar ] += coeff; } ,
@@ -3160,7 +3160,7 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
   cbsc = bsc->clone();
   cbsc->apply( wrapper );
   if( wrapper->get_registered_solvers().empty() )
-   throw( std::logic_error( "UCBlock::get_replicate_linearization: the "
+   throw( std::logic_error( "UCBlock::get_zero_copy_linearization: the "
                             "BlockSolverConfig of the copy of unit " +
                             std::to_string( unit ) +
                             " registers no Solver" ) );
@@ -3173,8 +3173,8 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
   solver->compute();
   value = solver->get_lb();
   if( ! ( std::abs( value ) < Inf< double >() ) )
-   throw( std::logic_error( "UCBlock::get_replicate_linearization: the copy "
-                            "of unit " + std::to_string( unit ) +
+   throw( std::logic_error( "UCBlock::get_zero_copy_linearization: the "
+                            "copy of unit " + std::to_string( unit ) +
                             " has no finite lower bound" ) );
   }
  catch( ... ) {

@@ -1276,6 +1276,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the message of the exception thrown when the Block is not of their
   type
 
+- the exceptions thrown by `UCBlock::get_zero_copy_linearization()` and by
+  `ECNetworkBlock::ECNetworkData::deserialize()` name in their message the
+  method that throws them, where they named
+  `UCBlock::get_replicate_linearization()` and
+  `ECNetworkBlock::deserialize()`
+
 - `NetworkBlock::NetworkData::new_NetworkData()` reads its factory by
   `SMSpp_find_or_load()` of SMS++, which loads the plugin that registers a
   class that the program does not link (e.g., `ACNetworkData`), as the

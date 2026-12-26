@@ -100,8 +100,9 @@ void ECNetworkData::deserialize( const netCDF::NcGroup & group )
  NetworkData::deserialize( group );
 
  if( f_number_nodes == 1 )
-  throw( std::invalid_argument( "ECNetworkBlock::deserialize: cannot create "
-                                "an Energy Community with just one user" ) );
+  throw( std::invalid_argument( "ECNetworkBlock::ECNetworkData::deserialize: "
+                                "cannot create an Energy Community with just "
+                                "one user" ) );
 
  // Optional variables
 
