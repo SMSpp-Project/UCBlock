@@ -68,6 +68,8 @@
 /*--------------------------------------------------------------------------*/
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <numbers>
 #include <cmath>
@@ -26546,6 +26548,65 @@ static void test_conversion_DP( void )
  }
 
 /*--------------------------------------------------------------------------*/
+/// true if call(), made by another thread while this one holds the mutex of
+/// slv, waits for it to be given back
+
+static bool waits_for_mutex( Solver * slv ,
+                             const std::function< void() > & call )
+{
+ std::atomic< bool > done = false;
+ slv->lock();
+ std::thread th( [ & ]() {
+  try {
+   call();
+   }
+  catch( ... ) {}
+  done = true;
+  } );
+ std::this_thread::sleep_for( std::chrono::milliseconds( 200 ) );
+ const bool waited = ! done;
+ slv->unlock();
+ th.join();
+ return( waited );
+ }
+
+/*--------------------------------------------------------------------------*/
+/* compute() and new_var_solution() of every Solver of CUDPBSCfg.txt, called
+ * by another thread while this one holds the mutex of the Solver, wait for
+ * it to be given back [see Solver::compute()], and compute() then solves
+ * the unit as a Solver never locked does. */
+
+static void test_conversion_DP_lock( void )
+{
+ auto d = random_CU( 0 );
+ std::unique_ptr< ConversionUnitBlock > cub( new_CU( d ) );
+ generate_all( cub.get() );
+ auto clr = register_from_file( cub.get() , "CUDPBSCfg.txt" );
+ if( ! clr )
+  return;
+ for( auto slv : cub->get_registered_solvers() ) {
+  const auto who = "conversion DP lock, " + CU_name( slv );
+  int st = Solver::kError;
+  check( waits_for_mutex( slv , [ & ]() { st = slv->compute(); } ) ,
+         who + ": compute() runs while another thread holds the mutex" );
+  int st2 = Solver::kError;
+  try {
+   st2 = slv->compute();
+   }
+  catch( std::exception & e ) {
+   check( false , who + ": compute() throws " + e.what() );
+   }
+  check( st == st2 , who + ": status " + std::to_string( st ) + " after the "
+         "wait, " + std::to_string( st2 ) + " then" );
+  check( waits_for_mutex( slv , [ & ]() { (void) slv->new_var_solution(); } ) ,
+         who + ": new_var_solution() runs while another thread holds the "
+         "mutex" );
+  }
+ clr->apply( cub.get() );
+ delete clr;
+ }
+
+/*--------------------------------------------------------------------------*/
 /*----------------------- BatteryUnitDPSolver ------------------------------*/
 /*--------------------------------------------------------------------------*/
 /// the data of a random BatteryUnitBlock of T instants for the test of
@@ -27154,6 +27215,7 @@ int main( int argc , char ** argv )
   test_conversion_design_ext();
   test_has_design();
   test_conversion_DP();
+  test_conversion_DP_lock();
   }
  catch( std::exception & e ) {
   std::cout << "uncaught exception: " << e.what() << std::endl;

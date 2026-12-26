@@ -1266,6 +1266,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `compute()` and `new_var_solution()` of `ConversionUnitDPSolver` hold
+  the mutex of the `Solver` (`std::lock_guard< Solver >`) while they run,
+  as those of the other dynamic programs of the module do, so that two
+  threads cannot run them at the same time [see `Solver::compute()`]
+
 - `NetworkBlock::NetworkData::new_NetworkData()` reads its factory by
   `SMSpp_find_or_load()` of SMS++, which loads the plugin that registers a
   class that the program does not link (e.g., `ACNetworkData`), as the
