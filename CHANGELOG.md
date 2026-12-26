@@ -568,7 +568,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The references of `NuclearUnitBlock.h` have the chapter of Bacci,
   Frangioni and Gentile (2024) on the DP-based MIP formulations, and the
   DOI of Guan, Pan and Zhou (2018).
-- PBeFS at the commit `f2c68a0` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
+- PBeFS at the commit `96bdaeb` (`UCB_PBEFS_COMMIT`), with ADS at `832fea8`
 - F2, F3a, F4 and F2A of `NuclearUnitBlock` bound the output after the
   move by the cases of the instant ("ModulationAfter_Nuclear"),
   sum_k max{alpha_k, P^mn_{t-1} + a_k} kappa_k <= p_t <=
