@@ -1266,6 +1266,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `NetworkBlock::NetworkData::new_NetworkData()` reads its factory by
+  `SMSpp_find_or_load()` of SMS++, which loads the plugin that registers a
+  class that the program does not link (e.g., `ACNetworkData`), as the
+  factories of the core do
+
 - `ConversionUnitDPSolver` writes and reads back the netCDF dataset in
   memory of its proxies under the `NcLock` of SMS++, in place of a mutex of
   its own that other users of netCDF did not see, and gives it back before
