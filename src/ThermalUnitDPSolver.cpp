@@ -266,6 +266,7 @@ struct ThermalUnitDPSolver::Search {
  std::optional< Run > run;         // the search
  pbefs::AStarScheme scheme{};      // its scheme
  double gap = -1;                  // its tie_gap_abs
+ double ub = Inf< double >();      // its upper_bound
  unsigned threads = 0;             // its threads
  const void * ex = nullptr;        // its executor
  std::vector< double > budget;     // the budget of each node, if solved
@@ -347,6 +348,9 @@ int ThermalUnitDPSolver::compute( bool changedvars )
  std::lock_guard< Solver > guard( *this );
 
  ++f_ncalls;
+ // the estimate serves this call only [see set_value_estimate()], and it
+ // bounds a search by bounds only [see intUseEstimate]
+ const double est = take_estimate();
  process_modifications();
 
  // back to the optimal schedule if the pool has moved away from it, with a
@@ -364,6 +368,14 @@ int ThermalUnitDPSolver::compute( bool changedvars )
  // the stages that are not done yet, in their order: with intBoundPrune, or
  // with labels, the economic dispatches and the path are done at once
  const bool solved = ( stage < path_OK );
+ if( solved ) {
+  f_cut_off = false;
+  f_inc_redo = 0;
+  f_inc_first = TUDPINF;
+  f_inc_from = eNoInc;
+  }
+ f_est_lvl = ( f_use_est && f_bound_prune ) ? estimate_level( est )
+                                            : TUDPINF;
  if( stage == start )
   build_graph();
  else
@@ -393,8 +405,17 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   if( stage == edps_OK )
    min_path();
   }
- if( stage == path_OK )
+ if( stage == path_OK ) {
   compute_solutions();
+  // the schedule found, for the bound of the next run [see intIncumbent]
+  if( solved && ( f_incumbent & 1 ) && f_end.pred && ( ! f_labelled ) &&
+      ( ! has_design ) ) {
+   f_prev_P = P;
+   f_prev_U = U;
+   f_prev_M = U_move;
+   f_prev_ok = true;
+   }
+  }
 
  if( logging() && solved ) {
   if( ! ( bounded || f_lazy ) ) {
@@ -429,11 +450,36 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   if( bounded )
    *f_log << " , root bound " << f_hs << " , selected " << f_selected
 	  << " , bounds time " << f_bnd_time;
+  // the bound of the search [see the class comment], only if asked for
+  if( bounded && ( f_use_cut || f_use_est || f_incumbent ) ) {
+   static const char * from[] = { "cutoff" , "estimate" , "previous" ,
+                                  "stitched" };
+   *f_log << " , estimate ";
+   if( f_est_lvl < TUDPINF )
+    *f_log << f_est_lvl;
+   else
+    *f_log << "none";
+   *f_log << " , incumbent " << f_inc_first << " , from "
+	  << ( f_inc_from < eNumInc ? from[ f_inc_from ] : "none" )
+	  << " , searches again " << f_inc_redo;
+   }
+  // the runs kept [see intReuse], only if asked for
+  if( bounded && ( f_reuse > 0 ) ) {
+   *f_log << " , drift ";
+   if( f_drift.empty() )
+    *f_log << "none";
+   else
+    *f_log << f_drift.front().D;
+   *f_log << " , kept exact " << f_arch_exact << " , archive time "
+	  << f_arch_time;
+   }
   *f_log << std::endl;
   f_log->precision( prec );
   }
 
  assert( stage == sol_OK );
+ if( f_cut_off )
+  return( kCutOff );
  return( f_end.lab == TUDPINF ? int( kInfeasible ) : int( kOK ) );
  }
 
@@ -444,6 +490,9 @@ int ThermalUnitDPSolver::compute( bool changedvars )
 void ThermalUnitDPSolver::build_graph( void )
 {
  f_reprice = false;  // the arcs are priced as they are made
+ f_prev_ok = false;  // the schedule of the last run may not be in it
+ f_arch.clear();     // nor the arcs of the runs kept [see intReuse]
+ f_aoff.clear();
 
  // read the current fixed status of the Variable: the commitment fixings
  // prune the arcs below, any other fixing makes load_fixings() throw
@@ -1515,6 +1564,21 @@ void ThermalUnitDPSolver::build_bounds( void )
  f_cf.assign( T + 1 , 0 );
  f_bscale = 0;
 
+ // the drift from the prices of each run kept to the current ones, the
+ // runs kept from one whose quadratic term differs on being dropped
+ const bool reuse = reusing() && ( ! f_arch.empty() );
+ if( reuse ) {
+  f_drift.resize( f_arch.size() );
+  for( std::size_t i = 0 ; i < f_arch.size() ; ++i )
+   if( ! drift_build( f_arch[ i ].th , f_drift[ i ] ) ) {
+    f_arch.resize( i );
+    break;
+    }
+  f_drift.resize( f_arch.size() );
+  }
+ else
+  f_drift.clear();
+
  const PQFun nodisc;
  PQFun G;
  for( Index t = 0 ; t < T ; ++t ) {
@@ -1534,9 +1598,12 @@ void ThermalUnitDPSolver::build_bounds( void )
   }
 
  // the bound of the arcs: their fixed part, plus the least terms of the
- // instants of their on-run [ h , k ) if they leave an on node
+ // instants of their on-run [ h , k ) if they leave an on node, and those
+ // of the runs kept for the arc of index ai in them [see intReuse]
+ constexpr auto noarc = std::size_t( -1 );
+ bool use_arch = false;
  auto arc_lb = [ & ]( const node & nd , Index h , const node & w ,
-                     double cost1 ) {
+                     double cost1 , std::size_t ai ) {
   if( ! nd.on )
    return( cost1 );
   const Index k = h_of_node( &w );
@@ -1548,7 +1615,10 @@ void ThermalUnitDPSolver::build_bounds( void )
   // not in cost1 [see on_heads()]
   if( f_labelled )
    return( cost1 + f_cf[ k ] - f_cf[ h ] + f_lbp[ k ] - f_lbp[ h ] );
-  return( cost1 + f_lbp[ k ] - f_lbp[ h ] );
+  const double l = cost1 + f_lbp[ k ] - f_lbp[ h ];
+  if( ( ai == noarc ) || ( ! use_arch ) )
+   return( l );
+  return( archive_lb( nd , w , ai , cost1 , l ) );
   };
 
  // h( v ), the distance to d with the bounds of the arcs, backwards in the
@@ -1559,18 +1629,25 @@ void ThermalUnitDPSolver::build_bounds( void )
  f_hoff.assign( T * E , TUDPINF );
  auto dist = [ & ]( node & nd , Index h ) {
   double hv = TUDPINF;
-  auto arc = [ & ]( const node & w , double cost1 ) {
-   const double l = arc_lb( nd , h , w , cost1 );
+  auto arc_i = [ & ]( const node & w , double cost1 , std::size_t ai ) {
+   const double l = arc_lb( nd , h , w , cost1 , ai );
    const double ht = ( &w == &f_end ) ? 0
 		     : w.on ? f_hon[ w.id ] : f_hoff[ w.id ];
    if( ( l < TUDPINF ) && ( ht < TUDPINF ) && ( l + ht < hv ) )
     hv = l + ht;
    };
+  auto arc = [ & ]( const node & w , double cost1 ) {
+   arc_i( w , cost1 , noarc );
+   };
   if( ! nd.fs )
    return( hv );
-  if( ! f_labelled )
-   for( const auto & a : nd.v_arcs )
-    arc( *a.tail , a.cost1 );
+  if( ! f_labelled ) {
+   const std::size_t o = ( reuse && nd.on && ( ! f_arch.empty() ) )
+                         ? f_aoff[ nd.topo ] : noarc;
+   for( std::size_t i = 0 ; i < nd.v_arcs.size() ; ++i )
+    arc_i( *nd.v_arcs[ i ].tail , nd.v_arcs[ i ].cost1 ,
+           o == noarc ? noarc : o + i );
+   }
   else
    if( nd.on )
     on_heads( nd , arc );
@@ -1592,71 +1669,91 @@ void ThermalUnitDPSolver::build_bounds( void )
   build_ramp_ctg( K >= 16 ? K : 0 , true , 0 , true );
  const bool lw = f_labelled && ( ! f_lwctg_off.empty() );
  const Index dn = std::max( min_down_time , Index( 1 ) );
- for( Index i = T ; i-- > 0 ; ) {
-  // off since i, the unit stays off up to r = i + tau^- - 1 (no arc
-  // leaves the node if it cannot), after which it is ready to start:
-  // W^off_r of the layer 0
-  const Index r = std::min( i + dn - 1 , T - 1 );
-  for( Index e = 0 ; e < E ; ++e ) {
-   const Index k = i * E + e;
-   f_hoff[ k ] = dist( v_off_nodes[ k ] , i );
-   if( f_hoff[ k ] >= TUDPINF )
-    continue;
-   if( wb && ( f_wctg_off[ r ] < TUDPINF ) )
-    f_hoff[ k ] = std::max( f_hoff[ k ] , f_wctg_off[ r ] - f_wctg_eps );
-   // and W^off_r of its label at r, idle instant after idle instant
-   if( lw ) {
-    Index er = e;
-    for( Index q = i ; ( er != NO_LABEL ) && ( q < r ) ; ++q )
-     er = idle_label( q , er , 1 );
-    if( ( er != NO_LABEL ) && ( f_lwctg_off[ r * E + er ] < TUDPINF ) )
-     f_hoff[ k ] = std::max( f_hoff[ k ] ,
-                             f_lwctg_off[ r * E + er ] - f_lwctg_eps );
+ auto pass = [ & ]( void ) {
+  for( Index i = T ; i-- > 0 ; ) {
+   // off since i, the unit stays off up to r = i + tau^- - 1 (no arc
+   // leaves the node if it cannot), after which it is ready to start:
+   // W^off_r of the layer 0
+   const Index r = std::min( i + dn - 1 , T - 1 );
+   for( Index e = 0 ; e < E ; ++e ) {
+    const Index k = i * E + e;
+    f_hoff[ k ] = dist( v_off_nodes[ k ] , i );
+    if( f_hoff[ k ] >= TUDPINF )
+     continue;
+    if( wb && ( f_wctg_off[ r ] < TUDPINF ) )
+     f_hoff[ k ] = std::max( f_hoff[ k ] , f_wctg_off[ r ] - f_wctg_eps );
+    // and W^off_r of its label at r, idle instant after idle instant
+    if( lw ) {
+     Index er = e;
+     for( Index q = i ; ( er != NO_LABEL ) && ( q < r ) ; ++q )
+      er = idle_label( q , er , 1 );
+     if( ( er != NO_LABEL ) && ( f_lwctg_off[ r * E + er ] < TUDPINF ) )
+      f_hoff[ k ] = std::max( f_hoff[ k ] ,
+                              f_lwctg_off[ r * E + er ] - f_lwctg_eps );
+     }
     }
-   }
-  // on at i by a start-up: the least cost of the instant plus W^on_i,
-  // which depends on i only
-  const double hi = std::min( max_power[ i ] , bound_on[ i ] );
-  const bool son = wb && ( min_power[ i ] <= max_power[ i ] ) &&
-                   ( hi >= min_power[ i ] );
-  PQFun G;
-  double m = TUDPINF;
-  if( son ) {
-   G = { { quad_term[ i ] , linear_term[ i ] , const_term[ i ] +
-           reactive_delta[ i ] , double( min_power[ i ] ) , hi } };
-   if( f_rewarded )
-    add_pwq( G , eff_disc_su[ i ] );
-   double a , b;
-   m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
-   }
-  for( auto q : v_on_at[ i ] ) {
-   double & hv = f_hon[ q ];
-   hv = dist( v_on_nodes[ q ] , i );
-   if( ( ! son ) || ( hv >= TUDPINF ) )
-    continue;
-   if( m < TUDPINF )
-    hv = std::max( hv , m - f_wctg_eps );
-   // and W^on_i of the label of the node, on its range
-   const auto & nd = v_on_nodes[ q ];
-   if( ! lw )
-    continue;
-   const PQFun & Wl = label_ctg( i , nd.elab );
-   if( Wl.empty() )
-    continue;
-   const double l2 = std::max( double( min_power[ i ] ) , nd.lo );
-   const double h2 = std::min( hi , nd.hi );
-   if( h2 >= l2 - 1e-12 ) {
-    PQFun G2 = G;
-    clamp_domain( G2 , l2 , std::max( l2 , h2 ) );
+   // on at i by a start-up: the least cost of the instant plus W^on_i,
+   // which depends on i only
+   const double hi = std::min( max_power[ i ] , bound_on[ i ] );
+   const bool son = wb && ( min_power[ i ] <= max_power[ i ] ) &&
+                    ( hi >= min_power[ i ] );
+   PQFun G;
+   double m = TUDPINF;
+   if( son ) {
+    G = { { quad_term[ i ] , linear_term[ i ] , const_term[ i ] +
+            reactive_delta[ i ] , double( min_power[ i ] ) , hi } };
+    if( f_rewarded )
+     add_pwq( G , eff_disc_su[ i ] );
     double a , b;
-    const double m2 = G2.empty() ? TUDPINF
-                                 : min_sum( G2 , Wl , TUDPINF , a , b );
-    if( m2 < TUDPINF )
-     hv = std::max( hv , m2 - f_lwctg_eps );
+    m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
+    }
+   for( auto q : v_on_at[ i ] ) {
+    double & hv = f_hon[ q ];
+    hv = dist( v_on_nodes[ q ] , i );
+    if( ( ! son ) || ( hv >= TUDPINF ) )
+     continue;
+    if( m < TUDPINF )
+     hv = std::max( hv , m - f_wctg_eps );
+    // and W^on_i of the label of the node, on its range
+    const auto & nd = v_on_nodes[ q ];
+    if( ! lw )
+     continue;
+    const PQFun & Wl = label_ctg( i , nd.elab );
+    if( Wl.empty() )
+     continue;
+    const double l2 = std::max( double( min_power[ i ] ) , nd.lo );
+    const double h2 = std::min( hi , nd.hi );
+    if( h2 >= l2 - 1e-12 ) {
+     PQFun G2 = G;
+     clamp_domain( G2 , l2 , std::max( l2 , h2 ) );
+     double a , b;
+     const double m2 = G2.empty() ? TUDPINF
+                                  : min_sum( G2 , Wl , TUDPINF , a , b );
+     if( m2 < TUDPINF )
+      hv = std::max( hv , m2 - f_lwctg_eps );
+     }
     }
    }
+  f_hs = dist( f_start , 0 );
+  };
+
+ // with the runs kept, M of the SearchDomain is that of the bounds without
+ // them, which are not larger: the costs of the search, and hence which of
+ // two paths whose costs are equal within the rounding it takes, are those
+ // without them [see bound_run()]
+ f_m0 = -1;
+ if( reuse ) {
+  pass();
+  f_m0 = 0;
+  for( std::size_t k = 0 ; k + 1 < v_topo.size() ; ++k ) {
+   const node & n = *v_topo[ k ];
+   const double hv = k ? ( n.on ? f_hon[ n.id ] : f_hoff[ n.id ] ) : f_hs;
+   if( hv < 0 )
+    f_m0 = std::max( f_m0 , - hv / double( T - n.h ) );
+   }
+  use_arch = true;
   }
- f_hs = dist( f_start , 0 );
+ pass();
 
  // the bound of the rest of a run that is on at k: shut down at some
  // k' > k , or stay on to the end
@@ -1698,13 +1795,86 @@ void ThermalUnitDPSolver::bound_search( void )
   f_bnd_time = std::chrono::duration< double >(
 		std::chrono::steady_clock::now() - t0 ).count();
 
+ f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
+ f_st_built = f_st_kept = f_st_peak = f_ndom = f_selected = f_narcs = 0;
+
+ // the bounds U' of the search, on the cost of the path [see the class
+ // comment]: dblUpCutOff, the estimate, the schedule of the last run and
+ // the best path on the costs kept
+ auto & ub = f_inc_ub;
+ ub[ eCutInc ] = ( f_use_cut && ( ! has_design ) &&
+                   std::isfinite( f_up_cut ) ) ?
+                 f_up_cut - reactive_value() : TUDPINF;
+ ub[ eEstInc ] = f_est_lvl;
+ ub[ ePrevInc ] = ( ( f_incumbent & 1 ) && f_prev_ok && ( ! f_labelled ) &&
+                    ( ! has_design ) ) ?
+                  schedule_cost( f_prev_P , f_prev_U , f_prev_M ) : TUDPINF;
+ // the time of the runs kept is taken only for the log
+ auto ta = logging() ? std::chrono::steady_clock::now()
+                     : std::chrono::steady_clock::time_point();
+ ub[ eStitchInc ] = ( ( f_incumbent & 2 ) && reusing() &&
+                      ( ! f_arch.empty() ) ) ? stitched_cost() : TUDPINF;
+ f_arch_time = 0;
+ if( logging() )
+  f_arch_time = std::chrono::duration< double >(
+		 std::chrono::steady_clock::now() - ta ).count();
+
+ // the search with the least of them, and again without it if it finds no
+ // path within it, but for the cutoff, which then stops the run
+ bool est = false;
+ for( ; ; ) {
+  inc_origin from = eNoInc;
+  double u = TUDPINF;
+  for( int o = 0 ; o < eNumInc ; ++o )
+   if( ub[ o ] < u ) {
+    u = ub[ o ];
+    from = inc_origin( o );
+    }
+  if( ! f_inc_redo ) {
+   f_inc_first = u;
+   f_inc_from = from;
+   }
+  est = est || ( from == eEstInc );
+  bound_run( u );
+  if( ( from == eNoInc ) ||
+      ( f_end.lab <= u + 1e-9 * ( 1 + std::abs( u ) + f_bscale ) ) )
+   break;
+  if( from == eCutInc ) {
+   f_cut_off = true;
+   break;
+   }
+  if( from == eEstInc )
+   ++f_num_est_retries;
+  ub[ from ] = TUDPINF;
+  ++f_inc_redo;
+  }
+ if( est )
+  ++f_num_est_limits;
+
+ // what this search has found of the costs of the arcs [see intReuse]
+ f_arch_exact = 0;
+ if( logging() )
+  ta = std::chrono::steady_clock::now();
+ if( reusing() )
+  make_archive();
+ if( logging() )
+  f_arch_time += std::chrono::duration< double >(
+		  std::chrono::steady_clock::now() - ta ).count();
+
+ close_path();
+
+ stage = path_OK;  // all done: update stage
+
+ }  // end( ThermalUnitDPSolver::bound_search )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::bound_run( double ub )
+{
  // reset labels and predecessors for all nodes (except f_start, that will
  // always have lab == 0 and predecessor == nullptr), as in min_path()
  for( std::size_t k = 1 ; k < v_topo.size() ; ++k )
   init_node( *v_topo[ k ] );
-
- f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
- f_st_built = f_st_kept = f_st_peak = f_ndom = f_selected = f_narcs = 0;
 
  const Index T = time_horizon;
  std::vector< double > cost( T * f_E );
@@ -1724,9 +1894,11 @@ void ThermalUnitDPSolver::bound_search( void )
   return( n.on ? f_hon[ n.id ] : f_hoff[ n.id ] );
   };
 
- // U + epsilon of the class comment
+ // U + epsilon of the class comment, U being the least of the label of
+ // d and of the bound ub [see the class comment]
  auto level = [ & ]() -> double {
-  return( f_end.lab + 1e-9 * ( 1 + std::abs( f_end.lab ) + f_bscale ) );
+  const double u = std::min( f_end.lab , ub );
+  return( u + 1e-9 * ( 1 + std::abs( u ) + f_bscale ) );
   };
 
  // solve the economic dispatches of an on node, stopped by the budget
@@ -1788,6 +1960,8 @@ void ThermalUnitDPSolver::bound_search( void )
 
   for( Index k = 0 ; k + 1 < NT ; ++k )
    visit( node_of( k ) );
+  if( reusing() )
+   f_rbud.swap( budget );
   }
  else {
   // the best-first search of strAStarScheme over the graph [see
@@ -1818,12 +1992,13 @@ void ThermalUnitDPSolver::bound_search( void )
 
   // M of the SearchDomain, the least that makes h( v ) + M ( T - t( v ) )
   // nonnegative at every node of a finite h( v )
-  double m = 0;
-  for( Index k = 0 ; k + 1 < NT ; ++k ) {
-   const double hv = heur( k );
-   if( hv < 0 )
-    m = std::max( m , - hv / double( T - node_of( k ).h ) );
-   }
+  double m = std::max( f_m0 , 0.0 );
+  if( f_m0 < 0 )
+   for( Index k = 0 ; k + 1 < NT ; ++k ) {
+    const double hv = heur( k );
+    if( hv < 0 )
+     m = std::max( m , - hv / double( T - node_of( k ).h ) );
+    }
   S.dom.f_m = m;
 
   // the costs compared exactly, as min_path() does, so that a tie is
@@ -1836,6 +2011,11 @@ void ThermalUnitDPSolver::bound_search( void )
   opt.cost_tolerance = 0;
   opt.threads = unsigned( nw );
   opt.batch = Search::batch_size;
+  // the bound of the exhaustive termination, on the costs of the search,
+  // above which the search finds no path [see the class comment]
+  if( ub < TUDPINF )
+   opt.upper_bound = ub + 1e-9 * ( 1 + std::abs( ub ) + f_bscale ) +
+                     m * double( T );
   if( ( ! S.run ) || ( S.scheme != scheme ) || ( S.threads != opt.threads ) ||
       ( S.ex != ex ) ) {
    S.run.reset();
@@ -1844,13 +2024,18 @@ void ThermalUnitDPSolver::bound_search( void )
    S.threads = opt.threads;
    S.ex = ex;
    S.gap = opt.tie_gap_abs;
+   S.ub = opt.upper_bound;
    }
   else
-   if( S.gap != opt.tie_gap_abs ) {  // the tolerance of this unit
+   if( ( S.gap != opt.tie_gap_abs ) || ( S.ub != opt.upper_bound ) ) {
+    // the tolerance of this unit, or another bound
     S.run->set_options( opt );
     S.gap = opt.tie_gap_abs;
+    S.ub = opt.upper_bound;
     }
   const auto sol = S.run->search();
+  if( reusing() )
+   f_rbud = S.budget;
 
   for( const auto & c : S.count ) {
    f_on_exp += c.on;
@@ -1860,11 +2045,11 @@ void ThermalUnitDPSolver::bound_search( void )
   for( auto m : S.made )
    f_narcs += m;
   const auto & st = sol.stats;
-  f_reopen = st.reexpanded;
-  f_ndom = st.dominated;
-  f_selected = st.expanded + st.dominated;
+  f_reopen += st.reexpanded;
+  f_ndom += st.dominated;
+  f_selected += st.expanded + st.dominated;
   const auto done = st.expanded - st.reexpanded + st.dominated;
-  f_bounded = st.stored > done ? st.stored - done : 0;
+  f_bounded += st.stored > done ? st.stored - done : 0;
 
   // the labels and the predecessors along the path, summed as process_node()
   // does; with labels, by the arcs of the last expansion of each node made
@@ -1900,11 +2085,122 @@ void ThermalUnitDPSolver::bound_search( void )
     }
   }
 
- close_path();
+ }  // end( ThermalUnitDPSolver::bound_run )
 
- stage = path_OK;  // all done: update stage
+/*--------------------------------------------------------------------------*/
 
- }  // end( ThermalUnitDPSolver::bound_search )
+void ThermalUnitDPSolver::make_archive( void )
+{
+ // the first arc of the on nodes, once per graph
+ const std::size_t NT = v_topo.size();
+ if( f_aoff.size() != NT + 1 ) {
+  f_aoff.assign( NT + 1 , 0 );
+  for( std::size_t k = 0 ; k < NT ; ++k )
+   f_aoff[ k + 1 ] = f_aoff[ k ] +
+                     ( v_topo[ k ]->on ? v_topo[ k ]->v_arcs.size() : 0 );
+  }
+
+ // the cost of the power of an arc of an on node expanded in the last
+ // search is exact if finite; if not, it is not feasible if the node had
+ // no budget, and not known if the budget has stopped it [see
+ // EDSolver::set_bound()]; the arc of an empty run costs 0
+ Archive A;
+ drift_prices( A.th );
+ A.c2.assign( f_aoff[ NT ] , std::numeric_limits< double >::quiet_NaN() );
+ for( std::size_t k = 0 ; k < NT ; ++k ) {
+  const node & nd = *v_topo[ k ];
+  if( ( ! nd.on ) || ( ! nd.fs ) )
+   continue;
+  const double b = k < f_rbud.size() ? f_rbud[ k ] : - TUDPINF;
+  for( std::size_t i = 0 ; i < nd.v_arcs.size() ; ++i ) {
+   const arc & a = nd.v_arcs[ i ];
+   const bool empty = ( a.tail != &f_end ) && ( a.tail->h <= nd.h );
+   if( ( ! empty ) && ( ( b == - TUDPINF ) ||
+                        ( ( ! ( a.cost2 < TUDPINF ) ) && ( b < TUDPINF ) ) ) )
+    continue;
+   A.c2[ f_aoff[ k ] + i ] = empty ? 0 : a.cost2;
+   ++f_arch_exact;
+   }
+  }
+
+ f_arch.insert( f_arch.begin() , std::move( A ) );
+ if( f_arch.size() > std::size_t( f_reuse ) )
+  f_arch.resize( f_reuse );
+
+ }  // end( ThermalUnitDPSolver::make_archive )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolver::archive_lb( const node & nd , const node & w ,
+                                        std::size_t i , double cost1 ,
+                                        double lb ) const
+{
+ // the cost of the power of the arc in each run kept, plus the least drift
+ // from its prices, lowered by the rounding of the two [see intReuse]
+ const Index k = ( &w == &f_end ) ? time_horizon : w.h;
+ const bool init = ( &nd == &f_start );
+ const bool stop = ( &w != &f_end ) && ( ! w.on );
+ for( std::size_t j = 0 ; j < f_arch.size() ; ++j ) {
+  const double c = f_arch[ j ].c2[ i ];
+  if( std::isnan( c ) )
+   continue;
+  if( ! ( c < TUDPINF ) )
+   return( TUDPINF );
+  double mag;
+  const double dl = drift_run( f_drift[ j ] , nd.h , k , init , stop ,
+                               false , mag );
+  if( ! ( dl < TUDPINF ) )
+   return( TUDPINF );
+  const double tau = 8 * std::numeric_limits< double >::epsilon() *
+                     ( std::abs( c ) + mag );
+  lb = std::max( lb , cost1 + c + dl - tau );
+  }
+ return( lb );
+
+ }  // end( ThermalUnitDPSolver::archive_lb )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolver::stitched_cost( void ) const
+{
+ // the best path, in topological order, on the arcs whose cost of the power
+ // the last run kept has found exactly, priced at the current fixed costs
+ // plus that cost raised by the largest drift since then, and on those of
+ // the off nodes, which have no power: the cost of a schedule or more
+ const auto & A = f_arch.front();
+ const auto & dr = f_drift.front();
+ const std::size_t NT = v_topo.size();
+ std::vector< double > lab( NT , TUDPINF );
+ lab[ 0 ] = 0;
+ for( std::size_t k = 0 ; k + 1 < NT ; ++k ) {
+  const node & nd = *v_topo[ k ];
+  if( ( ! ( lab[ k ] < TUDPINF ) ) || ( ! nd.fs ) )
+   continue;
+  for( std::size_t i = 0 ; i < nd.v_arcs.size() ; ++i ) {
+   const arc & a = nd.v_arcs[ i ];
+   const node & w = *a.tail;
+   double c = a.cost1;
+   if( nd.on ) {
+    const double c2 = A.c2[ f_aoff[ k ] + i ];
+    if( ! ( std::abs( c2 ) < TUDPINF ) )  // NaN, or not feasible
+     continue;
+    const Index kk = ( &w == &f_end ) ? time_horizon : w.h;
+    double mag;
+    const double du = drift_run( dr , nd.h , kk , &nd == &f_start ,
+                                 ( &w != &f_end ) && ( ! w.on ) , true ,
+                                 mag );
+    if( ! ( du < TUDPINF ) )
+     continue;
+    c += c2 + du + 8 * std::numeric_limits< double >::epsilon() *
+                   ( std::abs( c2 ) + mag );
+    }
+   if( lab[ k ] + c < lab[ w.topo ] )
+    lab[ w.topo ] = lab[ k ] + c;
+   }
+  }
+ return( lab[ NT - 1 ] );
+
+ }  // end( ThermalUnitDPSolver::stitched_cost )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2299,8 +2595,10 @@ void ThermalUnitDPSolver::load_parameters( void )
 
 Solver::OFValue ThermalUnitDPSolver::get_lb( void )
 {
- if( ! ( f_end.lab < TUDPINF ) )
-  return( f_end.lab );
+ // the run stopped at the cutoff proves only that [see intUseCutOff]
+ const double v = f_cut_off ? std::min( f_end.lab , f_up_cut ) : f_end.lab;
+ if( ! ( v < TUDPINF ) )
+  return( v );
  std::vector< double > s( time_horizon , 0.0 );
  if( f_ed )
   f_ed->add_slack( s );
@@ -2309,7 +2607,7 @@ Solver::OFValue ThermalUnitDPSolver::get_lb( void )
  double err = 0;
  for( const auto x : s )
   err += x;
- return( f_end.lab - err );
+ return( v - err );
 
  }  // end( ThermalUnitDPSolver::get_lb )
 

@@ -615,6 +615,17 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    * up to the error of dblDomEps), get_ub() the value of the best schedule
    * found (the incumbent, if any), and the solution is that schedule, if
    * any. */
+  intUseEstimate ,    ///< whether the estimate bounds the states
+  /**< 0 (default): the estimate of set_value_estimate() is not used. 1:
+   * with intBoundPrune 1, the upper end of the estimate, less \f$ Q^*
+   * \f$ and made weaker by the accuracy of the Solver [see
+   * ThermalUnitDPSolverBase::estimate_level()], bounds the states as an
+   * incumbent with no schedule would, as dblUpCutOff does with
+   * intUseCutOff, on a unit with no design variable; if no schedule within
+   * it is found, the estimate was wrong, and the run is made again without
+   * it [see get_num_estimate_retries()]. A right estimate does not change
+   * the value; the schedule is one of the same value, the states that
+   * survive being others. */
   intLastAlgParTUEDPS  ///< 1st allowed new int parameter for derived
                        ///< classes
   };
@@ -631,6 +642,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intBoundPrune ): f_bound_prune = ( value != 0 ); return;
    case( intDomination ): f_dom_young = ( value != 0 ); return;
    case( intMaxSol ): f_max_sol = value; return;
+   case( intUseEstimate ): f_use_est = ( value != 0 ); return;
    case( intDomPieces ):
    case( intUseCutOff ): {
     // another use of the error or of the cutoff asks for the run again
@@ -664,6 +676,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intDomination ): return( f_dom_young ? 1 : 0 );
    case( intDomPieces ): return( f_dom_pieces ? 1 : 0 );
    case( intUseCutOff ): return( f_use_cut ? 1 : 0 );
+   case( intUseEstimate ): return( f_use_est ? 1 : 0 );
    case( intMaxSol ): return( f_max_sol );
    }
   return( ThermalUnitDPSolverBase::get_int_par( par ) );
@@ -683,6 +696,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intDomination ): return( 1 );
    case( intDomPieces ): return( 0 );
    case( intUseCutOff ): return( 0 );
+   case( intUseEstimate ): return( 0 );
    }
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -705,6 +719,8 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    return( intDomPieces );
   if( name == "intUseCutOff" )
    return( intUseCutOff );
+  if( name == "intUseEstimate" )
+   return( intUseEstimate );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -714,7 +730,7 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
                                        "intCBMinStates" ,
                                        "intTrimDomination" , "intBoundPrune" ,
                                        "intDomination" , "intDomPieces" ,
-                                       "intUseCutOff" };
+                                       "intUseCutOff" , "intUseEstimate" };
   if( ( idx >= intWCtg ) && ( idx < intLastAlgParTUEDPS ) )
    return( names[ idx - intWCtg ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -937,6 +953,11 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  bool f_dom_young{ true };    ///< intDomination
  bool f_dom_pieces{ false };  ///< intDomPieces
  bool f_use_cut{ false };     ///< intUseCutOff
+ bool f_use_est{ false };     ///< intUseEstimate
+ /// the bound of the estimate on the run [see intUseEstimate], +INF if none
+ double f_est_lvl{ Inf< double >() };
+ /// the run has left no schedule within the bound of the estimate
+ bool f_est_failed{ false };
  /// the run has replaced value functions by majorants [see intDomPieces]
  bool f_majorized{ false };
  /// the value of the dynamic program with the majorants less that of the
@@ -1011,13 +1032,6 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
   * exactly, as it does the previous one. */
  bool rollout( std::vector< double > & rP , std::vector< bool > & rU ,
                std::vector< Index > & rL , std::vector< int > & rM ) const;
-
- /// the cost of the schedule \p sP , \p sU , with the tags \p sM of its
- /// moves, at the current costs, with its optimal reserves at the current
- /// prices [see reserve_band()]: that of run_DP() for the same schedule
- double schedule_cost( const std::vector< double > & sP ,
-                       const std::vector< bool > & sU ,
-                       const std::vector< int > & sM ) const;
 
  /// f_lbsuf[ t ] is a lower bound on the cost of the instants after t of
  /// any schedule, f_hold[ t ] the quadratic cost of holding an output over

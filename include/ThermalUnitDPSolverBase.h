@@ -170,6 +170,7 @@
 #include <typeinfo>
 
 #include <cmath>
+#include <utility>
 #include <vector>
 
 /*--------------------------------------------------------------------------*/
@@ -240,6 +241,39 @@ class ThermalUnitDPSolverBase : public Solver
 
  [[nodiscard]] bool is_get_Solution_physical( void ) const override {
   return( true );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// keeps the upper end of the estimate of the optimal value
+ /** Keeps, of the estimate [ \p lo , \p up ] of the optimal value for the
+  * next compute() [see ThinComputeInterface::set_value_estimate()], only
+  * \p up, which replaces the one given before, if any, the problem being a
+  * minimization; \p lo is neither read nor kept. The next compute() uses
+  * it, if the derived Solver is asked to (intUseEstimate of
+  * ThermalUnitDPSolver and of ThermalUnitExtDPSolver), and forgets it in
+  * any case, as it does when a unit with a design variable ignores it. As
+  * set_par(), it is not to be called while a compute() of the same Solver
+  * is running. */
+
+ void set_value_estimate( double lo = - Inf< double >() ,
+                          double up = Inf< double >() ) override {
+  f_est_up = up;
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the compute() whose run the estimate has bounded [see
+ /// set_value_estimate() and estimate_level()]
+
+ [[nodiscard]] long get_num_estimate_limits( void ) const override {
+  return( f_num_est_limits );
+  }
+
+/*--------------------------------------------------------------------------*/
+ /// the compute() that have run again without the estimate, which has left
+ /// no schedule within it
+
+ [[nodiscard]] long get_num_estimate_retries( void ) const override {
+  return( f_num_est_retries );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -600,6 +634,89 @@ class ThermalUnitDPSolverBase : public Solver
   * built, 0 if the reactive power is not priced. */
  double reactive_value( void ) const;
 
+ /// the estimate of set_value_estimate() for this compute(), which it
+ /// forgets: +INF if none
+ double take_estimate( void ) {
+  return( std::exchange( f_est_up , TUEDPINF ) );
+  }
+
+ /// the bound on the cost of the schedules out of the estimate \p v
+ /** The upper end \p v of the estimate [see set_value_estimate()] is on
+  * the value of the unit, which design_value() makes \f$ Q^* \f$ more
+  * than the cost of the best schedule [see reactive_value()]; it is made
+  * weaker by the accuracy of the Solver as in MILPSolver, i.e., by the
+  * largest of \f$ 10^{-6} \f$ and dblRelAcc, both relative to
+  * \f$ \max\{ 1 , | v | \} \f$, and of dblAbsAcc, if finite, the error
+  * of the caller (e.g., of the master problem of a bundle) not being
+  * known. Returns \f$ v - Q^* \f$ plus that margin, a bound on the cost
+  * of an optimal schedule if the estimate is right, or +INF if \p v is
+  * not finite or the unit has a design variable, whose value is not that
+  * of a schedule [see design_value()]. */
+ double estimate_level( double v ) const;
+
+ /// the cost of the schedule \p sP , \p sU , with the tags \p sM of its
+ /// moves, at the current costs, with its optimal reserves at the current
+ /// prices [see reserve_band()]: that of each dynamic program for the same
+ /// schedule, without \f$ Q^* \f$ [see design_value()]; f_rewarded is
+ /// to be that of the current costs [see build_reserve_discounts()]
+ double schedule_cost( const std::vector< double > & sP ,
+                       const std::vector< bool > & sU ,
+                       const std::vector< int > & sM ) const;
+
+ /// the prices of a solve, out of which the drift is measured [see Drift]
+ struct DriftPrices {
+  std::vector< double > lin;   ///< linear_term
+  std::vector< double > cp;    ///< primary_reserve_cost, 0 if none
+  std::vector< double > cs;    ///< secondary_reserve_cost, 0 if none
+  std::vector< double > quad;  ///< quad_term, which the drift does not take
+  };
+
+ /// the prices of now [see DriftPrices]
+ void drift_prices( DriftPrices & th ) const;
+
+ /// the change of the cost of the power from the prices of a solve to now
+ /** For each instant t and role \f$ \tau \f$ of t in an on-run (inside it,
+  * its first instant after a start-up, its last before a shut-down, both,
+  * and the first, alone or also the last, of the run of a unit on before
+  * the horizon), the least \f$ \delta^\tau_t \f$ and the largest
+  * \f$ \bar\delta^\tau_t \f$ over the output \f$ p \f$ in the box of
+  * the role, \f$ [ P^{mn}_t , \bar P^\tau_t ] \f$ (the start-up and
+  * shut-down caps narrow \f$ \bar P^\tau_t \f$, the ramps from the
+  * initial power both ends at 0), of the change of
+  * \f$ b_t p + g_t( p , H ) \f$, \f$ g_t \f$ the reserves of (2) at the
+  * changes of their costs and \f$ H = \min\{ p - P^{mn}_t , \bar
+  * P^\tau_t - p \} \f$, a band that comprises that of (3). The change of
+  * the optimal cost of the power of an on-run is then within the sums of
+  * the two over its instants, its reserves being within its band at both
+  * prices; the change of the quadratic term is not taken (the drift is
+  * not made, see drift_build()). +INF where the box is empty. */
+ struct Drift {
+  /// least change by instant, for the roles inside, start, stop, both
+  std::vector< double > q[ 4 ];
+  std::vector< double > x[ 4 ];  ///< the largest one, likewise
+  double qi = 0 , qis = 0;  ///< least change at 0 of the initial run,
+                            ///< alone and also the last instant
+  double xi = 0 , xis = 0;  ///< the largest one, likewise
+  /// prefix sums over the instants inside a run of the least change, of
+  /// its magnitude and of the largest change, with the empty boxes
+  std::vector< double > P , A , X;
+  std::vector< Index > Pinf;
+  /// \f$ D = \sum_t \max_\tau \max\{ 0 , - \delta^\tau_t \} \f$,
+  /// how much the drift may lower the cost of a schedule
+  double D = 0;
+  };
+
+ /// the drift from the prices \p th to now [see Drift]; false, and \p d
+ /// not made, if the horizon or the quadratic term have changed
+ bool drift_build( const DriftPrices & th , Drift & d ) const;
+
+ /// the least (\p upper false) or the largest change, by \p d, of the
+ /// cost of the power of the on-run [ \p h , \p k ), that of the initial
+ /// run if \p init, shut down at \p k if \p stop; \p mag is the sum of
+ /// the magnitudes of the terms, for the rounding; +INF if a box is empty
+ double drift_run( const Drift & d , Index h , Index k , bool init ,
+                   bool stop , bool upper , double & mag ) const;
+
  /// the least cost of being on at \p t
  /** The minimum of \f$ f_t \f$ plus the constant \p c and the reserve term
   * \p disc (none if empty) over the operational bounds of \p t, TUEDPINF
@@ -725,6 +842,14 @@ class ThermalUnitDPSolverBase : public Solver
  bool has_reactive_power( void ) const;
 
 /*--------------------------------------------------------------------------*/
+ /// the greedy optimal reserves of (2), with the costs given
+ /** The reserves of costs \p cp and \p cs within the caps \p cap_p and
+  * \p cap_s and the band \p H, the cheaper filled first, written in \p pr
+  * and \p sr; returns their cost. */
+ static double greedy_reserves( double cap_p , double cap_s , double cp ,
+                                double cs , double H , double & pr ,
+                                double & sr );
+
  /// optimal reserves at instant t with active power p and band \p H
  /** Solves (2) at \p t for the given band \p H, writes the optimal
   * reserves in \p pr and \p sr and returns \f$ g_t( p , H ) \f$. */
@@ -2012,6 +2137,11 @@ class ThermalUnitDPSolverBase : public Solver
  double f_rel_acc = 1e-6;     ///< dblRelAcc [see dblDomAcc]
  double f_abs_acc = Inf< double >();    ///< dblAbsAcc [see dblDomAcc]
  double f_up_cut = Inf< double >();     ///< dblUpCutOff
+ /// the upper end of the estimate for the next compute(), +INF if none
+ /// [see set_value_estimate()]
+ double f_est_up = Inf< double >();
+ long f_num_est_limits{ 0 };   ///< [see get_num_estimate_limits()]
+ long f_num_est_retries{ 0 };  ///< [see get_num_estimate_retries()]
  int f_log_verb = 0;          ///< intLogVerb
 
  /// true if the counters of the run go in the log [see intLogVerb]

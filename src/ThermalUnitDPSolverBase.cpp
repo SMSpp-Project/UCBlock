@@ -290,6 +290,227 @@ double ThermalUnitDPSolverBase::reactive_value( void ) const
 
 /*--------------------------------------------------------------------------*/
 
+double ThermalUnitDPSolverBase::estimate_level( double v ) const
+{
+ if( has_design || ( ! std::isfinite( v ) ) )
+  return( TUEDPINF );
+
+ // the margin of the accuracy, as in MILPSolver::set_objective_limit_of()
+ const double scale = std::max( 1.0 , std::abs( v ) );
+ double slack = 1e-6 * scale;
+ if( std::isfinite( f_rel_acc ) && ( f_rel_acc > 0 ) )
+  slack = std::max( slack , f_rel_acc * scale );
+ if( std::isfinite( f_abs_acc ) && ( f_abs_acc > 0 ) )
+  slack = std::max( slack , f_abs_acc );
+ return( v + slack - reactive_value() );
+
+ }  // end( ThermalUnitDPSolverBase::estimate_level )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::schedule_cost(
+                                         const std::vector< double > & sP ,
+                                         const std::vector< bool > & sU ,
+                                         const std::vector< int > & sM ) const
+{
+ // the cost of the schedule at the current costs, with its optimal reserves
+ // at the current prices [see reserve_band()], the shut-down at 0 of a unit
+ // on before the horizon charged as both dynamic programs do
+ const Index n = time_horizon;
+ double v = 0;
+ bool on = init_up_down_time > 0;
+ long first = init_up_down_time;   // the first instant of the off run
+ for( Index t = 0 ; t < n ; ++t ) {
+  if( sU[ t ] ) {
+   const double p = sP[ t ];
+   v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
+        reactive_delta[ t ] + tag_cost( t , sM[ t ] );
+   if( f_rewarded ) {
+    double pr , sr;
+    v += reserve_alloc_band( t , p , reserve_band( t , sP , sU ) , pr , sr );
+    }
+   if( ( ! on ) && ( ! startup_costs.empty() ) )
+    v += startup_costs[ t ];
+   if( ( ! on ) && ( ! su_layer_cost.empty() ) )
+    v += su_tier( Index( long( t ) - first ) );
+   }
+  else {
+   if( on && ( ! shutdown_costs.empty() ) )
+    v += shutdown_costs[ t ];
+   if( on )
+    first = long( t );
+   }
+  on = sU[ t ];
+  }
+ return( v );
+
+ }  // end( ThermalUnitDPSolverBase::schedule_cost )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::drift_prices( DriftPrices & th ) const
+{
+ const Index T = time_horizon;
+ auto take = []( const std::vector< double > & v , Index n ) {
+  return( v.empty() ? std::vector< double >( n , 0.0 ) : v );
+  };
+ th.lin = take( linear_term , T );
+ th.cp = take( primary_reserve_cost , T );
+ th.cs = take( secondary_reserve_cost , T );
+ th.quad = quad_term;
+
+ }  // end( ThermalUnitDPSolverBase::drift_prices )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitDPSolverBase::drift_build( const DriftPrices & th ,
+                                           Drift & d ) const
+{
+ const Index T = time_horizon;
+ if( ( th.lin.size() != T ) || ( th.quad != quad_term ) )
+  return( false );
+
+ // the least change over [ lo , hi ] of b p + g( p , min{ p - lo , hi - p
+ // } ), g the reserves at the changes of their costs: it is piecewise
+ // linear in p, with its kinks at the middle of the box and where a cap of
+ // the reserves, or the two together, meet the band
+ auto least = [ & ]( Index t , double db , double dcp , double dcs ,
+                     double lo , double hi ) -> double {
+  if( lo > hi + 1e-12 )
+   return( TUEDPINF );
+  hi = std::max( lo , hi );
+  const double rp = primary_rho.empty() ? 0 : primary_rho[ t ];
+  const double rs = secondary_rho.empty() ? 0 : secondary_rho[ t ];
+  if( ( ( dcp >= 0 ) || ( rp == 0 ) ) && ( ( dcs >= 0 ) || ( rs == 0 ) ) )
+   return( std::min( db * lo , db * hi ) );
+  auto f = [ & ]( double p ) {
+   double pr , sr;
+   return( db * p + greedy_reserves( rp * p , rs * p , dcp , dcs ,
+                                     std::min( p - lo , hi - p ) , pr ,
+                                     sr ) );
+   };
+  double v = std::min( f( lo ) , f( hi ) );
+  v = std::min( v , f( ( lo + hi ) / 2 ) );
+  for( const double r : { rp , rs , rp + rs } ) {
+   if( r <= 0 )
+    continue;
+   if( r < 1 ) {
+    const double p = lo / ( 1 - r );
+    if( ( p > lo ) && ( p < hi ) )
+     v = std::min( v , f( p ) );
+    }
+   const double p = hi / ( 1 + r );
+   if( ( p > lo ) && ( p < hi ) )
+    v = std::min( v , f( p ) );
+   }
+  return( v );
+  };
+
+ for( int r = 0 ; r < 4 ; ++r ) {
+  d.q[ r ].resize( T );
+  d.x[ r ].resize( T );
+  }
+ d.P.assign( T + 1 , 0 );
+ d.A.assign( T + 1 , 0 );
+ d.X.assign( T + 1 , 0 );
+ d.Pinf.assign( T + 1 , 0 );
+ d.D = 0;
+
+ for( Index t = 0 ; t < T ; ++t ) {
+  const double db = linear_term[ t ] - th.lin[ t ];
+  const double dcp = ( primary_reserve_cost.empty() ? 0.0
+                       : primary_reserve_cost[ t ] ) - th.cp[ t ];
+  const double dcs = ( secondary_reserve_cost.empty() ? 0.0
+                       : secondary_reserve_cost[ t ] ) - th.cs[ t ];
+  const double lo = min_power[ t ];
+  const double mx = max_power[ t ];
+  const double su = std::min( bound_on.empty() ? mx
+                                               : double( bound_on[ t ] ) ,
+                              mx );
+  const double sd = ( ( t + 1 < T ) && ( ! bound_down.empty() ) )
+                    ? double( bound_down[ t + 1 ] ) : TUEDPINF;
+  const double cap[ 4 ] = { mx , su , std::min( mx , sd ) ,
+                            std::min( su , sd ) };
+  double m = 0;
+  for( int r = 0 ; r < 4 ; ++r ) {
+   d.q[ r ][ t ] = least( t , db , dcp , dcs , lo , cap[ r ] );
+   const double x = least( t , - db , - dcp , - dcs , lo , cap[ r ] );
+   d.x[ r ][ t ] = x < TUEDPINF ? - x : TUEDPINF;
+   if( d.q[ r ][ t ] < TUEDPINF )
+    m = std::max( m , - d.q[ r ][ t ] );
+   }
+  if( t == 0 ) {
+   // the run of a unit on before the horizon, whose output at 0 is also
+   // within the ramps from the initial power
+   const double li = std::max( lo , initial_power - delta_ramp_down[ 0 ] );
+   const double hi = std::min( mx , initial_power + delta_ramp_up[ 0 ] );
+   d.qi = least( 0 , db , dcp , dcs , li , hi );
+   d.qis = least( 0 , db , dcp , dcs , li , std::min( hi , sd ) );
+   const double xi = least( 0 , - db , - dcp , - dcs , li , hi );
+   const double xis = least( 0 , - db , - dcp , - dcs , li ,
+                             std::min( hi , sd ) );
+   d.xi = xi < TUEDPINF ? - xi : TUEDPINF;
+   d.xis = xis < TUEDPINF ? - xis : TUEDPINF;
+   for( const double q : { d.qi , d.qis } )
+    if( q < TUEDPINF )
+     m = std::max( m , - q );
+   }
+  d.D += m;
+  const double q = d.q[ 0 ][ t ];
+  const double x = d.x[ 0 ][ t ];
+  const bool fin = ( q < TUEDPINF ) && ( x < TUEDPINF );
+  d.P[ t + 1 ] = d.P[ t ] + ( fin ? q : 0 );
+  d.X[ t + 1 ] = d.X[ t ] + ( fin ? x : 0 );
+  d.A[ t + 1 ] = d.A[ t ] + ( fin ? std::max( std::abs( q ) ,
+                                              std::abs( x ) ) : 0 );
+  d.Pinf[ t + 1 ] = d.Pinf[ t ] + ( fin ? 0 : 1 );
+  }
+ return( true );
+
+ }  // end( ThermalUnitDPSolverBase::drift_build )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::drift_run( const Drift & d , Index h ,
+                                           Index k , bool init , bool stop ,
+                                           bool upper , double & mag ) const
+{
+ mag = 0;
+ if( k <= h )
+  return( 0 );
+ const Index last = k - 1;
+ const bool alone = ( last == h ) && stop;
+ const auto & q = upper ? d.x : d.q;
+ const double first = init ? ( upper ? ( alone ? d.xis : d.xi )
+                                     : ( alone ? d.qis : d.qi ) )
+                           : q[ alone ? 3 : 1 ][ h ];
+ if( ! ( first < TUEDPINF ) )
+  return( TUEDPINF );
+ double v = first;
+ mag = std::abs( first );
+ if( last > h ) {
+  const Index l = h + 1;
+  const Index r = stop ? last : last + 1;
+  if( r > l ) {
+   if( d.Pinf[ r ] > d.Pinf[ l ] )
+    return( TUEDPINF );
+   v += upper ? d.X[ r ] - d.X[ l ] : d.P[ r ] - d.P[ l ];
+   mag += d.A[ r ] - d.A[ l ];
+   }
+  if( stop ) {
+   const double e = q[ 2 ][ last ];
+   if( ! ( e < TUEDPINF ) )
+    return( TUEDPINF );
+   v += e;
+   mag += std::abs( e );
+   }
+  }
+ return( v );
+
+ }  // end( ThermalUnitDPSolverBase::drift_run )
+
+/*--------------------------------------------------------------------------*/
+
 double ThermalUnitDPSolverBase::least_on_cost( Index t , double c ,
                                                const PQFun & disc ,
                                                PQFun & G ) const
@@ -462,20 +683,14 @@ bool ThermalUnitDPSolverBase::has_reactive_power( void ) const
 
 /*--------------------------------------------------------------------------*/
 
-double ThermalUnitDPSolverBase::reserve_alloc_band( Index t , double p ,
-                                                   double H , double & pr ,
-                                                   double & sr ) const
+double ThermalUnitDPSolverBase::greedy_reserves( double cap_p ,
+                                                double cap_s , double cp ,
+                                                double cs , double H ,
+                                                double & pr , double & sr )
 {
  pr = sr = 0;
  if( H <= 0 )
   return( 0 );
-
- const double cap_p = primary_rho.empty()   ? 0 : primary_rho[ t ]   * p;
- const double cap_s = secondary_rho.empty() ? 0 : secondary_rho[ t ] * p;
- const double cp = primary_reserve_cost.empty()   ? 0
-                                                  : primary_reserve_cost[ t ];
- const double cs = secondary_reserve_cost.empty()
-                   ? 0 : secondary_reserve_cost[ t ];
 
  double rem = H;
  if( ( cp < 0 ) && ( ( cs >= 0 ) || ( cp <= cs ) ) ) {
@@ -490,6 +705,22 @@ double ThermalUnitDPSolverBase::reserve_alloc_band( Index t , double p ,
   }
 
  return( cp * pr + cs * sr );
+
+ }  // end( ThermalUnitDPSolverBase::greedy_reserves )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::reserve_alloc_band( Index t , double p ,
+                                                   double H , double & pr ,
+                                                   double & sr ) const
+{
+ const double cap_p = primary_rho.empty()   ? 0 : primary_rho[ t ]   * p;
+ const double cap_s = secondary_rho.empty() ? 0 : secondary_rho[ t ] * p;
+ const double cp = primary_reserve_cost.empty()   ? 0
+                                                  : primary_reserve_cost[ t ];
+ const double cs = secondary_reserve_cost.empty()
+                   ? 0 : secondary_reserve_cost[ t ];
+ return( greedy_reserves( cap_p , cap_s , cp , cs , H , pr , sr ) );
 
  }  // end( ThermalUnitDPSolverBase::reserve_alloc_band )
 

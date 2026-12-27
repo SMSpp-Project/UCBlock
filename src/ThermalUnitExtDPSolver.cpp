@@ -87,6 +87,9 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
  // the mutex is released however compute() ends, a throw included
  std::lock_guard< Solver > guard( *this );
 
+ // the estimate serves this call only [see set_value_estimate()]
+ const double est = take_estimate();
+
  process_modifications();
 
  // back to the optimal schedule after the others [see new_var_solution()]
@@ -97,7 +100,23 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
   }
 
  if( stage < dp_OK ) {
+  // the run bounded by the estimate, if it is used [see intUseEstimate],
+  // and again without it if it has left no schedule within it
+  f_est_lvl = ( f_use_est && f_bound_prune ) ? estimate_level( est )
+                                             : TUEDPINF;
   run_DP();
+  long retry = 0;
+  if( f_est_lvl < TUEDPINF ) {
+   ++f_num_est_limits;
+   if( f_est_failed ) {
+    ++f_num_est_retries;
+    retry = 1;
+    const double lvl = f_est_lvl;
+    f_est_lvl = TUEDPINF;
+    run_DP();
+    f_est_lvl = lvl;
+    }
+   }
   if( logging() ) {  // the counters of the run [see get_dp_stats()]
    const auto prec = f_log->precision( 17 );
    *f_log << classname() << ": states built " << f_stats.built
@@ -113,6 +132,14 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
    if( f_stats.slack_inst )
     *f_log << " , at " << f_stats.slack_inst << " instants , lower bound "
            << get_lb();
+   if( f_use_est ) {
+    *f_log << " , estimate ";
+    if( f_est_lvl < TUEDPINF )
+     *f_log << f_est_lvl;
+    else
+     *f_log << "none";
+    *f_log << " , retries " << retry;
+    }
    *f_log << std::endl;
    f_log->precision( prec );
    }
@@ -378,7 +405,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
 {
  f_stats = DPStats();
  f_stats.sigma = dom_slack();
- f_majorized = f_cut_off = false;
+ f_majorized = f_cut_off = f_est_failed = false;
  f_maj_gain = 0;
  if( time_horizon == 0 ) {
   f_best_cost = 0;
@@ -535,10 +562,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
  double f_ub = TUEDPINF;
  // the cutoff, which bounds as an incumbent with no schedule would, on a
  // unit with no design variable [see intUseCutOff]; dblUpCutOff is on the
- // value of the unit, the paths are without the reactive power
- const double cut = ( f_use_cut && ( ! has_design ) &&
-                      std::isfinite( f_up_cut ) ) ?
-                    f_up_cut - reactive_value() : TUEDPINF;
+ // value of the unit, the paths are without the reactive power; the bound
+ // of the estimate likewise [see intUseEstimate]
+ const double cut_c = ( f_use_cut && ( ! has_design ) &&
+                        std::isfinite( f_up_cut ) ) ?
+                      f_up_cut - reactive_value() : TUEDPINF;
+ const double cut = std::min( cut_c , f_est_lvl );
  // where the schedule of f_ub comes from [see Incumbent]
  f_inc = Incumbent();
  const auto ub_tol = [ & ]( double u ) {
@@ -1466,10 +1495,14 @@ void ThermalUnitExtDPSolver::run_DP( void )
  if( f_inc.used )
   f_best_cost = f_ub;
  // the cutoff has cut every schedule as good as it, and the optimum is not
- // below it: the best schedule found, if any, is the solution
- f_cut_off = ( cut < TUEDPINF ) &&
-             ( ( f_best_cost >= TUEDPINF ) ||
-               ( f_best_cost > cut + ub_tol( cut ) ) );
+ // below it: the best schedule found, if any, is the solution; if the bound
+ // was that of the estimate, the estimate was wrong, and the run is to be
+ // made again without it [see compute()]
+ const bool held = ( cut < TUEDPINF ) &&
+                   ( ( f_best_cost >= TUEDPINF ) ||
+                     ( f_best_cost > cut + ub_tol( cut ) ) );
+ f_est_failed = held && ( f_est_lvl < cut_c );
+ f_cut_off = held && ( ! f_est_failed );
 
  // the reactive power and the design decision [see design_value()]
  f_best_cost = design_value( f_best_cost );
@@ -1632,46 +1665,6 @@ bool ThermalUnitExtDPSolver::rollout( std::vector< double > & rP ,
  return( true );
 
  }  // end( ThermalUnitExtDPSolver::rollout )
-
-/*--------------------------------------------------------------------------*/
-
-double ThermalUnitExtDPSolver::schedule_cost(
-                                         const std::vector< double > & sP ,
-                                         const std::vector< bool > & sU ,
-                                         const std::vector< int > & sM ) const
-{
- // the cost of the schedule at the current costs, with its optimal reserves
- // at the current prices [see reserve_band()], the shut-down at 0 of a unit
- // on before the horizon charged as run_DP() does
- const Index n = time_horizon;
- double v = 0;
- bool on = init_up_down_time > 0;
- long first = init_up_down_time;   // the first instant of the off run
- for( Index t = 0 ; t < n ; ++t ) {
-  if( sU[ t ] ) {
-   const double p = sP[ t ];
-   v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
-        reactive_delta[ t ] + tag_cost( t , sM[ t ] );
-   if( f_rewarded ) {
-    double pr , sr;
-    v += reserve_alloc_band( t , p , reserve_band( t , sP , sU ) , pr , sr );
-    }
-   if( ( ! on ) && ( ! startup_costs.empty() ) )
-    v += startup_costs[ t ];
-   if( ( ! on ) && ( ! su_layer_cost.empty() ) )
-    v += su_tier( Index( long( t ) - first ) );
-   }
-  else {
-   if( on && ( ! shutdown_costs.empty() ) )
-    v += shutdown_costs[ t ];
-   if( on )
-    first = long( t );
-   }
-  on = sU[ t ];
-  }
- return( v );
-
- }  // end( ThermalUnitExtDPSolver::schedule_cost )
 
 /*--------------------------------------------------------------------------*/
 /*------------------------ BUILDING THE SOLUTION ---------------------------*/

@@ -20887,15 +20887,16 @@ static void test_nuclear_base_DP( void )
           "base DP: intParMinN is not TUDPS_PAR_MIN_N by default" );
    check( slv->get_num_int_par() ==
           Solver::idx_type( NuclearUnitDPSolver::intLastAlgParTUDPS ) ,
-          "base DP: not two int parameters more than a Solver" );
+          "base DP: not all its int parameters more than a Solver" );
    check( ext->get_num_int_par() ==
           Solver::idx_type( NuclearUnitExtDPSolver::intLastAlgParTUEDPS ) ,
-          "ext DP: not six int parameters more than a Solver" );
+          "ext DP: not all its int parameters more than a Solver" );
    // the parameters of the run-length DP: names, defaults, read back
    const std::vector< std::pair< std::string , int > > xp = {
     { "intWCtg" , 1 } , { "intWCtgMinStates" , 4 } ,
     { "intCBMinStates" , 0 } , { "intTrimDomination" , 0 } ,
-    { "intBoundPrune" , 1 } , { "intDomination" , 1 } };
+    { "intBoundPrune" , 1 } , { "intDomination" , 1 } ,
+    { "intUseCutOff" , 0 } , { "intUseEstimate" , 0 } };
    for( const auto & [ name , dflt ] : xp ) {
     const auto k = ext->int_par_str2idx( name );
     check( ( k != Inf< Solver::idx_type >() ) &&
@@ -20919,6 +20920,23 @@ static void test_nuclear_base_DP( void )
    check( ( slv->get_int_par( i ) == 5 ) &&
           ( slv->get_int_par( Solver::intMaxThread ) == 3 ) ,
           "base DP: intParMinN and intMaxThread are not read back" );
+   // the bounds of the search: names, defaults 0, read back
+   for( const std::string name : { "intUseCutOff" , "intUseEstimate" ,
+                                   "intIncumbent" , "intReuse" } ) {
+    const auto k = slv->int_par_str2idx( name );
+    check( ( k != Inf< Solver::idx_type >() ) &&
+           ( slv->int_par_idx2str( k ) == name ) ,
+           "base DP: " + name + " is not found by its name" );
+    if( k == Inf< Solver::idx_type >() )
+     continue;
+    check( ( slv->get_dflt_int_par( k ) == 0 ) &&
+           ( slv->get_int_par( k ) == 0 ) ,
+           "base DP: " + name + " is not 0 by default" );
+    slv->set_par( k , 1 );
+    check( slv->get_int_par( k ) == 1 ,
+           "base DP: " + name + " is not read back" );
+    slv->set_par( k , 0 );
+    }
    const auto j = slv->str_par_str2idx( "strAStarScheme" );
    check( ( j == NuclearUnitDPSolver::strAStarScheme ) &&
           ( slv->str_par_idx2str( j ) == "strAStarScheme" ) ,
