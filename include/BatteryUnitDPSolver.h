@@ -33,6 +33,8 @@
 
 #include <unordered_map>
 
+#include <tuple>
+
 #include <utility>
 
 #include <vector>
@@ -226,6 +228,17 @@ class BatteryUnitDPSolver : public Solver
   * asks for; get_ub() does not change. */
 
  [[nodiscard]] bool new_var_solution( void ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// the penalties of the single fixings of the problem of the last compute()
+ /** One entry for each binary Variable of the unit not fixed, of which the
+  * units that the Solver accepts have none: \p pen is cleared, \p exact is
+  * true and the result true, if the last compute() has found a schedule
+  * [see ThermalUnitDPSolver::get_fixing_penalties()]. */
+
+ virtual bool get_fixing_penalties(
+  std::vector< std::tuple< ColVariable * , double , double > > & pen ,
+  bool & exact ) const;
 
 /*--------------------------------------------------------------------------*/
  /// writes the schedule in every Variable of the unit

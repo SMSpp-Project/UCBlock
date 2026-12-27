@@ -27,6 +27,8 @@
 
 #include "ThermalUnitBlock.h"
 
+#include "ThermalUnitDPSolver.h"
+
 #include "DQuadFunction.h"
 
 #include "FRealObjective.h"
@@ -1452,6 +1454,56 @@ bool ConversionUnitDPSolver::new_var_solution( void )
   return( false );
  f_val = f_inner[ 0 ]->get_var_value() + f_const;
  capture( 0 );
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool ConversionUnitDPSolver::get_fixing_penalties(
+ std::vector< std::tuple< ColVariable * , double , double > > & pen ,
+ bool & exact ) const
+{
+ std::lock_guard< Solver > guard( const_cast< ConversionUnitDPSolver & >(
+								  *this ) );
+ if( ( ! f_has_sol ) || ( f_status != kOK ) || ( f_N != 1 ) || f_design ||
+     ( ! std::all_of( f_delta.begin() , f_delta.end() ,
+                      []( double d ) { return( d == 0 ); } ) ) )
+  return( false );
+
+ // the class of the module, on or off before the horizon
+ const Index k = f_n[ 0 ] > 0 ? 0 : 1;
+ const auto in = dynamic_cast< const ThermalUnitDPSolver * >( f_inner[ k ] );
+ if( ( ! in ) || ( ! f_proxy[ k ] ) )
+  return( false );
+ std::vector< std::tuple< ColVariable * , double , double > > ip;
+ bool ex = false;
+ if( ! in->get_fixing_penalties( ip , ex ) )
+  return( false );
+
+ const Index T = f_T;
+ ColVariable * pu = f_proxy[ k ]->get_commitment( 0 );
+ std::vector< std::pair< double , double > > byt( T , { -1 , -1 } );
+ for( const auto & [ v , p0 , p1 ] : ip ) {
+  const auto t = v - pu;
+  if( ( t >= 0 ) && ( t < std::ptrdiff_t( T ) ) )
+   byt[ t ] = { p0 , p1 };
+  }
+
+ auto uu = static_cast< ConversionUnitBlock * >( f_Block )->
+                                                     get_unit_commitment();
+ pen.clear();
+ for( Index t = 0 ; t < T ; ++t ) {
+  if( f_fix[ t ] >= 0 )
+   continue;
+  if( byt[ t ].first >= 0 )
+   pen.emplace_back( uu + t , byt[ t ].first , byt[ t ].second );
+  else  // fixed in the inner Block only: the value it is fixed to
+   if( pu[ t ].get_value() >= 0.5 )
+    pen.emplace_back( uu + t , INF , 0.0 );
+   else
+    pen.emplace_back( uu + t , 0.0 , INF );
+  }
+ exact = ex;
  return( true );
  }
 

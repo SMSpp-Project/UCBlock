@@ -75,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as the choice between the unit built and not built
   (`ThermalUnitDPSolverBase::unit_penalties()` and `design_penalties()`)
 
+- `get_fixing_penalties()` of `BatteryUnitDPSolver`, true with no entry,
+  the units it accepts having no binary variable, and of
+  `ConversionUnitDPSolver`, those of its inner `ThermalUnitDPSolver` on a
+  unit of one module with no design and no run of one instant left to the
+  branching, the instants that it fixes in the inner Block getting 0 and
+  +INF
+
 - `ThermalUnitDPSolver` may start its search by bounds (`intBoundPrune`
   1 or 2) with an upper bound on the cost of the optimal path, the least
   of those that three new parameters, all 0 by default, ask for:
