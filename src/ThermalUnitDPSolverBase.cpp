@@ -274,6 +274,46 @@ double ThermalUnitDPSolverBase::design_value( double v )
 
 /*--------------------------------------------------------------------------*/
 
+void ThermalUnitDPSolverBase::unit_penalties( double zs , double & d0 ,
+					     double & d1 ) const
+{
+ if( ! has_design )
+  return;
+ if( f_no_build ) {  // the unit is not built, and its schedule all off
+  d0 = 0;
+  d1 = TUEDPINF;
+  return;
+  }
+ if( f_must_build )  // the unit is built whatever the fixing
+  return;
+
+ // built, value W, or not, value 0 with the schedule all off
+ const double W = zs + reactive_value() + design_cost;
+ const double phi = std::min( 0.0 , W );
+ d1 = d1 + ( W - phi );
+ d0 = std::min( 0.0 , d0 + W ) - phi;
+
+ }  // end( ThermalUnitDPSolverBase::unit_penalties )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::design_penalties( double zs , double & p0 ,
+					       double & p1 ) const
+{
+ if( f_must_build ) {
+  p0 = TUEDPINF;
+  p1 = 0;
+  return;
+  }
+ const double W = zs + reactive_value() + design_cost;
+ const double phi = std::min( 0.0 , W );
+ p0 = - phi;
+ p1 = W - phi;
+
+ }  // end( ThermalUnitDPSolverBase::design_penalties )
+
+/*--------------------------------------------------------------------------*/
+
 double ThermalUnitDPSolverBase::reactive_value( void ) const
 {
  // the reactive power, separable from the schedule: the end of the box

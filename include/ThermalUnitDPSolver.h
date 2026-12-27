@@ -671,6 +671,59 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   * as its recovery. */
  bool new_var_solution( void ) override;
 
+ /// the penalties of the single fixings of the problem of the last compute()
+ /** For each binary ColVariable \f$ v \f$ of the unit that was not fixed in
+  * the Block at the last compute() (the commitment \f$ u_t \f$ of each
+  * instant, then the design variable if the unit has one), one entry
+  * ( \f$ v \f$ , \f$ p^0 \f$ , \f$ p^1 \f$ ) in \p pen , which is
+  * cleared first: by how much the optimal value of the problem of the last
+  * compute(), with its Objective, i.e., the prices that a LagBFunction has
+  * written there, and its fixings, gets worse with \f$ v \f$ fixed to 0 or
+  * 1, \f$ +\infty \f$ if no schedule has that value; the least of the two
+  * is 0, both with ties. The Modification that arrive after that
+  * compute() change nothing until the next one.
+  *
+  * Each arc \f$ ( v , w ) \f$ of the graph covers the instants
+  * \f$ [ h( v ) , h( w ) ) \f$ with the unit on if \f$ v \f$ is an on
+  * node (or the source of a unit on before the horizon) and off otherwise,
+  * \f$ h( s ) = 0 \f$, \f$ h( d ) = T \f$, and the arcs of each path
+  * cover every instant exactly once. Hence the schedules with
+  * \f$ u_t = s \f$ are the paths through one of the arcs of state
+  * \f$ s \f$ covering \f$ t \f$, and with \f$ \lambda \f$ the
+  * least cost from the source, \f$ \beta \f$ that to the destination and
+  * \f$ z^* = \beta( s ) \f$,
+  * \f[
+  *   p^s_t = \min\bigl\{ \, \lambda( v ) + c_{vw} + \beta( w ) \, :
+  *     \, ( v , w ) \mbox{ of state } s \, , \; h( v ) \leq t < h( w )
+  *     \, \bigr\} - z^* \, ,
+  * \f]
+  * the reduced cost of new_var_solution() minimized over the arcs that
+  * cover \f$ t \f$; one backward pass on the arcs and a sweep of
+  * \f$ O( T ) \f$ for each node, i.e., \f$ O( T^2 ) \f$ without any
+  * economic dispatch. The design variable, if any, is then taken into
+  * account as in ThermalUnitDPSolverBase::unit_penalties(), whose
+  * ThermalUnitDPSolverBase::design_penalties() gives the entry of the
+  * design variable, since \f$ \beta( s ) \f$ is the least cost of a
+  * schedule.
+  *
+  * After a compute() with intBoundPrune 0 \p exact is true and the
+  * penalties are exact. After a search by bounds the economic dispatches
+  * of some on nodes have not been solved, or have been stopped [see
+  * EDSolver::set_bound()]: the cost of such an arc is replaced by its bound
+  * of the class comment, its fixed part plus \f$ \sum_t \underline{c}_t
+  * \f$ over its on-run, \f$ \lambda \f$ and \f$ \beta \f$ are the
+  * least costs with these costs, \f$ \beta( v ) \f$ raised to \f$ h( v )
+  * \f$ of the search, and \f$ z^* \f$ is the optimal value that the
+  * search gives: then \p exact is false and the penalties are lower
+  * bounds, at least 0. Returns false, with \p pen untouched, if there is
+  * nothing of the last compute() (none yet, or one that threw), if the
+  * problem had no schedule, if the run stopped at the cutoff [see
+  * intUseCutOff], whose optimal value is not known, and for a unit with
+  * labels, whose arcs are not stored. */
+ virtual bool get_fixing_penalties(
+  std::vector< std::tuple< ColVariable * , double , double > > & pen ,
+  bool & exact ) const;
+
 /*--------------------------------------------------------------------------*/
 
  /// extends Solver::int_par_type_S with the ThermalUnitDPSolver parameters

@@ -64,6 +64,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `"UCBlock::get_replicate_feasibility_cut"` of the methods factory: the
   coefficient of the copies of a unit in a feasibility cut
 
+- `ThermalUnitDPSolver::get_fixing_penalties()`: for each binary variable
+  of the unit not fixed in the Block (the commitment of each instant, then
+  the design variable), by how much the optimal value of the problem of
+  the last `compute()` gets worse with it fixed to 0 or to 1, out of one
+  backward pass on the arcs and a sweep of O(T^2), with no economic
+  dispatch: exact after a full pass (`intBoundPrune` 0), lower bounds after
+  a search by bounds, whose arcs not priced take their bound; false with
+  labels and after a run stopped at the cutoff. The design variable enters
+  as the choice between the unit built and not built
+  (`ThermalUnitDPSolverBase::unit_penalties()` and `design_penalties()`)
+
 - `ThermalUnitDPSolver` may start its search by bounds (`intBoundPrune`
   1 or 2) with an upper bound on the cost of the optimal path, the least
   of those that three new parameters, all 0 by default, ask for:

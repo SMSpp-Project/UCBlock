@@ -2459,8 +2459,7 @@ void ThermalUnitDPSolver::bound_run( double ub )
 
   for( Index k = 0 ; k + 1 < NT ; ++k )
    visit( node_of( k ) );
-  if( reusing() )
-   f_rbud.swap( budget );
+  f_rbud.swap( budget );
   }
  else {
   // the best-first search of strAStarScheme over the graph [see
@@ -2542,8 +2541,7 @@ void ThermalUnitDPSolver::bound_run( double ub )
     S.ub = opt.upper_bound;
     }
   const auto sol = S.run->search();
-  if( reusing() )
-   f_rbud = S.budget;
+  f_rbud = S.budget;
 
   for( const auto & c : S.count ) {
    f_on_exp += c.on;
@@ -2998,6 +2996,134 @@ void ThermalUnitDPSolver::pool_build( void )
  f_pool_built = true;
 
  }  // end( ThermalUnitDPSolver::pool_build )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitDPSolver::get_fixing_penalties(
+ std::vector< std::tuple< ColVariable * , double , double > > & pen ,
+ bool & exact ) const
+{
+ // the mutex of the Solver, which compute() takes, is not mutable
+ std::lock_guard< Solver > guard( const_cast< ThermalUnitDPSolver & >(
+							       *this ) );
+
+ const std::size_t NT = v_topo.size();
+ const Index T = time_horizon;
+ if( ( ! f_path_ok ) || f_lazy || f_labelled || f_cut_off || ( NT < 2 ) ||
+     ( ! ( f_end.lab < TUDPINF ) ) || ( f_fix_u.size() != T ) )
+  return( false );
+ const bool bnd = f_run_bounded;
+ if( bnd && ( ( f_rbud.size() != NT ) || ( f_lbp.size() != T + 1 ) ||
+              ( f_ninf.size() != T + 1 ) ) )
+  return( false );
+ auto b = static_cast< ThermalUnitBlock * >( f_Block );
+ ColVariable * u = b->get_commitment( 0 );
+ if( ! u )
+  return( false );
+
+ // the cost of an arc: exact after a full pass; after a search by bounds,
+ // exact if the economic dispatch of its on node has given it [see
+ // make_archive()], otherwise its bound [see build_bounds()]
+ auto cost = [ & ]( const node & nd , const arc & a ) -> double {
+  if( ( ! bnd ) || ( ! nd.on ) )
+   return( a.cost1 + a.cost2 );
+  const Index k = h_of_node( a.tail );
+  if( k <= nd.h )  // the empty run of the arc ( s , 0 )
+   return( a.cost1 );
+  const double bk = f_rbud[ nd.topo ];
+  if( ( bk > - TUDPINF ) && ( ( a.cost2 < TUDPINF ) || ( bk == TUDPINF ) ) )
+   return( a.cost1 + a.cost2 );
+  if( f_ninf[ k ] > f_ninf[ nd.h ] )
+   return( TUDPINF );
+  return( a.cost1 + f_lbp[ k ] - f_lbp[ nd.h ] );
+  };
+
+ // the least costs to d, raised to h( v ) of the search by bounds, and from
+ // s, both in the topological order
+ std::vector< double > bet( NT , TUDPINF );
+ bet[ NT - 1 ] = 0;
+ for( std::size_t k = NT - 1 ; k-- > 0 ; ) {
+  const node & nd = *v_topo[ k ];
+  for( const auto & a : nd.v_arcs ) {
+   const double bw = bet[ a.tail->topo ];
+   if( bw < TUDPINF )
+    bet[ k ] = std::min( bet[ k ] , cost( nd , a ) + bw );
+   }
+  if( bnd ) {
+   const double hv = k ? ( nd.on ? f_hon[ nd.id ] : f_hoff[ nd.id ] )
+                       : f_hs;
+   if( bet[ k ] < TUDPINF )
+    bet[ k ] = std::max( bet[ k ] , hv );
+   }
+  }
+ std::vector< double > lam( NT , TUDPINF );
+ lam[ 0 ] = 0;
+ for( std::size_t k = 0 ; k + 1 < NT ; ++k ) {
+  const node & nd = *v_topo[ k ];
+  if( ! ( lam[ k ] < TUDPINF ) )
+   continue;
+  for( const auto & a : nd.v_arcs ) {
+   const double l = lam[ k ] + cost( nd , a );
+   if( l < lam[ a.tail->topo ] )
+    lam[ a.tail->topo ] = l;
+   }
+  }
+
+ // z^*: the least cost of a schedule, f_raw_value of the search by bounds
+ const double zs = bnd ? f_raw_value : bet[ 0 ];
+ if( ! ( zs < TUDPINF ) )
+  return( false );
+
+ // for each tail, the least cost of a path through one of its arcs that
+ // covers t, by the suffix minima over the instants of their heads, and
+ // the least of them over the tails of each state
+ std::vector< double > best[ 2 ] = { std::vector< double >( T , TUDPINF ) ,
+                                     std::vector< double >( T , TUDPINF ) };
+ std::vector< double > M( T + 1 );
+ for( std::size_t k = 0 ; k + 1 < NT ; ++k ) {
+  const node & nd = *v_topo[ k ];
+  if( ( ! ( lam[ k ] < TUDPINF ) ) || nd.v_arcs.empty() )
+   continue;
+  const Index h = nd.h;
+  std::fill( M.begin() + h , M.end() , TUDPINF );
+  for( const auto & a : nd.v_arcs ) {
+   const Index kk = h_of_node( a.tail );
+   const double bw = bet[ a.tail->topo ];
+   if( ( kk <= h ) || ( ! ( bw < TUDPINF ) ) )
+    continue;
+   const double c = lam[ k ] + cost( nd , a ) + bw;
+   if( c < M[ kk ] )
+    M[ kk ] = c;
+   }
+  auto & B = best[ nd.on ? 1 : 0 ];
+  double run = TUDPINF;
+  for( Index kk = T ; kk > h ; --kk ) {
+   run = std::min( run , M[ kk ] );
+   if( run < B[ kk - 1 ] )
+    B[ kk - 1 ] = run;
+   }
+  }
+
+ pen.clear();
+ for( Index t = 0 ; t < T ; ++t ) {
+  if( f_fix_u[ t ] >= 0 )
+   continue;
+  double d0 = best[ 0 ][ t ] < TUDPINF ?
+              std::max( best[ 0 ][ t ] - zs , 0.0 ) : TUDPINF;
+  double d1 = best[ 1 ][ t ] < TUDPINF ?
+              std::max( best[ 1 ][ t ] - zs , 0.0 ) : TUDPINF;
+  unit_penalties( zs , d0 , d1 );
+  pen.emplace_back( u + t , d0 , d1 );
+  }
+ if( has_design && ( f_fix_design < 0 ) ) {
+  double p0 , p1;
+  design_penalties( zs , p0 , p1 );
+  pen.emplace_back( & b->get_design() , p0 , p1 );
+  }
+ exact = ! bnd;
+ return( true );
+
+ }  // end( ThermalUnitDPSolver::get_fixing_penalties )
 
 /*--------------------------------------------------------------------------*/
 

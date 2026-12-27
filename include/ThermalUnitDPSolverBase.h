@@ -636,6 +636,35 @@ class ThermalUnitDPSolverBase : public Solver
   * built, 0 if the reactive power is not priced. */
  double reactive_value( void ) const;
 
+ /// the penalties of the unit out of those of its schedules
+ /** Given the least cost \f$ z^* \f$ of a schedule [see design_value()]
+  * and, in \p d0 and \p d1 , the penalties \f$ \delta^s = z^s - z^* \geq
+  * 0 \f$ of a fixing of a binary Variable of the schedules to \f$ s \f$,
+  * \f$ z^s \f$ being the least cost of a schedule with it, replaces them
+  * with those of the value of the unit, i.e., of design_value(). Without a
+  * design variable the two are the same, \f$ Q^* \f$ being common to
+  * all the schedules. With one, let \f$ W = z^* + Q^* + c^{inv} \f$ (the
+  * value of the unit built) and \f$ \phi = \min\{ 0 , W \} \f$ (that of
+  * the unit, the unit not built having value 0 and the Variable 0); then,
+  * unless a fixing decides the design,
+  * \f[
+  *   p^1 = \delta^1 + W - \phi \; , \quad
+  *   p^0 = \min\{ 0 , \delta^0 + W \} - \phi \; ,
+  * \f]
+  * as fixing the Variable to 1 forces the unit to be built, while with 0
+  * the unit may also not be built. If a fixing forces the unit built
+  * (f_must_build) they are the \f$ \delta^s \f$, and if the design
+  * variable is fixed to 0 they are 0 and \f$ +\infty \f$. A lower bound
+  * on \f$ \delta^s \f$ gives one on \f$ p^s \f$, both being
+  * nondecreasing in it. */
+ void unit_penalties( double zs , double & d0 , double & d1 ) const;
+
+ /// the penalties of fixing the design variable to 0 and 1
+ /** With the notation of unit_penalties(), \f$ -\phi \f$ and
+  * \f$ W - \phi \f$ if no fixing decides the design, \f$ +\infty \f$
+  * and 0 if one forces the unit built. */
+ void design_penalties( double zs , double & p0 , double & p1 ) const;
+
  /// the estimate of set_value_estimate() for this compute(), which it
  /// forgets: +INF if none
  double take_estimate( void ) {
