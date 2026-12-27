@@ -2447,6 +2447,12 @@ class ThermalUnitDPSolverBase : public Solver
  bool fixed_to_max{ false };    ///< "FixToMaximum" of the unit is positive
  bool f_must_build{ false };    ///< commitment fixed ON, or design fixed to 1
  bool f_no_build{ false };      ///< the design variable is fixed to 0
+ /// the commitment fixed in the Block at the last load_fixings(), -1 at an
+ /// instant where it is free and the value it is fixed to otherwise, the
+ /// instants that only the rules of a derived unit or FixToMaximum force
+ /// being free there; the same for the design variable in f_fix_design
+ std::vector< signed char > f_fix_u;
+ signed char f_fix_design{ -1 };  ///< [see f_fix_u]
 
  double eps{ 1e-10 };         ///< numerical tolerance
 

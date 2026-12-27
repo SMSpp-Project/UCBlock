@@ -3956,6 +3956,8 @@ Solution * ThermalUnitDPSolverBase::get_Solution( Configuration * solc )
 void ThermalUnitDPSolverBase::load_fixings( void )
 {
  f_has_fixings = f_must_build = f_no_build = false;
+ f_fix_u.assign( time_horizon , -1 );
+ f_fix_design = -1;
 
  // locking the Block
  bool owned = f_Block->is_owned_by( f_id );
@@ -3979,6 +3981,7 @@ void ThermalUnitDPSolverBase::load_fixings( void )
    nxt_on[ t ] = nxt_on[ t + 1 ];
    if( u[ t ].is_fixed() ) {
     f_has_fixings = true;
+    f_fix_u[ t ] = u[ t ].get_value() >= 0.5 ? 1 : 0;
     if( u[ t ].get_value() >= 0.5 ) {
      nxt_on[ t ] = t;
      f_must_build = true;  // an ON instant requires the unit to exist
@@ -4011,6 +4014,7 @@ void ThermalUnitDPSolverBase::load_fixings( void )
  if( has_design ) {
   const auto & d = b->get_const_design();
   if( d.is_fixed() ) {
+   f_fix_design = d.get_value() >= 0.5 ? 1 : 0;
    if( d.get_value() >= 0.5 )
     f_must_build = true;
    else
