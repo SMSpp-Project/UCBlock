@@ -372,6 +372,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
  std::lock_guard< Solver > guard( *this );
 
  ++f_ncalls;
+ f_path_ok = false;
  // the estimate serves this call only [see set_value_estimate()], and it
  // bounds a search by bounds only [see intUseEstimate]
  const double est = take_estimate();
@@ -512,6 +513,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   }
 
  assert( stage == sol_OK );
+ f_path_ok = true;
  if( f_cut_off )
   return( kCutOff );
  return( f_end.lab == TUDPINF ? int( kInfeasible ) : int( kOK ) );
@@ -2932,7 +2934,7 @@ void ThermalUnitDPSolver::back_costs( void )
 
 double ThermalUnitDPSolver::backward_pass( void )
 {
- if( ( stage < path_OK ) || f_run_bounded || f_lazy || f_labelled ||
+ if( ( ! f_path_ok ) || f_run_bounded || f_lazy || f_labelled ||
      has_design || v_topo.empty() )
   return( TUDPINF );
 
@@ -3125,6 +3127,7 @@ void ThermalUnitDPSolver::load_parameters( void )
  U_lab.assign( time_horizon , 0 );
  U_move.assign( time_horizon , -1 );
  stage = start;
+ f_path_ok = false;
  if( f_ed )
   f_ed->clear_slack();
  for( auto & e : f_wed )

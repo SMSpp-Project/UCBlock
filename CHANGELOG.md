@@ -1459,6 +1459,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1: V given by a :MILPSolver carries its error, which on a c + V close to
   0 exceeded 1e-6 absolute (e.g., 2e-6 on V = -45.12 with Gurobi 14)
 
+- the backward pass on the arcs of `ThermalUnitDPSolver` reads the graph
+  of the last `compute()` until the next one: a `set_par()` that asks for
+  the run again (`dblUpCutOff` with `intUseCutOff`, `dblDomEps`,
+  `dblDomAcc`) only marks what the next `compute()` has to do, and made it
+  return +INF with the arcs still there
+
 - `ThermalUnitDPSolver` records the search of its last `compute()`, which
   `new_var_solution()` and the backward pass on the arcs read instead of
   the current `intBoundPrune`: a new value set after a search by bounds

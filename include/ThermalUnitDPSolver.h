@@ -1154,7 +1154,9 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   * are solved; it allocates nothing after the first call on a graph. It
   * needs the arcs of a full pass: after a compute() with intBoundPrune 0
   * on a unit without labels nor design, and it returns +INF otherwise, as
-  * new_var_solution() returns false. It is the bare pass on the arcs,
+  * new_var_solution() returns false. It reads the graph of the last
+  * compute() until the next one, which a set_par() that asks for the run
+  * again does not change [see f_path_ok]. It is the bare pass on the arcs,
   * with no economic dispatch, which a derived class may time to compare it
   * with a solve. */
  double backward_pass( void );
@@ -2050,6 +2052,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  bool f_lazy{ false };             ///< whether the last path is lazy_path()
  bool f_run_bounded{ false };      ///< whether the last search was one by
                                    ///< bounds [see intBoundPrune]
+ /// whether the labels of the nodes and the costs of the arcs are those of
+ /// the last compute(), which ended: true at its end, false from the start
+ /// of the next one and after set_Block(), whatever invalidate() says in
+ /// between, as it only marks what the next compute() has to do
+ bool f_path_ok{ false };
  bool f_reprice{ false };          ///< the arcs need price_arcs()
  std::vector< node * > v_topo;     ///< the nodes in the topological order
  Index f_kmin{ 0 };                ///< the first off instant of the source
