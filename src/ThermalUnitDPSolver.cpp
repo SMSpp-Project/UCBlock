@@ -2123,6 +2123,17 @@ void ThermalUnitDPSolver::make_archive( void )
    }
   }
 
+ // h( v ) of the search, which bounds the cost of an arc from below by
+ // h( v ) - h( w ) also where its economic dispatch is not known, h being
+ // consistent [see archive_lb()]
+ A.hk.resize( NT );
+ A.hk[ 0 ] = f_hs;
+ for( std::size_t k = 1 ; k + 1 < NT ; ++k ) {
+  const node & nd = *v_topo[ k ];
+  A.hk[ k ] = nd.on ? f_hon[ nd.id ] : f_hoff[ nd.id ];
+  }
+ A.hk[ NT - 1 ] = 0;
+
  f_arch.insert( f_arch.begin() , std::move( A ) );
  if( f_arch.size() > std::size_t( f_reuse ) )
   f_arch.resize( f_reuse );
@@ -2135,13 +2146,30 @@ double ThermalUnitDPSolver::archive_lb( const node & nd , const node & w ,
                                         std::size_t i , double cost1 ,
                                         double lb ) const
 {
- // the cost of the power of the arc in each run kept, plus the least drift
- // from its prices, lowered by the rounding of the two [see intReuse]
+ // the cost of the power of the arc in each run kept, or where it is not
+ // known its bound h( v ) - h( w ) - cost1 of the search of that run, h
+ // being consistent, plus the least drift from its prices, lowered by the
+ // rounding of the terms [see intReuse]
+ constexpr double eps = std::numeric_limits< double >::epsilon();
  const Index k = ( &w == &f_end ) ? time_horizon : w.h;
  const bool init = ( &nd == &f_start );
  const bool stop = ( &w != &f_end ) && ( ! w.on );
  for( std::size_t j = 0 ; j < f_arch.size() ; ++j ) {
-  const double c = f_arch[ j ].c2[ i ];
+  const auto & A = f_arch[ j ];
+  double c = A.c2[ i ];
+  double r = 0;  // the rounding of the bound by h, if any
+  if( std::isnan( c ) && ( ! A.hk.empty() ) ) {
+   const double hv = A.hk[ nd.topo ];
+   const double hw = A.hk[ w.topo ];
+   if( hw < TUDPINF ) {
+    if( ! ( hv < TUDPINF ) )
+     return( TUDPINF );
+    if( hv > - TUDPINF ) {
+     c = hv - hw - cost1;
+     r = 8 * eps * ( std::abs( hv ) + std::abs( hw ) + std::abs( cost1 ) );
+     }
+    }
+   }
   if( std::isnan( c ) )
    continue;
   if( ! ( c < TUDPINF ) )
@@ -2151,8 +2179,7 @@ double ThermalUnitDPSolver::archive_lb( const node & nd , const node & w ,
                                false , mag );
   if( ! ( dl < TUDPINF ) )
    return( TUDPINF );
-  const double tau = 8 * std::numeric_limits< double >::epsilon() *
-                     ( std::abs( c ) + mag );
+  const double tau = 8 * eps * ( std::abs( c ) + mag ) + r;
   lb = std::max( lb , cost1 + c + dl - tau );
   }
  return( lb );
@@ -2631,6 +2658,10 @@ void ThermalUnitDPSolver::invalidate( change_kind what )
    stage = graph_OK;
   if( ( what == eFixedCosts ) && ( stage != start ) && ( ! f_labelled ) )
    f_reprice = true;
+  // h( v ) of the runs kept bounds their arcs with the fixed costs they had
+  if( what == eFixedCosts )
+   for( auto & A : f_arch )
+    A.hk.clear();
   }
  else
   stage = start;

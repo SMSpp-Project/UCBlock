@@ -28,13 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1 or 2, on a unit with no labels and no design variable, the costs of
   the power of the arcs of the on nodes that the last K runs have found
   exactly are kept with their prices, until the graph is made again or the
-  quadratic term changes, and the bound of each arc is also the cost kept
-  plus the least change of the cost of its power since then over the box
+  quadratic term changes, and the bound of each arc is also the cost kept,
+  or where it is not known h( v ) - h( w ) of the search of that run less
+  the fixed part of the arc, plus the least change of the cost of its power since then over the box
   of the output of each instant (`ThermalUnitDPSolverBase::Drift`,
   `drift_build()`, `drift_run()`), lowered by the rounding; bit 1 of
   `intIncumbent` bounds the search by the best path on the costs kept,
   raised by the largest change. The value and the schedule are those
-  without them; the line of the log, when it is nonzero, ends with the
+  without them (the search of `strAStarScheme` keeps the scale M of the
+  bounds without them, so that the ties within the rounding go the same
+  way); the line of the log, when it is nonzero, ends with the
   drift, the arcs kept exactly and the time of the costs kept
 
 - `ThermalUnitExtDPSolver::intUseEstimate` (0 by default): with

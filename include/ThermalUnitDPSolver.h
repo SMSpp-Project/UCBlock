@@ -689,22 +689,25 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * of a schedule being at least the optimum, the value and the schedule
    * are those of 0. */
   intReuse ,       ///< the runs whose costs of the arcs are kept
-  /**< 0 (default) none; K > 0, with intBoundPrune nonzero on a unit with
-   * no labels and no design variable, the costs of the power of the arcs
-   * of the on nodes found exactly by the last K runs, at their prices,
-   * kept until the graph is made again or the quadratic term changes. The
-   * bound of an arc of an on node is then also the cost kept, for each run
-   * kept, plus the least change of the cost of its power from the prices
-   * of that run to the current ones over the box of the output of each
-   * instant [see ThermalUnitDPSolverBase::Drift], lowered by the rounding;
-   * the fixed part of the arc is exact. The bound is valid, the path of
-   * the search is that of intBoundPrune 0 (the costs of the search by
-   * strAStarScheme are shifted as without the runs kept, so that the ties
-   * within the rounding go the same way), and the run expands fewer nodes
-   * and solves fewer economic dispatches, the more so the smaller the
-   * change of the prices. The cost is a double per arc of an on node and
-   * per run kept, about 1.8 MB for a unit over a week (168 instants) and
-   * 35 MB over a month. */
+  /**< 0 (default) none; K > 0, with intBoundPrune nonzero on a unit with no
+   * labels and no design variable, the costs of the power of the arcs of the
+   * on nodes found exactly by the last K runs, at their prices, kept until
+   * the graph is made again or the quadratic term changes, with \f$ h \f$ of
+   * the class comment of each of these runs. The bound of an arc
+   * \f$ ( v , w ) \f$ of an on node is then also the cost kept, or where
+   * it is not known \f$ h( v ) - h( w ) \f$ of that run less the fixed
+   * part of the arc (\f$ h \f$ being consistent, and until the fixed costs
+   * change), for each run kept, plus the least change of the cost of its
+   * power from the prices of that run to the current ones over the box of
+   * the output of each instant [see ThermalUnitDPSolverBase::Drift], lowered
+   * by the rounding; the fixed part of the arc is exact. The bound is valid,
+   * the path of the search is that of intBoundPrune 0 (the costs of the
+   * search by strAStarScheme are shifted as without the runs kept, so that
+   * the ties within the rounding go the same way), and the run expands fewer
+   * nodes and solves fewer economic dispatches, the more so the smaller the
+   * change of the prices. The cost is a double per arc of an on node and per
+   * node, per run kept, about 1.8 MB for a unit over a week (168 instants)
+   * and 35 MB over a month. */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 
@@ -1831,12 +1834,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  int f_reuse{ 0 };  ///< intReuse
  /// what a run leaves of the costs of the arcs [see intReuse]: its prices,
- /// and the cost of the power of each arc of an on node, in the order of
+ /// the cost of the power of each arc of an on node, in the order of
  /// f_aoff, exact where it is known, +INF where it is not feasible, NaN
- /// where it is not known
+ /// where it is not known, and h( v ) of its search by topological index
+ /// (empty once the fixed costs have changed)
  struct Archive {
   DriftPrices th;
   std::vector< double > c2;
+  std::vector< double > hk;
   };
  std::vector< Archive > f_arch;  ///< the runs kept, the last first
  /// the first arc in an Archive of the node of each topological index,
