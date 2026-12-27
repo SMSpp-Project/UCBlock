@@ -748,5 +748,30 @@ void SlackUnitBlock::set_active_power_cost( MF_dbl_sp values ,
  }  // end( SlackUnitBlock::set_active_power_cost( range ) )
 
 /*--------------------------------------------------------------------------*/
+
+bool SlackUnitBlock::map_forward_physical_Modification( UnitBlock * R3B ,
+							c_p_Mod mod ,
+							ModParam issuePMod ,
+							ModParam issueAMod )
+{
+ const auto copy = static_cast< SlackUnitBlock * >( R3B );
+ const auto tmod = dynamic_cast< const SlackUnitBlockMod * >( mod );
+ if( ( ! tmod ) || ( tmod->type() != SlackUnitBlockMod::eSetActPCost ) )
+  return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+							issuePMod ,
+							issueAMod ) );
+
+ return( copy_R3_data< SlackUnitBlockRngdMod , SlackUnitBlockSbstMod >(
+	  mod , v_ActivePowerCost , f_time_horizon , 0 ,
+	  [ & ]( MF_dbl_sp v , Range r ) {
+	   copy->set_active_power_cost( v , r , issuePMod , issueAMod );
+	   } ,
+	  [ & ]( MF_dbl_sp v , Subset && s ) {
+	   copy->set_active_power_cost( v , std::move( s ) , false ,
+					issuePMod , issueAMod );
+	   } ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 /*----------------------- End File SlackUnitBlock.cpp ----------------------*/
 /*--------------------------------------------------------------------------*/

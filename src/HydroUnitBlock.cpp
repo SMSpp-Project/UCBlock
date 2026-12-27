@@ -2555,5 +2555,78 @@ HydroUnitBlockSolution * HydroUnitBlockSolution::clone( bool empty ) const
  }  // end( HydroUnitBlockSolution::clone )
 
 /*--------------------------------------------------------------------------*/
+
+bool HydroUnitBlock::map_forward_physical_Modification( UnitBlock * R3B ,
+							c_p_Mod mod ,
+							ModParam issuePMod ,
+							ModParam issueAMod )
+{
+ const auto copy = static_cast< HydroUnitBlock * >( R3B );
+ const auto tmod = dynamic_cast< const HydroUnitBlockMod * >( mod );
+ if( ! tmod )
+  return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+							issuePMod ,
+							issueAMod ) );
+
+ // the setter of the type on the copy, with the data of this unit
+ const auto map = [ & ]( const std::vector< double > & data , Index size ,
+			 auto setr , auto sets ) {
+  return( copy_R3_data< HydroUnitBlockRngdMod , HydroUnitBlockSbstMod >(
+	   mod , data , size , 0 ,
+	   [ & ]( MF_dbl_sp v , Range r ) {
+	    ( copy->*setr )( v , r , issuePMod , issueAMod );
+	    } ,
+	   [ & ]( MF_dbl_sp v , Subset && s ) {
+	    ( copy->*sets )( v , std::move( s ) , false , issuePMod ,
+			      issueAMod );
+	    } ) );
+  };
+
+ // a matrix as its elements, row after row, or a vector that may hold one
+ // value for all as that value repeated
+ const auto flat = []( const boost::multi_array< double , 2 > & a ) {
+  return( std::vector< double >( a.data() , a.data() + a.num_elements() ) );
+  };
+ const auto full = []( const std::vector< double > & v , Index n ) {
+  return( v.size() == 1 ? std::vector< double >( n , v.front() ) : v );
+  };
+
+ using SetR = void ( HydroUnitBlock::* )( MF_dbl_sp , Range , c_ModParam ,
+					   c_ModParam );
+ using SetS = void ( HydroUnitBlock::* )( MF_dbl_sp , Subset && , bool ,
+					   c_ModParam , c_ModParam );
+
+ switch( tmod->type() ) {
+  case( HydroUnitBlockMod::eSetInf ):
+   return( map( flat( v_inflows ) ,
+		get_time_horizon() * get_number_reservoirs() ,
+		SetR( & HydroUnitBlock::set_inflow ) ,
+		SetS( & HydroUnitBlock::set_inflow ) ) );
+  case( HydroUnitBlockMod::eSetInerP ):
+   return( map( flat( v_InertiaPower ) , f_NumberArcs * get_time_horizon() ,
+		SetR( & HydroUnitBlock::set_inertia_power ) ,
+		SetS( & HydroUnitBlock::set_inertia_power ) ) );
+  case( HydroUnitBlockMod::eSetInitV ):
+   return( map( full( v_InitialVolumetric , get_number_reservoirs() ) ,
+		get_number_reservoirs() ,
+		SetR( & HydroUnitBlock::set_initial_volume ) ,
+		SetS( & HydroUnitBlock::set_initial_volume ) ) );
+  case( HydroUnitBlockMod::eSetInitF ):
+   return( map( full( v_InitialFlowRate , get_number_generators() ) ,
+		get_number_generators() ,
+		SetR( & HydroUnitBlock::set_initial_flow_rate ) ,
+		SetS( & HydroUnitBlock::set_initial_flow_rate ) ) );
+  case( HydroUnitBlockMod::eSetActPCost ):
+   return( map( v_ActivePowerCost , f_NumberArcs ,
+		SetR( & HydroUnitBlock::set_active_power_cost ) ,
+		SetS( & HydroUnitBlock::set_active_power_cost ) ) );
+  default:
+   return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+							 issuePMod ,
+							 issueAMod ) );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /*------------------- End File HydroUnitBlock.cpp --------------------------*/
 /*--------------------------------------------------------------------------*/

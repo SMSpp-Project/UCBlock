@@ -24,7 +24,28 @@ to cost what the solver says. The design variable of a `ThermalUnitBlock`
 with an `InvestmentCost`, on random units of 6 to 24 instants (reserves priced
 and quadratic costs included), is checked against the optimum of the same
 unit without it, by every variant of the two solvers that `TUDPBSCfg.txt`
-attaches and by a `:MILPSolver` when the build has one.
+attaches and by a `:MILPSolver` when the build has one. The two dynamic
+programming solvers of a `ConversionUnitBlock`, `ConversionUnitDPSolver` and
+`ConversionUnitExtDPSolver`, with each search and pool of `CUDPBSCfg.txt`, are
+compared with the `:MILPSolver` on random units with integer data (several
+generators and operating rows, start-up and shut-down limits, reserves,
+delays, modules, a design, a quadratic cost), before and after changes of the
+prices, of the costs and of the fixings, some of them with a minimum up time
+of 1 and start-up and shut-down limits, whose runs of one instant the solvers
+branch on; the units they do not solve (ramps, modules with limits) have to be
+refused by all of them.
+
+`BatteryUnitDPSolver` is compared with the `:MILPSolver` that
+`BUDPBSCfg.txt` attaches next to it on random `BatteryUnitBlock` of 1 to 24
+instants, with and without the split of the power, the cyclic level, the
+reserves, the converter, the reference schedule, an infinite power and the
+standing loss, priced as a `LagBFunction` prices them and then repriced
+twice: value, feasibility and cost of the schedule, infeasibility and
+unboundedness have to agree. A unit with ramps, with a design variable or
+with the binary variables of the charge has to be refused. With
+`--battery-dp` only this test runs; `--battery-dp-count dp|milp|none` runs
+the same sequence on 24 and 168 instants with one solver or none, to count
+the instructions of a call.
 
 Every `UnitBlock` and `NetworkBlock` of the module, and a `UCBlock` with no
 unit or with one unit of each kind on two nodes, is then written in a netCDF

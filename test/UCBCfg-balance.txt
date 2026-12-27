@@ -1,5 +1,5 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - - - -  UCBCfg-balance.txt  - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - UCBCfg-balance.txt  - - - - - - - - - - - - - - -
 #
 # The BlockConfig of a UCBlock that asks each NetworkBlock to leave to
 # UCBlock the rows in which its node injections enter (static_variables
@@ -46,5 +46,5 @@ SimpleConfiguration<int>
 *  # [none]
 
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-# - - - - - - - - - - -  END UCBCfg-balance.txt  - - - - - - - - - - - - - -
+# - - - - - - - - - - - - END UCBCfg-balance.txt  - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

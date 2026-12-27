@@ -42,6 +42,8 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <atomic>
+
 #include <map>
 
 #include <set>
@@ -295,13 +297,13 @@ class ThermalUnitBlock : public UnitBlock
 
 /*----------------------------- CONSTANTS ----------------------------------*/
 
- /// mask for the first three bits of AR, i.e., the formulation code
+ /// mask for the bits 0 - 2 of AR, i.e., the formulation code
  static constexpr unsigned char FormMsk = 7;
 
- /// mask for the 4th bit of AR, == 1 if the perspective cuts are used
+ /// mask for the bit 3 (8) of AR, == 1 if the perspective cuts are used
  static constexpr unsigned char PCuts = 8;
 
- /// mask for the 5th bit of AR, == 1 if v_t and w_t are continuous
+ /// mask for the bit 4 (16) of AR, == 1 if v_t and w_t are continuous
  static constexpr unsigned char ZWCont = 16;
 
  /// bit 18 of the formulation int, that puts the reserves in the rows of
@@ -322,9 +324,16 @@ class ThermalUnitBlock : public UnitBlock
   * it is given, with their powers and their rows. The bit is not kept in
   * AR; it requires the DP formulation and a unit without start-up tiers
   * (and, in a NuclearUnitBlock, none of the rows of the runs, see
-  * RunReach). It is the first bit above those that NuclearUnitBlock (8 to
-  * 22) and SUTypes (23) read in the same int, which leaves it free. */
+  * RunReach). NuclearUnitBlock reads the bits 5 - 17, 19 - 22 and 25 of
+  * the same int, ThermalUnitBlock the bits 0 - 4, 18, 23 and 24 [see
+  * FormBits and NuclearUnitBlock::NuclearFormBits, which a static_assert
+  * keeps apart]. */
  static constexpr int DPRestr = 1 << 24;
+
+ /// the bits of the formulation int that ThermalUnitBlock reads, which a
+ /// derived class that reads others of the same int leaves free
+ static constexpr int FormBits = FormMsk | PCuts | ZWCont | TRes | SUTypes |
+                                 DPRestr;
 
  /// the "three binaries" (3bin) formulation is used
  static constexpr unsigned char tbinForm = 0;
@@ -346,6 +355,11 @@ class ThermalUnitBlock : public UnitBlock
 
  /// the "start-up shut-down" (SUSD) formulation is used
  static constexpr unsigned char SUSDForm = 6;
+
+ /// the distance from 0 or 1 up to which a commitment is integer, the
+ /// default integrality tolerance of a MILP solver [see set_path_solution()
+ /// and set_tier_solution()]
+ static constexpr double IntTol = 1e-5;
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- CONSTRUCTOR AND DESTRUCTOR -------------------------*/
@@ -636,19 +650,19 @@ class ThermalUnitBlock : public UnitBlock
   *
   * - 6 (SUSDForm), the "start-up shut-down" (SUSD) formulation,
   *
-  * a value 7 being rejected with an exception; the bit 8 (PCuts) adds the
+  * a value 7 being rejected with an exception; the bit 3 (8, PCuts) adds the
   * perspective reformulation of the quadratic cost, with its variables;
-  * the bit 16 (ZWCont) declares the start-up and shut-down variables
+  * the bit 4 (16, ZWCont) declares the start-up and shut-down variables
   * continuous in \f$ [ 0 , 1 ] \f$ instead of binary, which does not change
   * the optimum (the rows force them to be integer when the commitment is)
-  * but may change the behavior of a Solver; the bit 262144 (TRes), allowed
+  * but may change the behavior of a Solver; the bit 18 (262144, TRes), allowed
   * only with the T formulation (an exception is thrown otherwise), puts
   * the spinning reserves in the rows of the T formulation that bound the
   * active power, which tightens the continuous relaxation and does not
-  * change the optimum; the bit 8388608 (SUTypes) gives the start-up tiers
+  * change the optimum; the bit 23 (8388608, SUTypes) gives the start-up tiers
   * of the 3bin and T formulations by the start-up type indicators instead
   * of the matching variables, and the other formulations ignore it; the
-  * bit 16777216 (DPRestr), allowed only with the DP formulation and for a
+  * bit 24 (16777216, DPRestr), allowed only with the DP formulation and for a
   * unit without start-up tiers (an exception is thrown otherwise), makes
   * the DP formulation restricted: its arc variables \f$ y_\pm^{hk} \f$,
   * the powers \f$ p_t^{hk} \f$, with PCuts the \f$ z_t^{hk} \f$, and the
@@ -658,8 +672,10 @@ class ThermalUnitBlock : public UnitBlock
   * out, and a path by the first run out of the source that some power
   * satisfies added if none of theirs is, so that the restricted
   * formulation is feasible whenever the DP one is), and
-  * generate_dynamic_variables() adds the others. The rows of
-  * each formulation are given in generate_abstract_constraints().
+  * generate_dynamic_variables() adds the others. A negative value, or a
+  * bit that neither this class nor a derived one reads, is refused with an
+  * exception [see form_bits()]. The rows of each formulation are given in
+  * generate_abstract_constraints().
   *
   * Let \f$ \tau_0 \f$, \f$ \tau^+ \f$ and \f$ \tau^- \f$ be InitUpDownTime,
   * MinUpTime and MinDownTime (see deserialize()). The first instant
@@ -781,8 +797,8 @@ class ThermalUnitBlock : public UnitBlock
   *   \f$ \vartheta_t \geq 0 \f$ ("teta_thermal"), \f$ t \in \mathcal{T} \f$,
   *   that replace \f$ ( p^{ac}_t )^2 \f$ in the Objective.
   *
-  * If the unit has start-up tiers with \f$ L_S > \tau^- \f$ (see the class
-  * documentation), the 3bin and T formulations also have, for every
+  * If the unit has at least two start-up tiers and \f$ L_S > \tau^- \f$ (see
+  * the class documentation), the 3bin and T formulations also have, for every
   * \f$ t \geq t_0 \f$, the matching variables \f$ \mu_{t' t} \geq 0 \f$
   * ("mu_su_thermal") of the shut-downs \f$ t' \geq t_0 \f$ with
   * \f$ \tau^- \leq t - t' < L_S \f$ and, if the unit is off before the
@@ -1598,10 +1614,16 @@ class ThermalUnitBlock : public UnitBlock
  /// ignore reserve netCDF variables when a ThermalUnitBlock is deserialized
  /** This function instructs the ThermalUnitBlock to ignore the reserve netCDF
   * variables, namely "PrimaryRho" and "SecondaryRho", when it is
-  * deserialized. */
+  * deserialized.
+  *
+  * The setting is process-wide (it holds for every ThermalUnitBlock) and
+  * cannot be undone; it is meant to be made once, before any
+  * ThermalUnitBlock is deserialized. The flag is atomic, so calling this
+  * while other threads deserialize ThermalUnitBlock is not a data race, but
+  * whether those deserializations see the setting is then unspecified. */
 
  static void ignore_reserve( void ) {
-  f_ignore_netcdf_vars |= 1;
+  f_ignore_netcdf_vars.store( true , std::memory_order_relaxed );
   }
 
 /** @} ---------------------------------------------------------------------*/
@@ -1621,8 +1643,11 @@ class ThermalUnitBlock : public UnitBlock
   * -# the violation of each Constraint of this ThermalUnitBlock is not
   *    greater than the tolerance.
   *
-  * Every Constraint of this ThermalUnitBlock is a RowConstraint and its
-  * violation is given by either the relative (see RowConstraint::rel_viol())
+  * All the groups of Variable and of Constraint of the Block are checked,
+  * those that a derived class adds included. Every Constraint of this
+  * ThermalUnitBlock is a RowConstraint, a FRowConstraint or a BoxConstraint
+  * (a ZOConstraint being checked on its Variable), and its violation is
+  * given by either the relative (see RowConstraint::rel_viol())
   * or the absolute violation (see RowConstraint::abs_viol()), depending on
   * the Configuration that is provided.
   *
@@ -2208,10 +2233,24 @@ class ThermalUnitBlock : public UnitBlock
   * refuse (costs decreasing with the delay, a tier whose Variable get
   * different costs, the last tier in 3bin and T) is refused before
   * anything changes, and the Objective is given back the coefficients of
-  * the current costs. */
+  * the physical representation, those of the other sections of the same
+  * Modification included. In 3bin and T the result is empty also when no
+  * start-up can be shorter than the cold delay (\f$ L_S \le \tau^- \f$)
+  * and with a single tier, which leave no Variable of a tier, hence no
+  * change through the Objective. */
 
  std::vector< std::pair< ColVariable * , double > > start_up_tier_objective(
                                   const std::vector< double > & kappa ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the number of Variable that generate_objective() puts in the Objective
+ /** Those of the ThermalUnitBlock and those appended by a derived class
+  * [see objective_tail()], 0 before generate_objective(); others (e.g., a
+  * LagBFunction) may add more after them. */
+
+ Index objective_size( void ) const {
+  return( f_obj_ntub + objective_tail() );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// returns the reference schedule of the unit, if it has one
@@ -2374,6 +2413,19 @@ class ThermalUnitBlock : public UnitBlock
    return( nullptr );
   return( &( v_start_up.front() ) );
  }
+
+/*--------------------------------------------------------------------------*/
+ /// the number of Variable that pay the start-up tiers [see TierTerm]
+
+ [[nodiscard]] Index get_number_tier_variables( void ) const {
+  return( v_tier_terms.size() );
+  }
+
+ /// the \p i-th Variable that pays a start-up tier [see TierTerm]
+
+ ColVariable * get_tier_variable( Index i ) const {
+  return( v_tier_terms[ i ].var );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// how many start-up (and shut-down) Variable this unit has
@@ -3006,7 +3058,8 @@ class ThermalUnitBlock : public UnitBlock
   * being on (off) before the horizon, never switches within it [see
   * deserialize()]. The bound is that of the initial up/down time the unit
   * has when the method is called, which set_init_updown_time() does not
-  * change afterwards. */
+  * change afterwards. Under \p issuePMod eDryRun nothing changes [see
+  * Observer::make_par()]. */
 
  void set_min_up_down_time( Index min_up_time , Index min_down_time ,
                             ModParam issuePMod = eNoBlck );
@@ -3019,6 +3072,24 @@ class ThermalUnitBlock : public UnitBlock
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
+/*--------------------------------------------------------------------------*/
+ /// maps a physical Modification of this ThermalUnitBlock to its copy
+ /** Extends UnitBlock::map_forward_physical_Modification() to the
+  * ThermalUnitBlockMod: each of the data that a setter changes is set on
+  * \p R3B to its value in this ThermalUnitBlock, by the same setter, i.e.,
+  * the MaxPower, the availability, the costs, the terms of the Objective
+  * and the costs of the start-up tiers at the instants (or tiers) of
+  * \p mod, and the InitialPower; an eSetInitUD sets on \p R3B the
+  * minimum up and down times and then the InitUpDownTime, each only if it
+  * differs. False is returned for eSetInvCost, which a change of the
+  * abstract Objective issues (the design cost has no datum of its own),
+  * and for eFixVars and eUnfixVars, which a VariableMod of the abstract
+  * representation issues; the other types go to the base class. */
+
+ bool map_forward_physical_Modification( UnitBlock * R3B , c_p_Mod mod ,
+                                         ModParam issuePMod ,
+                                         ModParam issueAMod ) override;
+
 /*--------------------------------------------------------------------------*/
  /// a dynamic group of rows whose number depends on the data
  /** The rows that build_rows() writes with put_dyn_row(), each with the key
@@ -3382,11 +3453,11 @@ class ThermalUnitBlock : public UnitBlock
  /// writes the path of the schedule in the path formulations
  /** Called by set_solution() in the pt, DP, SU, SD and SUSD formulations:
   * from the commitment \f$ u \f$ and the active power \f$ p^{ac} \f$, if
-  * \f$ u \f$ is integer, sets to 1 the arc variables of the runs of the
-  * schedule and to 0 the others, the power of each run to \f$ p^{ac}_t \f$
-  * on its Variable and to 0 on those of the other runs, and the variables
-  * of the perspective cuts of a run to \f$ ( p^{ac}_t )^2 \f$ (see
-  * set_solution()). */
+  * \f$ u \f$ is integer up to IntTol, sets to 1 the arc variables of the
+  * runs of the schedule and to 0 the others, the power of each run to
+  * \f$ p^{ac}_t \f$ on its Variable and to 0 on those of the other runs,
+  * and the variables of the perspective cuts of a run to \f$ ( p^{ac}_t
+  * )^2 \f$ (see set_solution()). */
 
  void set_path_solution( void );
 
@@ -3433,9 +3504,37 @@ class ThermalUnitBlock : public UnitBlock
   * must then return their number here, so that the sections of the
   * ThermalUnitBlock are found at the same indices. A change of the
   * coefficients of those Variable via the abstract representation is
-  * routed to objective_tail_change(). */
+  * routed to objective_tail_change(). Variable appended later by others
+  * (e.g., by a LagBFunction, those of a relaxed row that are not in the
+  * Objective) come after them; they have no counterpart in the physical
+  * representation, and a change of their coefficients is left to the
+  * abstract one. */
 
  virtual Index objective_tail( void ) const { return( 0 ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the bits of the formulation int that the class reads [see FormBits]
+ /** generate_abstract_variables() refuses a formulation int that is
+  * negative or has a bit outside these, which a derived class that reads
+  * other bits of the same int extends. */
+
+ virtual int form_bits( void ) const { return( FormBits ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the index of the first Variable appended by a derived class
+ /** The number of Variable that generate_objective() puts in the Objective,
+  * fixed then [see objective_tail()]. */
+
+ Index objective_tail_start( void ) const { return( f_obj_ntub ); }
+
+/*--------------------------------------------------------------------------*/
+ /// the terms of the Variable appended by a derived class
+ /** The Variable of objective_tail() with their coefficients from the
+  * physical representation, in their order; empty by default. */
+
+ virtual DQuadFunction::v_coeff_triple objective_tail_terms( void ) {
+  return( DQuadFunction::v_coeff_triple() );
+  }
 
 /*--------------------------------------------------------------------------*/
  /// handles a change of the coefficients of the appended Variable
@@ -3444,8 +3543,9 @@ class ThermalUnitBlock : public UnitBlock
   * objective_tail()], [ \p first , \p last ) being the positions, among
   * them, of the changed ones (a Subset change may not change all of those
   * in between), and \p par the ModParam of the physical Modification, on
-  * the channel of the change. The default throws, as the ThermalUnitBlock
-  * has no such Variable. */
+  * the channel of the change; a quadratic coefficient of them has been
+  * refused before anything changed. The default throws, as the
+  * ThermalUnitBlock has no such Variable. */
 
  virtual void objective_tail_change( const DQuadFunction * qf , Index first ,
                                      Index last , ModParam par ) {
@@ -3454,15 +3554,36 @@ class ThermalUnitBlock : public UnitBlock
   }
 
 /*--------------------------------------------------------------------------*/
+ /// the terms of the Objective of the ThermalUnitBlock
+ /** Its Variable with their coefficients from the physical representation,
+  * in the order of generate_objective(). */
+
+ DQuadFunction::v_coeff_triple objective_terms( void );
+
+/*--------------------------------------------------------------------------*/
+ /// gives the Objective the coefficients of the physical representation
+ /** Those of objective_terms() and objective_tail_terms(), with no
+  * Modification, the coefficient of the design variable (which only the
+  * Objective holds) excepted. */
+
+ void restore_objective( void );
+
+/*--------------------------------------------------------------------------*/
+ /// the int of the Configuration of the Objective, 0 if there is none
+ /** \p objc, or else the f_objective_Configuration of the BlockConfig, if
+  * it is a SimpleConfiguration< int > [see generate_objective()]. */
+
+ int objective_bits( Configuration * objc ) const;
+
+/*--------------------------------------------------------------------------*/
  /// the index of the first reactive power Variable in the Objective
  /** The reactive power Variable are the last section of the Objective before
-  * the design variable (if any) and the Variable appended by a derived
-  * class [see objective_tail()]. */
+  * the Variable of the tiers and the design variable (if any) [see
+  * generate_objective()]. */
 
- Index reactive_objective_start( const DQuadFunction * qf ) const {
-  return( qf->get_num_active_var() - objective_tail() -
-          ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) - v_tier_terms.size() -
-          f_time_horizon );
+ Index reactive_objective_start( void ) const {
+  return( f_obj_ntub - ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) -
+          v_tier_terms.size() - f_time_horizon );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -3509,9 +3630,9 @@ class ThermalUnitBlock : public UnitBlock
  /** They come after the reactive power Variable and before the design
   * variable (if any) [see generate_objective()]. */
 
- Index tier_objective_start( const DQuadFunction * qf ) const {
-  return( qf->get_num_active_var() - objective_tail() -
-          ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) - v_tier_terms.size() );
+ Index tier_objective_start( void ) const {
+  return( f_obj_ntub - ( ( f_InvestmentCost != 0 ) ? 1 : 0 ) -
+          v_tier_terms.size() );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -3546,10 +3667,11 @@ class ThermalUnitBlock : public UnitBlock
 
 /*--------------------------------------------------------------------------*/
  /// writes the start-up tiers of the schedule in their Variable
- /** Called by set_solution() in the 3bin and T formulations: from an integer
-  * commitment, sets to 1 the matching variable of each start-up whose last
-  * shut-down is less than \f$ L_S \f$ instants before (or the indicator of
-  * its tier, if it is not the last one), and to 0 the others. */
+ /** Called by set_solution() in the 3bin and T formulations: from a
+  * commitment integer up to IntTol, sets to 1 the matching variable of each
+  * start-up whose last shut-down is less than \f$ L_S \f$ instants before
+  * (or the indicator of its tier, if it is not the last one), and to 0 the
+  * others. */
 
  void set_tier_solution( void );
 
@@ -3950,6 +4072,9 @@ class ThermalUnitBlock : public UnitBlock
   * generate_objective(). */
  double f_last_design_cost = std::numeric_limits< double >::quiet_NaN();
 
+ /// the number of Variable that generate_objective() puts in the Objective
+ Index f_obj_ntub = 0;
+
  /// the installable capacity by the user
  double f_Capacity{};
 
@@ -3981,8 +4106,8 @@ class ThermalUnitBlock : public UnitBlock
  /// "FixToMaximum": if positive, p_t >= the operational maximum power
  int f_fixToMax = 0;
 
- // this variable indicates which netCDF variables must be ignored
- inline static bool f_ignore_netcdf_vars;
+ /// true if the reserve netCDF variables must be ignored (ignore_reserve())
+ inline static std::atomic< bool > f_ignore_netcdf_vars{ false };
 
 /*-------------------------------- variables -------------------------------*/
 
@@ -4450,8 +4575,8 @@ class ThermalUnitBlockMod : public UnitBlockMod
    case( eSetInitP ):
    case( eSetAv ):
     return( ePhysCns );
-   case( eSetInitUD ):
-    return( ePhysCns | ePhysVars );
+   case( eSetInitUD ):   // also the coefficients of the start-up tiers
+    return( ePhysCns | ePhysVars | ePhysObj );
    case( eSetSUC ):
    case( eSetSDC ):
    case( eSetLinT ):
@@ -4571,7 +4696,7 @@ class ThermalUnitBlockRngdMod : public ThermalUnitBlockMod
  virtual ~ThermalUnitBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -4605,7 +4730,7 @@ class ThermalUnitBlockSbstMod : public ThermalUnitBlockMod
  virtual ~ThermalUnitBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 
@@ -4750,6 +4875,29 @@ class ThermalUnitBlockSolution : public UnitBlockSolution
   output << "ThermalUnitBlockSolution [" << this << "]: " << std::endl;
   }
 
+ /// writes into \p TUB the start-up and shut-down indicators and the
+ /// Variable of the tiers, where they are saved [see get_start_up()]
+ void write_indicators( ThermalUnitBlock * TUB ) const;
+
+ /// copies into \p sol what this Solution has on top of UnitBlockSolution,
+ /// for the clone() of a derived class
+ void guts_of_thermal_clone( ThermalUnitBlockSolution * sol ) const {
+  sol->f_design = f_design;
+  sol->v_start_up = v_start_up;
+  sol->v_shut_down = v_shut_down;
+  sol->v_su_tier = v_su_tier;
+  }
+
+ /// multiplies by \p factor what this Solution has on top of
+ /// UnitBlockSolution, for the scale() of a derived class
+ void guts_of_thermal_scale( double factor ) {
+  if( ! std::isnan( f_design ) )
+   f_design *= factor;
+  for( auto * v : { & v_start_up , & v_shut_down , & v_su_tier } )
+   for( auto & x : *v )
+    x *= factor;
+  }
+
 /*---------------------- PRIVATE PART OF THE CLASS -------------------------*/
 
  private:
@@ -4761,6 +4909,10 @@ class ThermalUnitBlockSolution : public UnitBlockSolution
  std::vector< double > v_start_up;   ///< the start-up indicators, if saved
 
  std::vector< double > v_shut_down;  ///< the shut-down indicators, if saved
+
+ /// the Variable that pay the start-up tiers, if saved [see
+ /// ThermalUnitBlock::get_tier_variable()]; not serialized
+ std::vector< double > v_su_tier;
 
 /*--------------------------------------------------------------------------*/
 

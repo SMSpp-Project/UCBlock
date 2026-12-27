@@ -16,7 +16,7 @@
  * auxiliary sequence v_shutdown[t] (cost of a schedule on through t plus
  * the shutdown cost, ready to feed the long shutdown arc); with start-up
  * tiers, the ready value is kept by the duration of the off run, from the
- * minimum down time to the cold delay.
+ * minimum down time to the cold delay, for the last two instants only.
  *
  * Every state carries a label, a small integer recording the extra history
  * a unit derived from ThermalUnitBlock needs for its own temporal
@@ -89,24 +89,53 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
 
  process_modifications();
 
+ // back to the optimal schedule after the others [see new_var_solution()]
+ if( f_alt_sols > 1 ) {
+  if( stage == sol_OK )
+   stage = dp_OK;
+  f_alt_sols = 1;
+  }
+
  if( stage < dp_OK ) {
   run_DP();
-  if( f_log ) {  // the counters of the run [see get_dp_stats()]
+  if( logging() ) {  // the counters of the run [see get_dp_stats()]
    const auto prec = f_log->precision( 17 );
    *f_log << classname() << ": states built " << f_stats.built
           << " , kept " << f_stats.kept << " , peak " << f_stats.peak
           << " , bounded " << f_stats.bounded << " , pairs " << f_stats.pairs
           << " , dominated " << f_stats.dominated << " , trimmed "
           << f_stats.trimmed << " , split " << f_stats.split << " , value "
-          << f_best_cost << std::endl;
+          << f_best_cost;
+   if( f_stats.slack )
+    *f_log << " , within slack " << f_stats.slack;
+   if( f_stats.cut_pieces )
+    *f_log << " , pieces cut " << f_stats.cut_pieces;
+   if( f_stats.slack_inst )
+    *f_log << " , at " << f_stats.slack_inst << " instants , lower bound "
+           << get_lb();
+   *f_log << std::endl;
    f_log->precision( prec );
    }
   }
 
- if( stage < sol_OK )
+ if( stage < sol_OK ) {
   build_solution();
+  // the majorants make the value of the dynamic program that of the
+  // schedule found or more: the schedule is priced again, and get_lb()
+  // starts from the value of the dynamic program [see intDomPieces]
+  if( f_majorized && f_solved && ( ! has_design ) ) {
+   const double raw = f_raw_value;
+   const double v = schedule_cost( P , U , U_move );
+   if( v < TUEDPINF ) {
+    f_maj_gain = raw - v;
+    f_best_cost = design_value( v );
+    }
+   }
+  }
 
  assert( stage == sol_OK );
+ if( f_cut_off )
+  return( kCutOff );
  return( f_best_cost >= TUEDPINF ? int( kInfeasible ) : int( kOK ) );
  }
 
@@ -131,7 +160,6 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
 
 void ThermalUnitExtDPSolver::load_parameters( void )
 {
- m_ldom_g.clear();     // the labels may change
  load_common_parameters();
 
  // reset output buffers and pipeline state
@@ -226,17 +254,10 @@ void ThermalUnitExtDPSolver::prepare_completion_bound(
   }
  f_ctg_ps.assign( n + 1 , 0.0 );
  f_ctg_blk.assign( n + 1 , n );
- // the largest tier in magnitude, the costs being nondecreasing
- const double sut = su_layer_cost.empty() ? 0.0
-                    : std::max( std::abs( su_layer_cost.front() ) ,
-                                std::abs( su_layer_cost.back() ) );
  for( Index s = 0 ; s < n ; ++s ) {
   const bool can = on[ s ] < TUEDPINF;
   f_ctg_ps[ s + 1 ] = f_ctg_ps[ s ] + ( can ? on[ s ] : 0.0 );
-  mag += ( can ? onmag[ s ] : 0.0 ) +
-         ( startup_costs.empty() ? 0.0 : std::abs( startup_costs[ s ] ) ) +
-         sut +
-         ( shutdown_costs.empty() ? 0.0 : std::abs( shutdown_costs[ s ] ) );
+  mag += ( can ? onmag[ s ] : 0.0 ) + switch_cost_scale( s );
   }
  for( Index s = n ; s-- > 0 ; )
   f_ctg_blk[ s ] = ( on[ s ] < TUEDPINF ) ? f_ctg_blk[ s + 1 ] : s;
@@ -316,9 +337,10 @@ bool ThermalUnitExtDPSolver::completion_bound( Index t , Index tau ,
 //  - a *sparse* list of surviving F^{tau,lab}_t value functions (parallel
 //    vectors f_F[t], f_tau[t], f_on[t], f_link[t]); these are the ON-side
 //    states not yet proven irrelevant by the domination pruning;
-//  - the OFF-side values c_off_ready[(t * Lr + l) * E + e] (ready to
-//    restart, layer l of the duration, label e) and c_off_any[t]
-//    (regardless of duration and label), plus their back-pointers;
+//  - the OFF-side values c_off_ready[t][l][e] (ready to restart, layer l
+//    of the duration, label e), kept for t - 1 and t only, and
+//    c_off_any[t] (regardless of duration and label), plus their
+//    back-pointers, those of a restart being copied into its link;
 //  - v_shutdown[t * E + e] and its witness: the cost of arriving at the
 //    "long shutdown arc" at the end of t with label e.
 //
@@ -355,6 +377,9 @@ bool ThermalUnitExtDPSolver::completion_bound( Index t , Index tau ,
 void ThermalUnitExtDPSolver::run_DP( void )
 {
  f_stats = DPStats();
+ f_stats.sigma = dom_slack();
+ f_majorized = f_cut_off = false;
+ f_maj_gain = 0;
  if( time_horizon == 0 ) {
   f_best_cost = 0;
   stage = dp_OK;
@@ -374,13 +399,17 @@ void ThermalUnitExtDPSolver::run_DP( void )
 
  const Index n = time_horizon;
  f_stats.pieces_at.assign( n , 0 );
+ f_stats.bounded_at.assign( n , 0 );
  const Index E = std::max( off_labels() , Index( 1 ) );  // off labels
  const Index NL = std::max( on_labels() , Index( 1 ) );  // on labels
  // the off layers by the duration of the off run [see su_layer_cost], and
- // the ready values of an instant, ( t * Lr + l ) * E + e being the entry of
- // the layer l and the label e at t
+ // the ready values of an instant, rdy( t ) + l * E + e being the entry of
+ // the layer l and the label e at t: only those of t - 1 are read at t, and
+ // the backward pass reads those of a restart from its link, hence two
+ // slices are kept, that of t at ( t mod 2 ) Lr E
  const Index Lr = std::max( Index( su_layer_cost.size() ) , Index( 1 ) );
  const Index RE = Lr * E;
+ const auto rdy = [ RE ]( Index t ) { return( ( t & 1 ) * RE ); };
  const Index l0 = init_label();
  // the label of the initial state read as an off-state: the on-state of a
  // unit that was on shuts down with shut_label(), while the one of a unit
@@ -404,14 +433,14 @@ void ThermalUnitExtDPSolver::run_DP( void )
  for( auto & v : f_on   ) v.clear();
  for( auto & v : f_link ) v.clear();
  for( auto & v : f_dom  ) v.clear();
- c_off_ready    .assign( n * RE , TUEDPINF );
+ c_off_ready    .assign( 2 * RE , TUEDPINF );
  c_off_any      .assign( n , TUEDPINF );
  v_shutdown     .assign( n * E , TUEDPINF );
  v_shutdown_tau .assign( n * E , 0 );
  v_shutdown_p   .assign( n * E , 0.0 );
  v_shutdown_link.assign( n * E , OnLink{ 0 , BAD , 0 , -1 , 0.0 , 0.0 } );
- f_ready_pred   .assign( n * RE , -1 );
- f_ready_lab    .assign( n * RE , 0 );
+ f_ready_pred   .assign( 2 * RE , -1 );
+ f_ready_lab    .assign( 2 * RE , 0 );
  f_any_pred     .assign( n , -1 );
  f_any_lab      .assign( n , 0 );
 
@@ -421,10 +450,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
  const Index mdt = std::max( min_down_time , Index( 1 ) );
 
  // whether the unit (if on at the initial state) is still inside a start-up
- // or shut-down trajectory at t = 0 and so cannot have been shut down for
- // free at the end of t = -1: it must stay on for at least t = 0. This
- // forbids both the off-at-0 seeding *and* the "free pre-horizon shutdown"
- // init-ready term of the off-side recurrence. See the t = 0 seeding below.
+ // or shut-down trajectory at t = 0 and so cannot shut down at t = 0 (which
+ // pays c^sd_0): it must stay on for at least t = 0. This forbids both the
+ // off-at-0 seeding *and* the init-ready term of the off-side recurrence for
+ // the shut-down at t = 0. See the t = 0 seeding below.
  const bool startup_in_progress =
   has_ramp_up && ( initial_power < min_power[ 0 ] - 1e-9 );
  const bool shutdown_in_progress =
@@ -473,19 +502,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // costs and the least cost of being on), which covers the rounding of the
  // values of the states and of the bounds
  double sigma = 0;
- double su_scale = 0;   // the largest cost of a start-up tier
- for( const double k : su_layer_cost )
-  su_scale = std::max( su_scale , std::abs( k ) );
- for( Index s = 0 ; s < n ; ++s ) {
-  const double P = std::max( std::abs( double( min_power[ s ] ) ) ,
-                             std::abs( double( max_power[ s ] ) ) );
-  sigma += ( std::abs( quad_term[ s ] ) * P + std::abs( linear_term[ s ] ) ) *
-           P + std::abs( const_term[ s ] + reactive_delta[ s ] ) +
-           std::abs( min_move_cost( s ) ) +
-           ( startup_costs.empty() ? 0.0 : std::abs( startup_costs[ s ] ) ) +
-           su_scale +
-           ( shutdown_costs.empty() ? 0.0 : std::abs( shutdown_costs[ s ] ) );
-  }
+ for( Index s = 0 ; s < n ; ++s )
+  sigma += cost_scale( s ) +
+           std::abs( const_term[ s ] + reactive_delta[ s ] ) +
+           std::abs( min_move_cost( s ) );
  for( Index t = n - 1 ; t-- > 0 ; ) {
   const Index s = t + 1;
   PQFun G;
@@ -513,6 +533,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
   }
  bool cb_ready = false;
  double f_ub = TUEDPINF;
+ // the cutoff, which bounds as an incumbent with no schedule would, on a
+ // unit with no design variable [see intUseCutOff]; dblUpCutOff is on the
+ // value of the unit, the paths are without the reactive power
+ const double cut = ( f_use_cut && ( ! has_design ) &&
+                      std::isfinite( f_up_cut ) ) ?
+                    f_up_cut - reactive_value() : TUEDPINF;
  // where the schedule of f_ub comes from [see Incumbent]
  f_inc = Incumbent();
  const auto ub_tol = [ & ]( double u ) {
@@ -523,42 +549,27 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // reserve band, which would cost more than the states they remove)
  f_wctg.clear();
  f_lwctg.clear();
+ f_lwidx.clear();
  bool w_ready = false;
  // the schedule of the last run is still feasible if only the costs have
  // changed since [see guts_of_process_modifications()]: its cost at the
- // current costs, with the optimal reserves of the schedule at the current
- // prices [see reserve_band()], bounds the optimal value from above; a
- // shut-down at 0 is charged no less than 0, which only weakens the bound
+ // current costs [see schedule_cost()] bounds the optimal value from above
  if( f_prev_ok && ( f_prev_U.size() == n ) ) {
-  double v = 0;
-  bool on = init_up_down_time > 0;
-  long first = init_up_down_time;   // the first instant of the off run
-  for( Index t = 0 ; t < n ; ++t ) {
-   if( f_prev_U[ t ] ) {
-    const double p = f_prev_P[ t ];
-    v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
-         reactive_delta[ t ] + tag_cost( t , f_prev_move[ t ] );
-    if( f_rewarded ) {
-     double pr , sr;
-     v += reserve_alloc_band( t , p , reserve_band( t , f_prev_P , f_prev_U ) ,
-                              pr , sr );
-     }
-    if( ( ! on ) && ( ! startup_costs.empty() ) )
-     v += startup_costs[ t ];
-    if( ( ! on ) && ( ! su_layer_cost.empty() ) )
-     v += su_tier( Index( long( t ) - first ) );
-    }
-   else {
-    if( on && ( ! shutdown_costs.empty() ) )
-     v += t ? shutdown_costs[ t ] : std::max( 0.0 , shutdown_costs[ t ] );
-    if( on )
-     first = long( t );
-    }
-   on = f_prev_U[ t ];
-   }
-  f_ub = v;
+  f_ub = schedule_cost( f_prev_P , f_prev_U , f_prev_move );
   f_inc.kind = Incumbent::ePrevious;
   }
+ // without a previous schedule, one from 0 by the cost-to-go [see
+ // rollout()]
+ const bool roll = ( f_inc.kind != Incumbent::ePrevious );
+ const auto rollout_ub = [ & ]( void ) {
+  if( ! rollout( f_roll_P , f_roll_U , f_roll_L , f_roll_M ) )
+   return;
+  const double v = schedule_cost( f_roll_P , f_roll_U , f_roll_M );
+  if( v < f_ub ) {
+   f_ub = v;
+   f_inc = { Incumbent::eRollout , 0 , 0 , 0.0 };
+   }
+  };
  // the off-trail of t can be completed by staying off
  const auto off_ub = [ & ]( Index t ) {
   if( ( t + 1 < n ) && f_has_fixings && ( nxt_on[ t + 1 ] < n ) )
@@ -600,29 +611,34 @@ void ThermalUnitExtDPSolver::run_DP( void )
                            std::vector< Index > & v_tau ,
                            std::vector< OnSlot > & v_on ,
                            std::vector< OnLink > & v_link ) {
-  if( ( ! f_bound_prune ) || ( f_ub >= TUEDPINF ) ) return;
-  const double lev = f_ub + ub_tol( f_ub ) - f_lbsuf[ t ];
-  std::size_t out = 0;
-  const double ulev = lev + f_lbsuf[ t ];
+  if( ! f_bound_prune ) return;
+  // the cost-to-go, from t on only, where it is read, each start-up paying
+  // the tier of its off layer, and the one per label, which keeps the rules
+  // [see intWCtg]; from 0, before an incumbent exists, for the schedule of
+  // rollout(), which may give the first one
+  if( ( ! w_ready ) && ( f_wctg_mode > 0 ) &&
+      ( roll || ( f_ub < TUEDPINF ) ) &&
+      ( v_F.size() > std::size_t( std::max( f_wctg_min , 0 ) ) ) ) {
+   build_ramp_ctg( 0 , false , roll ? 0 : t , true );
+   if( has_labels() && ( f_wctg_mode > 1 ) )
+    build_ramp_ctg( 0 , true , roll ? 0 : t , true );
+   w_ready = true;
+   if( roll )
+    rollout_ub();
+   }
+  const double ub = std::min( f_ub , cut );
+  if( ub >= TUEDPINF ) return;
   if( ( ! cb_ready ) && ( v_F.size() > completion_bound_after() ) ) {
    prepare_completion_bound( eff_disc , reactive_delta );
    cb_ready = true;
    }
-  if( ( ! w_ready ) && ( f_wctg_mode > 0 ) &&
-      ( v_F.size() > std::size_t( std::max( f_wctg_min , 0 ) ) ) ) {
-   // from t on only, where it is read, each start-up paying the tier of
-   // its off layer
-   build_ramp_ctg( 0 , false , t , true );
-   // and the one per label, which keeps the rules [see intWCtg]
-   if( has_labels() && ( f_wctg_mode > 1 ) )
-    build_ramp_ctg( 0 , true , t , true );
-   w_ready = true;
-   }
+  const double lev = ub + ub_tol( ub ) - f_lbsuf[ t ];
+  std::size_t out = 0;
+  const double ulev = lev + f_lbsuf[ t ];
   const bool wb = ( ! f_wctg.empty() ) && ( t + 1 < n );
   const double wlev = ulev + f_wctg_eps;
-  const bool lw = has_labels() && ( ! f_lwctg.empty() ) && ( t + 1 < n );
+  const bool lw = has_labels() && ( ! f_lwidx.empty() ) && ( t + 1 < n );
   const double lwlev = ulev + f_lwctg_eps;
-  const Index NL = std::max( on_labels() , Index( 1 ) );
   for( std::size_t i = 0 ; i < v_F.size() ; ++i ) {
    bool drop = ( v_on[ i ].min_val > lev ) ||
                ( cb_ready &&
@@ -644,7 +660,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
       }
     }
    if( ( ! drop ) && lw ) {   // the same with W^on_t of the label
-    const PQFun & Wl = f_lwctg[ std::size_t( t ) * NL + v_link[ i ].lab ];
+    const PQFun & Wl = label_ctg( t , v_link[ i ].lab );
     double a , b;
     const double m = Wl.empty() ? TUEDPINF
                                 : min_sum( v_F[ i ] , Wl , lwlev , a , b );
@@ -662,6 +678,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    if( drop ) {
     ++f_stats.bounded;
+    ++f_stats.bounded_at[ t ];
     pool_give( f_scratch , v_F[ i ] );
     continue;
     }
@@ -694,14 +711,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // overlap [see prune_states()]. This keeps the states few when the domains
  // are narrow and shifted with respect to each other, as with moves at the
  // full ramp and a stable output that does not change.
- // the run-wide cache of label_dominates(), which only depends on the two
+ // the run-wide cache of label_dominance(), which only depends on the two
  // labels, kept from a run to the next one unless the labels change
- if( NL <= 4096 ) {
-  if( m_ldom_g.size() != std::size_t( NL ) * NL )
-   m_ldom_g.assign( std::size_t( NL ) * NL , -1 );
-  }
- else
-  m_ldom_g.clear();
+ auto * gc = label_dom_cache( m_ldom_g , NL );
  const auto count_kept = [ & ]( Index t , const std::vector< PQFun > & v_F ) {
   f_stats.kept += v_F.size();
   f_stats.peak = std::max( f_stats.peak ,
@@ -710,14 +722,28 @@ void ThermalUnitExtDPSolver::run_DP( void )
    f_stats.pieces_at[ t ] += F.size();
   f_stats.pieces += f_stats.pieces_at[ t ];
   };
- // the lists of instant t are kept until the backward pass, with the
- // capacity of all the states built there, most of which the pruning
- // removes: they are given the size of the states kept
+ // the lists of instant t are kept until the backward pass, but they are
+ // built in the buffers m_new_*, with the capacity of all the states built
+ // there, most of which the pruning removes: the states kept are moved to
+ // the lists that instant t had in the last run, emptied at the reset with
+ // their capacity, which grow only if they are short, and the buffers go
+ // back to m_new_* for the next instant; at t = 0, built in place, the
+ // lists are given the size of the states kept
+ const auto fit1 = []( auto & list , auto & buf , Index t ) {
+  if( t == 0 ) {
+   list.shrink_to_fit();
+   return;
+   }
+  buf.assign( std::make_move_iterator( list.begin() ) ,
+              std::make_move_iterator( list.end() ) );
+  list.swap( buf );
+  buf.clear();
+  };
  const auto fit = [ & ]( Index t ) {
-  f_F   [ t ].shrink_to_fit();
-  f_tau [ t ].shrink_to_fit();
-  f_on  [ t ].shrink_to_fit();
-  f_link[ t ].shrink_to_fit();
+  fit1( f_F   [ t ] , m_new_F    , t );
+  fit1( f_tau [ t ] , m_new_tau  , t );
+  fit1( f_on  [ t ] , m_new_on   , t );
+  fit1( f_link[ t ] , m_new_link , t );
   };
  // once the instant t + 1 is done, the value functions of t are only read
  // by the backward pass, which only needs their DomArgmin if no reserve is
@@ -746,12 +772,37 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // whether label a dominates label b with no offset [see
  // label_dominance()], in the cache that prune_states() shares
  const auto ldom = [ & ]( Index a , Index b ) {
-  if( m_ldom_g.empty() )
+  if( ! gc )
    return( label_dominance( a , b ) == 1 );
-  signed char & d = m_ldom_g[ std::size_t( a ) * NL + b ];
+  signed char & d = ( *gc )[ std::size_t( a ) * NL + b ];
   if( d < 0 )
    d = static_cast< signed char >( label_dominance( a , b ) );
   return( d == 1 );
+  };
+ // at an instant with no removal within the slack, the value functions
+ // replaced by majorants within it with fewer pieces [see intDomPieces],
+ // the instant counting as one with a removal; a state so changed does not
+ // keep the order of its predecessor any more [see m_shrunk]
+ const double sig = dom_slack();
+ const auto majorize = [ & ]( std::vector< PQFun > & v_F ,
+                              std::vector< OnSlot > & v_on ,
+                              unsigned long long slack ) {
+  if( ( ! f_dom_pieces ) || ( ! ( sig > 0 ) ) || slack )
+   return;
+  unsigned long long cut = 0;
+  for( std::size_t i = 0 ; i < v_F.size() ; ++i )
+   if( const auto r = chord_majorant( v_F[ i ] , sig ) ) {
+    cut += r;
+    const auto vp = min_over( v_F[ i ] , - TUEDPINF , TUEDPINF );
+    v_on[ i ] = { vp.first , vp.second };
+    m_shrunk[ i ] = 1;
+    }
+  if( cut ) {
+   f_stats.cut_pieces += cut;
+   ++f_stats.slack_inst;
+   f_stats.slack_cost += sig;
+   f_majorized = true;
+   }
   };
  auto prune = [ & ]( Index t , std::vector< PQFun > & v_F ,
                      std::vector< Index > & v_tau ,
@@ -759,13 +810,15 @@ void ThermalUnitExtDPSolver::run_DP( void )
                      std::vector< OnLink > & v_link ) {
   m_shrunk.assign( v_F.size() , 0 );
   if( v_F.size() <= 1 ) {
+   majorize( v_F , v_on , 0 );
    std::swap( m_shrunk , m_shrunk_prev );
    return;
    }
-  // the incremental domination: a state reached by a move of window { 0 }
-  // out of a state at t - 1 whose domain it keeps is the value function of
-  // the latter plus a function that only depends on p and on the tag of the
-  // move. Hence two such states with the same tag, whose predecessors
+  // the incremental domination: a state reached by a move of window
+  // { delta } out of a state at t - 1 whose domain it keeps, shifted by
+  // delta, is the value function of the latter at p - delta plus a function
+  // that only depends on p and on the tag of the move. Hence two such
+  // states with the same tag and the same delta, whose predecessors
   // could be compared at t - 1 and were not trimmed there, compare as their
   // predecessors did at the end of the pruning at t - 1, i.e., neither
   // removes nor trims the other (a state is only restricted afterwards as
@@ -776,12 +829,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
   m_carried.assign( v_F.size() , 0 );
   for( std::size_t i = 0 ; t && ( i < v_F.size() ) ; ++i ) {
    const auto & lk = v_link[ i ];
-   if( ( lk.back == BAD ) || ( lk.win_up != 0 ) || ( lk.win_down != 0 ) ||
+   if( ( lk.back == BAD ) || ( lk.win_up != - lk.win_down ) ||
        m_shrunk_prev[ lk.back ] )
     continue;
    const PQFun & G = f_F[ t - 1 ][ lk.back ];
-   m_carried[ i ] = ( v_F[ i ].front().left == G.front().left ) &&
-                    ( v_F[ i ].back().right == G.back().right );
+   m_carried[ i ] = ( v_F[ i ].front().left == G.front().left + lk.win_up ) &&
+                    ( v_F[ i ].back().right == G.back().right + lk.win_up );
    }
   const std::size_t nc = m_carried.size();
   PruneCount cnt;
@@ -797,12 +850,13 @@ void ThermalUnitExtDPSolver::run_DP( void )
 		[ & ]( std::size_t i , std::pair< double , double > m ) {
 		 v_on[ i ] = { m.first , m.second };
 		 m_shrunk[ i ] = 1; } ,
-		m_prune , m_ldom_g.empty() ? nullptr : & m_ldom_g , NL ,
-		0.0 , label_offset( t ) , cnt ,
+		m_prune , gc , NL ,
+		0.0 , label_offset( t ) , dom_slack() , cnt ,
 		[ & ]( std::size_t j , std::size_t i ) {
 		 if( ( j >= nc ) || ( i >= nc ) || ( ! m_carried[ j ] ) ||
 		     ( ! m_carried[ i ] ) || m_shrunk[ i ] ||
-		     ( v_link[ j ].move != v_link[ i ].move ) )
+		     ( v_link[ j ].move != v_link[ i ].move ) ||
+		     ( v_link[ j ].win_up != v_link[ i ].win_up ) )
 		  return( false );
 		 const std::size_t pj = v_link[ j ].back;
 		 const std::size_t pi = v_link[ i ].back;
@@ -813,6 +867,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
   f_stats.dominated += cnt.dominated;
   f_stats.trimmed += cnt.trimmed;
   f_stats.split += cnt.split;
+  f_stats.slack += cnt.slack;
+  f_stats.slack_inst += ( cnt.slack > 0 );
+  f_stats.slack_cost += cnt.excess;
   const auto & keep = m_prune.keep;
   // compact in-place, preserving order
   std::size_t out = 0;
@@ -832,6 +889,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   v_on  .resize( out );
   v_link.resize( out );
   m_shrunk.resize( out );
+  majorize( v_F , v_on , cnt.slack );
   std::swap( m_shrunk , m_shrunk_prev );
   };
 
@@ -913,7 +971,8 @@ void ThermalUnitExtDPSolver::run_DP( void )
     on_moves( t , f_link[ t - 1 ][ i ].lab , m_moves );
     for( std::size_t k = 0 ; k < m_moves.size() ; ++k ) {
      const OnMove & mv = m_moves[ k ];
-     const OnLink lk{ mv.lab , i , 0 , mv.tag , mv.win_up , mv.win_down };
+     const OnLink lk{ mv.lab , Index( i ) , 0 , mv.tag , mv.win_up ,
+                     mv.win_down };
      const auto same = [ & ]( const OnLink & a ) {
       return( ( a.lab == lk.lab ) && ( a.move == lk.move ) &&
               ( a.win_up == lk.win_up ) && ( a.win_down == lk.win_down ) );
@@ -925,7 +984,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
        ++nh;
        }
      for( std::size_t k2 = 0 ; k2 < m_moves.size() ; ++k2 )
-      if( ( k2 != k ) && same( OnLink{ m_moves[ k2 ].lab , i , 0 ,
+      if( ( k2 != k ) && same( OnLink{ m_moves[ k2 ].lab , Index( i ) , 0 ,
                                        m_moves[ k2 ].tag ,
                                        m_moves[ k2 ].win_up ,
                                        m_moves[ k2 ].win_down } ) )
@@ -985,22 +1044,21 @@ void ThermalUnitExtDPSolver::run_DP( void )
     }
    }
   // when init_up_down_time >= min_up_time the min-up-time is already
-  // satisfied at t = 0, and the unit could equivalently have been shut
-  // down at the end of t = -1 (a pre-horizon decision, hence "free"
-  // within the horizon) and be off at t = 0. We must seed the OFF-side
-  // values accordingly, otherwise the DP misses any schedule that
-  // starts off and pays no cost: with high linear costs this is
-  // typically the cheapest option, and overlooking it makes f_best_cost
-  // too large (the on-only schedules are forced to pay f_t at t = 0).
+  // satisfied at t = 0, and the unit may shut down at t = 0, paying the
+  // shut-down cost c^sd_0 of that instant, and be off at t = 0: the
+  // OFF-side values are seeded accordingly, otherwise the DP misses every
+  // schedule that starts off (with high linear costs typically the
+  // cheapest one).
   //
-  // This "free pre-horizon shutdown" is forbidden, however, when the unit
+  // This shut-down at t = 0 is forbidden, however, when the unit
   // could not actually have shut down at the end of t = -1, i.e. when it is
   // still inside a start-up or a shut-down trajectory at t = 0:
   //  - START-UP: initial_power < min_power[0] (the unit is below minimum
-  //    power, ramping up) *and* an actual ramp-up limit is in force
-  //    (delta_ramp_up[0] < max_power[0]); ThermalUnitBlock then requires
-  //    initial_power + delta_ramp_up[0] >= min_power[0] (RampUpConstraints)
-  //    and the MILP keeps the unit on until it reaches min power.
+  //    power, ramping up) *and* the Block has ramp-up limits (has_ramp_up,
+  //    i.e., DeltaRampUp is not empty), as in rollout(); ThermalUnitBlock
+  //    then requires initial_power + delta_ramp_up[0] >= min_power[0]
+  //    (RampUpConstraints), and the MILP keeps the unit on until it reaches
+  //    min power.
   //  - SHUT-DOWN: initial_power > shut_down_limit[0] (the last on-power was
   //    above the shut-down cap, whether or not a ramp-down limit is in
   //    force), so the unit must stay on and reach the cap before it can be
@@ -1034,8 +1092,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
   bool can_restart_t0 = ( Index( - init_up_down_time ) >= mdt ) &&
                         ( e0 != NO_LABEL );
   if( can_restart_t0 && ( ! fixed_off( 0 ) ) ) {
-   // F^1_0(p) = f_0(p) + SUC[0] on [P, min(Pbar, SU)]: the restart arc
-   // pays the start-up cost and constrains p by the start-up ramp limit
+   // F^1_0(p) = f_0(p) + SUC[0] + kappa_{s(-tau_0)} on [P, min(Pbar, SU)]:
+   // the restart arc pays the start-up cost and the tier of the time off,
+   // and constrains p by the start-up ramp limit
    double lo = min_power[ 0 ];
    double hi = std::min( max_power[ 0 ] , bound_on[ 0 ] );
    start_labels( 0 , e0 , m_start_labs );
@@ -1105,6 +1164,14 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // ----------------------------------------------------- main loop: t >=1 -
  for( Index t = 1 ; t < n ; ++t ) {
 
+  // the slice of t, which held that of t - 2
+  std::fill( c_off_ready.begin() + rdy( t ) ,
+             c_off_ready.begin() + rdy( t ) + RE , TUEDPINF );
+  std::fill( f_ready_pred.begin() + rdy( t ) ,
+             f_ready_pred.begin() + rdy( t ) + RE , -1 );
+  std::fill( f_ready_lab.begin() + rdy( t ) ,
+             f_ready_lab.begin() + rdy( t ) + RE , 0 );
+
   // -- OFF-side updates ------------------------------------------------ //
   // c_off_any[t] : min of (stay off from t-1) and (just shut down at end
   // of t-1, whatever the label). The freshly-shutdown path uses
@@ -1146,7 +1213,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   // for the longer runs too
   const auto relax_ready = [ & ]( Index l , Index e , double v , int h ,
                                   Index eh ) {
-   const Index k = t * RE + l * E + e;
+   const Index k = rdy( t ) + l * E + e;
    if( v < c_off_ready[ k ] ) {
     c_off_ready [ k ] = v;
     f_ready_pred[ k ] = h;
@@ -1157,9 +1224,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
   //  - if init_up_down_time <= 0, the off run includes the |init| pre-
   //    horizon instants plus the in-horizon ones up to and including t,
   //    i.e. -init_ud + t + 1 instants;
-  //  - if init_up_down_time > 0 but >= mut, the unit could have shut
-  //    down at end of t = -1 (a free pre-horizon decision since mut is
-  //    already satisfied), so the in-horizon off run is t + 1 instants.
+  //  - if init_up_down_time > 0 but >= mut, the unit can shut down at
+  //    t = 0 (mut is already satisfied, and the shut-down pays c^sd_0), so
+  //    the in-horizon off run is t + 1 instants.
   // It spans the off instants [ 0 , t ] directly, so it must be checked
   // against the fixed-ON instants (which the per-instant kill below cannot
   // intercept)
@@ -1207,7 +1274,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
    bool has_ie = false;
    double young = TUEDPINF;
    for( Index l = 0 ; l < Lr ; ++l ) {
-    const Index k = ( t - 1 ) * RE + l * E + e;
+    const Index k = rdy( t - 1 ) + l * E + e;
     if( c_off_ready[ k ] >= young )
      continue;
     young = c_off_ready[ k ];
@@ -1224,8 +1291,8 @@ void ThermalUnitExtDPSolver::run_DP( void )
    c_off_any [ t ] = TUEDPINF;   // states (the "stay off" paths through t
    f_any_pred[ t ] = -1;         // die here, the arcs jumping over t have
    for( Index e = 0 ; e < RE ; ++e ) {  // been checked above)
-    c_off_ready [ t * RE + e ] = TUEDPINF;
-    f_ready_pred[ t * RE + e ] = -1;
+    c_off_ready [ rdy( t ) + e ] = TUEDPINF;
+    f_ready_pred[ rdy( t ) + e ] = -1;
     }
    }
 
@@ -1258,7 +1325,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
     double c = TUEDPINF;
     Index lc = 0;
     for( Index l = 0 ; l < Lr ; ++l ) {
-     double v = c_off_ready[ ( t - 1 ) * RE + l * E + e ];
+     double v = c_off_ready[ rdy( t - 1 ) + l * E + e ];
      if( v >= TUEDPINF )
       continue;
      if( ! su_layer_cost.empty() )
@@ -1298,7 +1365,11 @@ void ThermalUnitExtDPSolver::run_DP( void )
     m_new_F   .push_back( std::move( F ) );
     m_new_tau .push_back( 1 );
     m_new_on  .push_back( { v , p } );
-    m_new_link.push_back( { lab , BAD , rs_off[ lab ] , -1 , 0.0 , 0.0 } );
+    // the link keeps the shut-down that the off-state comes from, and its
+    // label, for the backward pass
+    const Index k = rdy( t - 1 ) + rs_off[ lab ];
+    m_new_link.push_back( { lab , BAD , f_ready_lab[ k ] , -1 , 0.0 , 0.0 ,
+                            f_ready_pred[ k ] } );
     }
    }
 
@@ -1333,7 +1404,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
     m_new_F   .push_back( std::move( F ) );
     m_new_tau .push_back( f_tau[ t - 1 ][ i ] + 1 );
     m_new_on  .push_back( { v , p } );
-    m_new_link.push_back( { mv.lab , i , 0 , mv.tag ,
+    m_new_link.push_back( { mv.lab , Index( i ) , 0 , mv.tag ,
                             mv.win_up , mv.win_down } );
     }
    }
@@ -1343,12 +1414,12 @@ void ThermalUnitExtDPSolver::run_DP( void )
   off_ub( t );
   bound( t , m_new_F , m_new_tau , m_new_on , m_new_link );
 
-  // hand the per-step lists over to f_F[t] (emptied at reset); the build
-  // buffers are left empty and regrow on the next step
-  f_F   [ t ] = std::move( m_new_F );
-  f_tau [ t ] = std::move( m_new_tau );
-  f_on  [ t ] = std::move( m_new_on );
-  f_link[ t ] = std::move( m_new_link );
+  // hand the build buffers over to f_F[t] (emptied at reset), whose lists
+  // take their place until fit()
+  f_F   [ t ].swap( m_new_F );
+  f_tau [ t ].swap( m_new_tau );
+  f_on  [ t ].swap( m_new_on );
+  f_link[ t ].swap( m_new_link );
 
   // v_shutdown[t] is meaningful only if there is at least one more
   // instant in the horizon after t, since an in-horizon off period
@@ -1387,12 +1458,18 @@ void ThermalUnitExtDPSolver::run_DP( void )
  f_best_cost = std::min( best_on , best_off );
 
  // the bounding has cut every schedule as good as the incumbent, which only
- // the rounding can do: the incumbent is the solution [see Incumbent]
+ // the rounding and the domination within dblDomEps can do: the incumbent is
+ // the solution [see Incumbent]
  f_inc.used = ( f_inc.kind != Incumbent::eNone ) &&
               ( ( f_best_cost >= TUEDPINF ) ||
                 ( f_best_cost > f_ub + ub_tol( f_ub ) ) );
  if( f_inc.used )
   f_best_cost = f_ub;
+ // the cutoff has cut every schedule as good as it, and the optimum is not
+ // below it: the best schedule found, if any, is the solution
+ f_cut_off = ( cut < TUEDPINF ) &&
+             ( ( f_best_cost >= TUEDPINF ) ||
+               ( f_best_cost > cut + ub_tol( cut ) ) );
 
  // the reactive power and the design decision [see design_value()]
  f_best_cost = design_value( f_best_cost );
@@ -1402,6 +1479,199 @@ void ThermalUnitExtDPSolver::run_DP( void )
  stage = dp_OK;
 
  }  // end( ThermalUnitExtDPSolver::run_DP )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitExtDPSolver::rollout( std::vector< double > & rP ,
+                                      std::vector< bool > & rU ,
+                                      std::vector< Index > & rL ,
+                                      std::vector< int > & rM ) const
+{
+ const Index n = time_horizon;
+ if( ( n == 0 ) || f_wctg.empty() || ( f_wctg_off.size() != n ) )
+  return( false );
+ const Index mut = std::max( min_up_time , Index( 1 ) );
+ const Index mdt = std::max( min_down_time , Index( 1 ) );
+ const Index E = std::max( off_labels() , Index( 1 ) );
+ const bool lw = has_labels() && ( ! f_lwidx.empty() );
+ const auto can_on = [ & ]( Index t ) {
+  return( ( ! ( f_has_fixings && ( nxt_off[ t ] == t ) ) ) &&
+          ( min_power[ t ] <= max_power[ t ] + 1e-12 ) );
+  };
+ const auto can_off = [ & ]( Index t ) {
+  return( ! ( f_has_fixings && ( nxt_on[ t ] == t ) ) );
+  };
+ // the cost-to-go of the label of the on-state at t, or W^on_t
+ const auto won = [ & ]( Index t , Index lab ) -> const PQFun & {
+  if( lw ) {
+   const PQFun & Wl = label_ctg( t , lab );
+   if( ! Wl.empty() )
+    return( Wl );
+   }
+  return( f_wctg[ t ] );
+  };
+ rP.assign( n , 0.0 );
+ rU.assign( n , false );
+ rL.assign( n , 0 );
+ rM.assign( n , -1 );
+ bool on = ( init_up_down_time > 0 );
+ Index run = Index( std::abs( init_up_down_time ) );  // instants on, or off
+ double p = initial_power;
+ Index lab = init_label();                  // the on-label at t - 1
+ Index e = shut_label( 0 , lab );           // the off-label entering t
+ std::vector< OnMove > mv;
+ std::vector< std::pair< Index , std::pair< double , double > > > ls;
+ PQFun F;
+ // the least cost of the instant t on [ lo , hi ], plus c and W
+ const auto best = [ & ]( Index t , double lo , double hi , double c ,
+                          const PQFun & W , double & q ) {
+  if( W.empty() )
+   return( TUEDPINF );
+  lo = std::max( { lo , double( min_power[ t ] ) , W.front().left } );
+  hi = std::min( { hi , double( max_power[ t ] ) , W.back().right } );
+  if( lo > hi + 1e-12 )
+   return( TUEDPINF );
+  hi = std::max( lo , hi );
+  F.assign( 1 , { quad_term[ t ] , linear_term[ t ] , const_term[ t ] +
+                  reactive_delta[ t ] + c , lo , hi } );
+  add_pwq( F , W );
+  const auto vp = min_over( F , lo , hi );
+  q = std::min( hi , std::max( lo , vp.second ) );
+  return( vp.first );
+  };
+ for( Index t = 0 ; t < n ; ++t ) {
+  // on at t: the best move out of the on-state, or the best restart,
+  // the cost of the instant plus the cost-to-go of the label it lands in
+  double von = TUEDPINF , q = 0;
+  Index nlab = 0;
+  int tag = -1;
+  if( can_on( t ) && ( on || ( run >= mdt ) ) ) {
+   if( on ) {
+    mv.clear();
+    on_moves( t , lab , mv );
+    for( const auto & m : mv ) {
+     double qq;
+     const double v = best( t , std::max( p - m.win_down , m.lo ) ,
+                            std::min( p + m.win_up , m.hi ) , m.cost ,
+                            won( t , m.lab ) , qq );
+     if( v < von ) {
+      von = v;
+      q = qq;
+      nlab = m.lab;
+      tag = m.tag;
+      }
+     }
+    }
+   else
+    if( e != NO_LABEL ) {
+     double su = startup_costs.empty() ? 0.0 : startup_costs[ t ];
+     if( ! su_layer_cost.empty() )
+      su += su_tier( run );
+     start_labels( t , e , ls );
+     for( const auto & [ l0 , rng ] : ls ) {
+      double qq;
+      const double v = best( t , rng.first ,
+                             std::min( rng.second , double( bound_on[ t ] ) ) ,
+                             su , won( t , l0 ) , qq );
+      if( v < von ) {
+       von = v;
+       q = qq;
+       nlab = l0;
+       tag = -1;
+       }
+      }
+     }
+   }
+  // off at t: a shut-down if the run is long enough, the output low
+  // enough and the label allows it, then off at least up to the end of the
+  // minimum down time
+  double voff = TUEDPINF;
+  Index ne = e;
+  if( on )
+   ne = ( t == 0 ) ? shut_label( 0 , lab ) : shut_label( t - 1 , lab );
+  // off at 0 after being on, also not if a start-up is in progress there
+  // [see run_DP()]
+  const bool sup = ( t == 0 ) && on && has_ramp_up &&
+                   ( initial_power < min_power[ 0 ] - 1e-9 );
+  if( can_off( t ) && ( ne != NO_LABEL ) && ( ! sup ) &&
+      ( ( ! on ) || ( ( run >= mut ) && ( p <= bound_down[ t ] + 1e-9 ) ) ) ) {
+   const Index len = on ? 1 : run + 1;
+   const Index k = std::min( t + ( len < mdt ? mdt - len : 0 ) , n - 1 );
+   // off up to k, which no instant fixed on may be in
+   voff = ( f_has_fixings && ( nxt_on[ t ] <= k ) ) ? TUEDPINF
+                                                   : f_wctg_off[ k ];
+   if( lw && ( k == t ) && ( f_lwctg_off.size() == std::size_t( n ) * E ) )
+    voff = std::max( voff , f_lwctg_off[ std::size_t( t ) * E + ne ] );
+   if( ( t == n - 1 ) && ( voff < TUEDPINF ) )
+    voff = 0;                       // the end of the horizon closes it
+   if( on && ( ! shutdown_costs.empty() ) )
+    voff += shutdown_costs[ t ];
+   }
+  // a run that cannot end yet stays on, and the same for an off run
+  if( on && ( run < mut ) )
+   voff = TUEDPINF;
+  if( ( von >= TUEDPINF ) && ( voff >= TUEDPINF ) )
+   return( false );
+  if( von <= voff ) {
+   run = on ? run + 1 : 1;
+   on = true;
+   p = q;
+   lab = nlab;
+   rU[ t ] = true;
+   rP[ t ] = q;
+   rL[ t ] = nlab;
+   rM[ t ] = tag;
+   }
+  else {
+   run = on ? 1 : run + 1;
+   on = false;
+   p = 0;
+   e = idle_label( t , ne , 1 );
+   }
+  }
+ return( true );
+
+ }  // end( ThermalUnitExtDPSolver::rollout )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitExtDPSolver::schedule_cost(
+                                         const std::vector< double > & sP ,
+                                         const std::vector< bool > & sU ,
+                                         const std::vector< int > & sM ) const
+{
+ // the cost of the schedule at the current costs, with its optimal reserves
+ // at the current prices [see reserve_band()], the shut-down at 0 of a unit
+ // on before the horizon charged as run_DP() does
+ const Index n = time_horizon;
+ double v = 0;
+ bool on = init_up_down_time > 0;
+ long first = init_up_down_time;   // the first instant of the off run
+ for( Index t = 0 ; t < n ; ++t ) {
+  if( sU[ t ] ) {
+   const double p = sP[ t ];
+   v += ( quad_term[ t ] * p + linear_term[ t ] ) * p + const_term[ t ] +
+        reactive_delta[ t ] + tag_cost( t , sM[ t ] );
+   if( f_rewarded ) {
+    double pr , sr;
+    v += reserve_alloc_band( t , p , reserve_band( t , sP , sU ) , pr , sr );
+    }
+   if( ( ! on ) && ( ! startup_costs.empty() ) )
+    v += startup_costs[ t ];
+   if( ( ! on ) && ( ! su_layer_cost.empty() ) )
+    v += su_tier( Index( long( t ) - first ) );
+   }
+  else {
+   if( on && ( ! shutdown_costs.empty() ) )
+    v += shutdown_costs[ t ];
+   if( on )
+    first = long( t );
+   }
+  on = sU[ t ];
+  }
+ return( v );
+
+ }  // end( ThermalUnitExtDPSolver::schedule_cost )
 
 /*--------------------------------------------------------------------------*/
 /*------------------------ BUILDING THE SOLUTION ---------------------------*/
@@ -1432,8 +1702,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
 // When the horizon terminates *off* (best_off < best_on), the chain is
 // bootstrapped from f_any_pred[n-1] instead of an end-of-horizon on-state.
 
-void ThermalUnitExtDPSolver::build_solution( void )
+void ThermalUnitExtDPSolver::build_solution( std::size_t term )
 {
+ const bool alt = term != std::size_t( -1 );
  std::fill( P.begin() , P.end() , 0.0 );
  std::fill( U.begin() , U.end() , false );
  std::fill( U_lab.begin() , U_lab.end() , 0 );
@@ -1452,13 +1723,22 @@ void ThermalUnitExtDPSolver::build_solution( void )
   }
 
  const Index E = std::max( off_labels() , Index( 1 ) );
- const Index RE = std::max( Index( su_layer_cost.size() ) , Index( 1 ) ) * E;
 
  // the incumbent of the last schedule is that schedule, which is kept
- if( f_inc.used && ( f_inc.kind == Incumbent::ePrevious ) ) {
+ if( ( ! alt ) && f_inc.used && ( f_inc.kind == Incumbent::ePrevious ) ) {
   P = f_prev_P;
   U = f_prev_U;
   U_move = f_prev_move;
+  stage = sol_OK;
+  return;
+  }
+ if( ( ! alt ) && f_inc.used && ( f_inc.kind == Incumbent::eRollout ) ) {
+  P = f_roll_P;
+  U = f_roll_U;
+  for( Index t = 0 ; t < n ; ++t ) {
+   U_lab[ t ] = f_roll_L[ t ];
+   U_move[ t ] = f_roll_M[ t ];
+   }
   stage = sol_OK;
   return;
   }
@@ -1473,6 +1753,13 @@ void ThermalUnitExtDPSolver::build_solution( void )
    best_i = i;
    }
  double best_off = c_off_any[ n - 1 ];
+ if( alt ) {
+  best_i = term;
+  if( term == off_term() )
+   best_on = TUEDPINF;
+  else
+   best_off = TUEDPINF;
+  }
 
  // walk_on: steps one on-run back from (t, tau, p) reached through the link
  // lk, writing P[] / U[] as it goes, and returns the time at which the run
@@ -1486,7 +1773,7 @@ void ThermalUnitExtDPSolver::build_solution( void )
  // first predecessor step is the closing one; interior steps (acap = -1)
  // use max_power as usual.
  auto walk_on = [ & ]( Index t , Index tau , double p , OnLink lk ,
-                       double acap0 ) -> std::pair< Index , Index > {
+                       double acap0 ) -> std::pair< Index , OnLink > {
   double acap = acap0;
   while( true ) {
    P[ t ] = p;
@@ -1494,15 +1781,14 @@ void ThermalUnitExtDPSolver::build_solution( void )
    U_lab[ t ] = lk.lab;
    U_move[ t ] = lk.move;
    if( tau == 1 )
-    return( std::make_pair( t , lk.off ) );    // first instant of this on-run
+    return( std::make_pair( t , lk ) );        // first instant of this on-run
    if( t == 0 )
-    return( std::make_pair( Index( 0 ) , Index( 0 ) ) );         // hit initial
-								 // on state
-								 // (init > 0)
+    return( std::make_pair( Index( 0 ) , lk ) );  // hit initial on state
+                                                  // (init > 0)
    if( lk.back == BAD )
     // defensive: by the pruning invariants this never happens (a surviving
     // state at t was built from a then-surviving state at t-1)
-    return( std::make_pair( t , lk.off ) );
+    return( std::make_pair( t , lk ) );
    // recover the predecessor power. With no reserve this is Wuijts
    // eq. (16), the projection of the argmin of the predecessor onto the
    // window of the move; with reserve rewarded the transition minimised
@@ -1555,7 +1841,7 @@ void ThermalUnitExtDPSolver::build_solution( void )
   };
 
  // bootstrap the alternating on/off walk
- if( f_inc.used && ( f_inc.kind == Incumbent::eHold ) ) {
+ if( ( ! alt ) && f_inc.used && ( f_inc.kind == Incumbent::eHold ) ) {
   // the incumbent holds the output p of the state i of t to the end, by
   // the move that keeps it [see can_hold()]
   const Index t = f_inc.t;
@@ -1573,7 +1859,7 @@ void ThermalUnitExtDPSolver::build_solution( void )
   on_acap = -1.0;
   have_on = true;
   }
- else if( f_inc.used && ( f_inc.kind == Incumbent::eOff ) ) {
+ else if( ( ! alt ) && f_inc.used && ( f_inc.kind == Incumbent::eOff ) ) {
   // the incumbent is off from the instant t of the off-trail on
   const int h = f_any_pred[ f_inc.t ];
   if( h >= 0 )
@@ -1604,35 +1890,83 @@ void ThermalUnitExtDPSolver::build_solution( void )
  // horizon (t_start == 0) or an off-gap that was inherited from before
  // the horizon (f_ready_pred == -1)
  while( have_on ) {
-  const auto [ t_start , e ] = walk_on( on_t , on_tau , on_p , on_lk ,
-                                        on_acap );
+  const auto [ t_start , lk ] = walk_on( on_t , on_tau , on_p , on_lk ,
+                                         on_acap );
   have_on = false;
   if( t_start == 0 )
    break;
-  // the on-run started at t_start, so t_start - 1 was off and ready with
-  // layer and label e. Find the shutdown event that produced that ready
-  // state
-  const Index k = ( t_start - 1 ) * RE + e;
-  const int h = f_ready_pred[ k ];
+  // the on-run started at t_start, so t_start - 1 was off and ready: its
+  // link has the shutdown event that produced that ready state
+  const int h = lk.pred;
   if( h < 0 )
    // the ready came from the initial off trail (pre-horizon); no
    // earlier on-run exists, so backtracking is complete
    break;
   // jump to the shutdown event and continue the walk; this on-run closes with
   // a shut-down at h (off at h+1), so its closing period is capped.
-  at_shutdown( Index( h ) , f_ready_lab[ k ] );
+  at_shutdown( Index( h ) , lk.off );
   }
 
  // the schedule, as the DP has it (the unit built), for the bound of the
  // next run [see run_DP()]
- f_prev_P = P;
- f_prev_U = U;
- f_prev_move = U_move;
- f_prev_ok = true;
+ if( ! alt ) {
+  f_prev_P = P;
+  f_prev_U = U;
+  f_prev_move = U_move;
+  f_prev_ok = true;
+  }
 
  stage = sol_OK;
 
  }  // end( ThermalUnitExtDPSolver::build_solution )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitExtDPSolver::new_var_solution( void )
+{
+ std::lock_guard< Solver > guard( *this );
+
+ const Index n = time_horizon;
+ if( ( stage != sol_OK ) || ( ! f_solved ) || f_inc.used || has_design ||
+     f_cut_off || ( n == 0 ) || ( f_alt_sols >= f_max_sol ) )
+  return( false );
+
+ // the other final states, by their least value, the one of the optimal
+ // schedule excluded
+ if( f_alt_sols == 1 ) {
+  const auto & last = f_on[ n - 1 ];
+  std::size_t bi = last.size();
+  double bv = TUEDPINF;
+  for( std::size_t i = 0 ; i < last.size() ; ++i )
+   if( last[ i ].min_val < bv ) {
+    bv = last[ i ].min_val;
+    bi = i;
+    }
+  const bool off_best = c_off_any[ n - 1 ] < bv;
+  v_alt.clear();
+  for( std::size_t i = 0 ; i < last.size() ; ++i )
+   if( ( off_best || ( i != bi ) ) && ( last[ i ].min_val < TUEDPINF ) )
+    v_alt.push_back( i );
+  std::sort( v_alt.begin() , v_alt.end() ,
+             [ & ]( std::size_t a , std::size_t b ) {
+              return( last[ a ].min_val < last[ b ].min_val ); } );
+  if( ( ! off_best ) && ( c_off_any[ n - 1 ] < TUEDPINF ) )
+   v_alt.insert( std::upper_bound( v_alt.begin() , v_alt.end() ,
+                                   c_off_any[ n - 1 ] ,
+                                   [ & ]( double v , std::size_t a ) {
+                                    return( v < last[ a ].min_val ); } ) ,
+                 off_term() );
+  f_alt_next = 0;
+  }
+ if( f_alt_next >= v_alt.size() )
+  return( false );
+
+ build_solution( v_alt[ f_alt_next++ ] );
+ f_alt_val = design_value( schedule_cost( P , U , U_move ) );
+ ++f_alt_sols;
+ return( true );
+
+ }  // end( ThermalUnitExtDPSolver::new_var_solution )
 
 /*--------------------------------------------------------------------------*/
 /*-------------- End File ThermalUnitExtDPSolver.cpp -----------------------*/

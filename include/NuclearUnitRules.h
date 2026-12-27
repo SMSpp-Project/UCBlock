@@ -296,16 +296,13 @@
  * representation and these solvers have the same optimal value there too.
  * As for the fixings, the fixed Variable of the commitment and of the design
  * are honored as in the dynamic program of the thermal unit, while those of
- * \f$ m_t \f$ and \f$ d_t \f$, and \f$ \delta_t \f$ fixed to 0, are honored
- * by generating only the moves that agree with them. A \f$ \delta_t \f$
- * fixed to 1, and a fixed \f$ \delta'_t \f$, \f$ \delta''_t \f$,
- * \f$ s^M_t \f$, \f$ e_t \f$ or \f$ b^k_t \f$ (save the fixings to 0 at
- * \f$ t = 0 \f$ of a unit off before the horizon), are instead refused
- * [see load_extra_fixings()], and so is a fixed \f$ h_t \f$ or \f$ s^-_t
- * \f$ (the deep decrease done in a downward modulation and its start) [see
- * reads_group()]: the labels do not read the latter, and in the rows the
- * former is the cost and the count of a deep decrease at \f$ t \f$
- * whatever the unit does there, which is not a move of this program. The
+ * \f$ m_t \f$, \f$ d_t \f$ and \f$ \delta_t \f$ are honored by generating
+ * only the moves that agree with them. A fixed \f$ \delta'_t \f$,
+ * \f$ \delta''_t \f$, \f$ s^M_t \f$, \f$ e_t \f$ or \f$ b^k_t \f$ (save
+ * the fixings to 0 at \f$ t = 0 \f$ of a unit off before the horizon) is
+ * instead refused [see load_extra_fixings()], and so is a fixed \f$ h_t \f$
+ * or \f$ s^-_t \f$ (the deep decrease done in a downward modulation and its
+ * start) [see reads_group()], which the labels do not read. The
  * spinning reserves, the reactive power and the design variable are
  * handled as for a thermal unit; in particular, the ramp terms of the
  * reserve band are those of the ramps of the step also at a stable instant,
@@ -403,13 +400,24 @@ class NuclearUnitRules : public Algo
  void get_var_solution( Configuration * solc ) override;
 
 /*--------------------------------------------------------------------------*/
- /// packs the schedule, the modulation included, into a Solution
- /** Returns a NuclearUnitBlockSolution, i.e., what Algo::get_Solution()
-  * returns plus the modulation, downward and deep-decrease indicators of
-  * the optimal schedule. */
+ /// the Solution of the schedule, read from the Block
+ /** Writes the schedule into the Variable of the Block [see
+  * get_var_solution()], which derives the other Variable of the rules
+  * from it [see NuclearUnitBlock::set_solution()], and returns the
+  * Solution the Block gives of them [see Solver::get_Solution()]: the
+  * NuclearUnitBlockSolution then has the shape of those of the Block,
+  * with every Variable of the rules the latter saves [see
+  * NuclearUnitBlockSolution::read()], and the two can be summed. */
 
  [[nodiscard]] Solution * get_Solution( Configuration * solc = nullptr )
   override;
+
+/*--------------------------------------------------------------------------*/
+ /// the Solution goes through the Variable of the Block [see get_Solution()]
+
+ [[nodiscard]] bool is_get_Solution_physical( void ) const override {
+  return( false );
+  }
 
 /*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED PART OF THE CLASS -------------------------*/
@@ -463,17 +471,16 @@ class NuclearUnitRules : public Algo
   * with which the NuclearUnitBlock encodes the initial conditions (the
   * instants \f$ t < \tau^M - \tau^M_0 \f$, and those before the first free
   * commitment of a unit initially off) are read like any other, the label
-  * forbidding those moves anyway. A modulation or a direction fixed to 1 at
-  * \f$ t \f$ forces the unit on at \f$ t \f$ and forbids a start-up
-  * there. A deep decrease fixed to 1 is refused with std::logic_error,
-  * since in the rows it is a cost and a count at \f$ t \f$ whatever the
-  * unit does there (no row bounds \f$ \delta_t \f$ from above, save (32)
-  * of the tight rules), while the DP would keep only the moves that are
-  * deep decreases, a stricter problem. A fixed value that is neither 0 nor
-  * 1 throws. A fixed Variable that the labels do not read, i.e.,
-  * \f$ \delta'_t \f$, \f$ \delta''_t \f$, \f$ s^M_t \f$, \f$ e_t \f$ or
-  * \f$ b^k_t \f$, is refused with std::logic_error as well, save the
-  * fixings to 0 at \f$ t = 0 \f$ of a unit off before the horizon. */
+  * forbidding those moves anyway. A modulation, a direction or a deep
+  * decrease fixed to 1 at \f$ t \f$ forces the unit on at \f$ t \f$ and
+  * forbids a start-up there; a deep decrease fixed to 1 keeps only the
+  * moves that are deep decreases, which is what the rows say, (70) and
+  * (69) bounding \f$ \delta_t \f$ by the move in every formulation. A
+  * fixed value that is neither 0 nor 1 throws. A fixed Variable that the
+  * labels do not read, i.e., \f$ \delta'_t \f$, \f$ \delta''_t \f$,
+  * \f$ s^M_t \f$, \f$ e_t \f$ or \f$ b^k_t \f$, is refused with
+  * std::logic_error as well, save the fixings to 0 at \f$ t = 0 \f$ of a
+  * unit off before the horizon. */
  void load_extra_fixings( void ) override;
 
  /// a Variable of the rules fixed to 1 at \p t [see load_extra_fixings()]

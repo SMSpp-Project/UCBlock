@@ -101,6 +101,12 @@ class NuclearRules
  /// follow them, compare powers (MW)
  static constexpr double Eps = 1e-9;
 
+ /// true if a downward step of at most \p rd may be a deep decrease of
+ /// gradient \p grad, i.e., if \p rd exceeds \p grad by more than Eps
+ static bool may_be_deep( double rd , double grad ) {
+  return( grad + Eps < rd );
+  }
+
  /// the bits of the tag of a move [see on_moves()]: a modulation step
  static constexpr int TagStep = 1;
  static constexpr int TagDown = 2;   ///< a downward step
@@ -154,8 +160,9 @@ class NuclearRules
   }
 
  /// changes the modulation ramps to \p up and \p down, which the labels,
- /// their sizes and their dominations do not depend on: only the windows
- /// of the stable moves change, and whether one may be a deep decrease
+ /// their sizes and their dominations do not depend on: the windows of the
+ /// stable moves change, and whether one may be a deep decrease, hence the
+ /// canonical form of a label [see canon()], which reads the latter
  void set_mod_ramps( const std::vector< double > & up ,
                      const std::vector< double > & down ) {
   mod_ramp_up = up;
@@ -169,8 +176,53 @@ class NuclearRules
   * bands), hence a modulation has at most \f$ \lfloor W / r \rfloor + 1
   * \f$ steps, \f$ W \f$ being the widest band and \f$ r \f$ the
   * smallest ramp: a longer \f$ L^M \f$ cannot bind, and the labels need
-  * not count the steps, which then stay at 1. */
+  * not count the steps, which then stay at 1. The bands and the range of
+  * the output include the initial output [see init_output], which may
+  * be outside \f$ [ P^{mn}_t , P^{mx}_t ] \f$. */
  bool len_binds( void ) const { return( f_len_binds ); }
+
+ /// whether \f$ L^M \f$ may bind with the initial output \p p0 (negative
+ /// if the unit is off before the horizon), out of the bounds \p pmin,
+ /// \p pmax (indexed by the instant) and the ramps \p ru, \p rd, the other
+ /// data being these [see len_binds()]
+ template< class V1 , class V2 , class V3 , class V4 >
+ bool len_binds_for( double p0 , const V1 & pmin , const V2 & pmax ,
+                     const V3 & ru , const V4 & rd ) const {
+  if( ( std::max( mod_length , Index( 1 ) ) <= 1 ) || ru.empty() ||
+      rd.empty() )
+   return( true );
+  double W = 0 , r = inf;
+  // without bands a monotone sequence of full ramps may go from the highest
+  // maximum power to the lowest minimum power, whatever instants they are of
+  double hmax = 0 , lmin = inf;
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   hmax = std::max( hmax , double( pmax[ t ] ) );
+   lmin = std::min( lmin , double( pmin[ t ] ) );
+   }
+  // the first modulation may start from the initial output, which may lie
+  // outside the bounds of every instant (and the band it is in widens)
+  if( p0 >= 0 ) {
+   hmax = std::max( hmax , p0 );
+   lmin = std::min( lmin , p0 );
+   if( bands.size() >= 2 ) {
+    const Index b = band_of( p0 );
+    W = ( b == 0 ) ? bands[ 0 ] - p0 :
+        ( ( b == 2 ) ? p0 - bands[ 1 ] : 0.0 );
+    }
+   }
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   const double lo = pmin[ t ] , hi = pmax[ t ];
+   if( bands.size() < 2 )
+    W = std::max( W , hmax - lmin );
+   else
+    W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
+                    hi - bands[ 1 ] } );
+   r = std::min( { r , double( ru[ t ] ) , double( rd[ t ] ) } );
+   }
+  return( ! ( ( r > 0 ) && ( r < inf ) &&
+              ( double( std::max( mod_length , Index( 1 ) ) ) >=
+                std::floor( W / r * ( 1 + Eps ) ) + 1 ) ) );
+  }
 
  /// the \f$ L^M \f$ of the labels: mod_length, or 2 if it cannot bind
  Index max_mod_length( void ) const { return( f_max_mod_length ); }
@@ -215,10 +267,14 @@ class NuclearRules
  /// the band the output p belongs to, the lowest one at a breakpoint, 0 if
  /// the output is not banded (the bands are numbered 0, 1, 2 here and
  /// 1, 2, 3 in NuclearUnitBlock)
- Index band_of( double p ) const {
-  if( bands.empty() )
+ Index band_of( double p ) const { return( band_of( bands , p ) ); }
+
+ /// the band the output p belongs to with the breakpoints \p b [see the
+ /// method above]
+ static Index band_of( const std::vector< double > & b , double p ) {
+  if( b.size() < 2 )
    return( 0 );
-  return( ( p <= bands[ 0 ] ) ? 0 : ( ( p <= bands[ 1 ] ) ? 1 : 2 ) );
+  return( ( p <= b[ 0 ] ) ? 0 : ( ( p <= b[ 1 ] ) ? 1 : 2 ) );
   }
 
  /// the day of the time instant t
@@ -633,9 +689,8 @@ class NuclearRules
   * the ramps of the step
   * \f$ t - 1 \to t \f$, the full ramps of a modulation step and the ones
   * the window of a stable instant is intersected with. The fixed Variable
-  * of the rules [see fix_mod] admit only the moves that agree with them; a
-  * deep decrease is never fixed to 1, the users of the rules refusing that
-  * fixing [see NuclearUnitRules::load_extra_fixings()]. */
+  * of the rules [see fix_mod] admit only the moves that agree with them,
+  * a deep decrease fixed to 1 only the deep part of a split move. */
 
  template< class MV >
  void on_moves( Index t , Index lab , double ru , double rd ,
@@ -662,11 +717,12 @@ class NuclearRules
   // a fixed Variable of the operating rules admits only the moves that agree
   // with it: the bit TagStep of the tag of a move says that it is a
   // modulation step, TagDown that it goes downwards and TagDeep that it is a
-  // deep decrease, which can only be fixed to 0
+  // deep decrease
   auto agree = [ & ]( const std::vector< signed char > & f , bool what ) {
    return( f.empty() || ( f[ t ] < 0 ) || ( ( f[ t ] > 0 ) == what ) );
    };
   const bool yes_deep = agree( fix_deep , true );
+  const bool no_deep = agree( fix_deep , false );
 
   // the range of the output in each band: the bands only exist if the two
   // breakpoints are there, otherwise there is the one range of everything
@@ -686,7 +742,11 @@ class NuclearRules
   // least the gradient to at most the threshold, as in the rows (29)-(31)
   // and (70) of NuclearUnitBlock: a move on its boundary (a range reduced
   // to the threshold, a decrease equal to the gradient) is counted or not,
-  // whichever is cheaper
+  // whichever is cheaper. The other two parts of the split are the whole
+  // window landing at least at the threshold and a decrease of at most the
+  // gradient landing at most at it, whose union is that of the decreases
+  // to at least the threshold and of those of at most the gradient, and
+  // which overlap at the threshold only
   auto emit = [ & ]( Label to , double w_up , double w_dn , int tag ,
                      double lo , double hi ) {
    if( newday )
@@ -701,9 +761,10 @@ class NuclearRules
    if( ( ! agree( fix_mod , tag & TagStep ) ) ||
        ( ! agree( fix_down , tag & TagDown ) ) )
     return;
-   if( ( ! deep ) || deep_had || ( w_dn <= deep_grad[ t ] + Eps ) ) {
-    mv.push_back( { on_code( to ) , w_up , w_dn , tcost( tag ) , lo , hi ,
-                    tag } );
+   if( ( ! deep ) || deep_had || ( ! may_be_deep( w_dn , deep_grad[ t ] ) ) ) {
+    if( no_deep )
+     mv.push_back( { on_code( to ) , w_up , w_dn , tcost( tag ) , lo , hi ,
+                     tag } );
     return;
     }
    const double cost = tcost( tag );
@@ -722,13 +783,15 @@ class NuclearRules
     mv.push_back( { on_code( td ) , wu_deep , w_dn , tcost( tag | TagDeep ) ,
                     lo , std::min( hi , th ) , tag | TagDeep } );
     }
-   // the same decrease to at least the threshold
-   mv.push_back( { on_code( to ) , wu_deep , w_dn , cost ,
-                   std::max( lo , th ) , hi , tag } );
-   // a decrease of at most the gradient (or an increase)
+   if( ! no_deep )
+    return;
+   // the whole window to at least the threshold
+   mv.push_back( { on_code( to ) , w_up , w_dn , cost , std::max( lo , th ) ,
+                   hi , tag } );
+   // a decrease of at most the gradient (or an increase) to at most it
    if( w_up >= - dg - Eps )
     mv.push_back( { on_code( to ) , w_up , std::min( w_dn , dg ) , cost ,
-                    lo , hi , tag } );
+                    lo , std::min( hi , th ) , tag } );
    };
 
   const bool can_count = ( mod_per_day < 0 ) ||
@@ -814,13 +877,12 @@ class NuclearRules
 
 /*--------------------------------------------------------------------------*/
  /// true if a Variable of the operating rules is fixed to 1 at t, which
- /// needs the unit on at t and not starting up at t (a deep decrease is
- /// never fixed to 1 [see on_moves()])
+ /// needs the unit on at t and not starting up at t
  bool on_forced( Index t ) const {
   auto one = [ t ]( const std::vector< signed char > & f ) {
    return( ( ! f.empty() ) && ( f[ t ] == 1 ) );
    };
-  return( one( fix_mod ) || one( fix_down ) );
+  return( one( fix_mod ) || one( fix_down ) || one( fix_deep ) );
   }
 
 /** @} ---------------------------------------------------------------------*/
@@ -865,12 +927,17 @@ class NuclearRules
  /// the value of an infinite power, that of the user of the rules
  double inf = std::numeric_limits< double >::infinity();
 
+ /// the output at instant -1 of a unit on before the horizon, from which
+ /// its first modulation may start [see len_binds()]; negative if the unit
+ /// is off before the horizon
+ double init_output{ -1 };
+
  /// the fixed Variable \f$ m_t \f$, \f$ d_t \f$ and \f$ \delta_t \f$ of the
  /// operating rules: -1 where free, 0 or 1 where fixed, empty if none of
  /// them is fixed
  std::vector< signed char > fix_mod;
  std::vector< signed char > fix_down;  ///< as fix_mod, for \f$ d_t \f$
- /// the same, for \f$ \delta_t \f$, which is only ever fixed to 0
+ /// the same, for \f$ \delta_t \f$
  std::vector< signed char > fix_deep;
 
 /** @} ---------------------------------------------------------------------*/
@@ -914,13 +981,12 @@ class NuclearRules
  /// whether the window of a stable instant reaches a deep decrease
  /// somewhere: its decrease is at most the modulation ramp down, and one
  /// exactly equal to the gradient is not split [see on_moves()]; a fixing
- /// can only remove the deep decreases, a deep decrease fixed to 1 being
- /// refused
+ /// cannot add a deep decrease
  void set_stable_deep( void ) {
   f_stable_deep = false;
   if( ! deep_thr.empty() )
    for( Index t = 0 ; t < time_horizon ; ++t )
-    if( mod_ramp_down[ t ] > deep_grad[ t ] + Eps ) {
+    if( may_be_deep( mod_ramp_down[ t ] , deep_grad[ t ] ) ) {
      f_stable_deep = true;
      break;
      }
@@ -932,33 +998,8 @@ class NuclearRules
  template< class V1 , class V2 , class V3 , class V4 >
  void set_len_binds( const V1 & pmin , const V2 & pmax , const V3 & ru ,
                      const V4 & rd ) {
-  f_len_binds = true;
-  f_max_mod_length = std::max( mod_length , Index( 1 ) );
-  if( ( f_max_mod_length <= 1 ) || ru.empty() || rd.empty() )
-   return;
-  double W = 0 , r = inf;
-  // without bands a monotone sequence of full ramps may go from the highest
-  // maximum power to the lowest minimum power, whatever instants they are of
-  double hmax = 0 , lmin = inf;
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   hmax = std::max( hmax , double( pmax[ t ] ) );
-   lmin = std::min( lmin , double( pmin[ t ] ) );
-   }
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   const double lo = pmin[ t ] , hi = pmax[ t ];
-   if( bands.size() < 2 )
-    W = std::max( W , hmax - lmin );
-   else
-    W = std::max( { W , bands[ 0 ] - lo , bands[ 1 ] - bands[ 0 ] ,
-                    hi - bands[ 1 ] } );
-   r = std::min( { r , double( ru[ t ] ) , double( rd[ t ] ) } );
-   }
-  if( ( r > 0 ) && ( r < inf ) &&
-      ( double( f_max_mod_length ) >=
-        std::floor( W / r * ( 1 + Eps ) ) + 1 ) ) {
-   f_len_binds = false;
-   f_max_mod_length = 2;
-   }
+  f_len_binds = len_binds_for( init_output , pmin , pmax , ru , rd );
+  f_max_mod_length = f_len_binds ? std::max( mod_length , Index( 1 ) ) : 2;
   }
 
 /*-------------------------- PRIVATE FIELDS --------------------------------*/

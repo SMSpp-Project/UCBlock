@@ -64,20 +64,43 @@ template< class Algo >
 bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
 {
  // the minimum up and down times space the start-ups, which canon() uses
- // to tell when the counters of the start-ups can no longer bind; the base
- // processes the rest of the change
+ // to tell when the counters of the start-ups can no longer bind; the
+ // initial output, which the initial state says whether there is,
+ // decides whether L^M may bind [see NuclearRules::len_binds()], hence the
+ // moves and the size of the labels: if this changes everything is
+ // reloaded; the base processes the rest of the change
  if( auto tmod = memo_cast< ThermalUnitBlockMod * >( mod ) )
-  if( tmod->type() == ThermalUnitBlockMod::eSetInitUD ) {
+  if( ( tmod->type() == ThermalUnitBlockMod::eSetInitUD ) ||
+      ( tmod->type() == ThermalUnitBlockMod::eSetInitP ) ) {
    auto b = static_cast< NuclearUnitBlock * >( f_Block );
    f_rules.min_up = b->get_min_up_time();
    f_rules.min_down = b->get_min_down_time();
+   // the bounds of rules_of(), read in place: L^M binds or not with the
+   // initial output, which only changes f_max_mod_length with it
+   struct Op {
+    const NuclearUnitBlock * b;
+    bool mx;
+    double operator[]( Index t ) const {
+     return( mx ? b->get_operational_max_power( t )
+                : b->get_operational_min_power( t ) );
+     }
+    };
+   const double p0 = ( b->get_init_up_down_time() > 0 ) ?
+                     b->get_initial_power() : -1;
+   if( f_rules.len_binds_for( p0 , Op{ b , false } , Op{ b , true } ,
+                              b->get_delta_ramp_up() ,
+                              b->get_delta_ramp_down() ) !=
+       f_rules.len_binds() )
+    return( true );
+   f_rules.init_output = p0;
    }
 
  if( auto tmod = memo_cast< NuclearUnitBlockMod * >( mod ) ) {
-  // the modulation ramps only change the windows of the stable moves, not
-  // the labels nor their dominations, which on_moves() reads while the
-  // solver runs: both solvers run again from scratch, the schedule of the
-  // previous run being no incumbent any more
+  // the modulation ramps only change the windows of the stable moves and
+  // whether one may be a deep decrease, hence the canonical form of the
+  // labels [see NuclearRules::set_mod_ramps()], not their dominations: both
+  // solvers run again from scratch, the schedule of the previous run being
+  // no incumbent any more
   auto b = static_cast< NuclearUnitBlock * >( f_Block );
   if( ( tmod->type() == NuclearUnitBlockMod::eSetModDP ) ||
       ( tmod->type() == NuclearUnitBlockMod::eSetModDM ) ) {
@@ -88,9 +111,17 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
    }
   // the costs of the downward steps, of the deep decreases and of the
   // downward modulations are costs of the moves, as those of the power are
-  // costs of the instants
+  // costs of the instants; one of the downward steps or of the downward
+  // modulations that the unit did not have, given through the Objective
+  // [see NuclearUnitBlock::generate_objective()], makes the direction of
+  // the modulations matter [see NuclearUnitBlock::has_modulation_direction()]
+  // and, the latter, changes how the labels dominate each other [see
+  // NuclearRules::label_dominance()]: everything is reloaded
   if( tmod->type() == NuclearUnitBlockMod::eSetModCost ) {
+   const bool was = f_rules.down_cost.empty();
    f_rules.down_cost = b->get_down_modulation_cost();
+   if( was != f_rules.down_cost.empty() )
+    return( true );
    this->invalidate( Algo::eCosts );
    return( false );
    }
@@ -106,7 +137,10 @@ bool NuclearUnitRules< Algo >::guts_of_process_modifications( const p_Mod mod )
    return( false );
    }
   if( tmod->type() == NuclearUnitBlockMod::eSetModStartCost ) {
+   const bool was = f_rules.down_start_cost.empty();
    f_rules.down_start_cost = b->get_down_modulation_start_cost();
+   if( was != f_rules.down_start_cost.empty() )
+    return( true );
    this->invalidate( Algo::eCosts );
    return( false );
    }
@@ -165,18 +199,10 @@ void NuclearUnitRules< Algo >::load_extra_fixings( void )
  refuse( b->get_const_modulation_end() , time_horizon , "modulation end" );
  refuse( b->get_const_band() , 3 * time_horizon , "band" );
 
- // a deep decrease fixed to 1 forces one at that instant, which the moves
- // do not filter (they only honor its fixing to 0): it is refused
- if( std::any_of( f_rules.fix_deep.begin() , f_rules.fix_deep.end() ,
-                  []( signed char f ) { return( f > 0 ); } ) )
-  throw( std::logic_error( this->classname() + "::load_extra_fixings: a deep "
-                           "decrease Variable fixed to 1 is not "
-                           "supported" ) );
-
- // a modulation (or a deep decrease) fixed to 1 needs the unit on at that
- // instant, since m_t <= u_t (and d_t <= m_t): it is a fixing ON of the
- // commitment [see forced_on(), and start_label() for the start-up, which
- // cannot happen at that instant either]
+ // a modulation, a downward step or a deep decrease fixed to 1 needs the
+ // unit on at that instant, since m_t <= u_t, d_t <= m_t and (70) or (43):
+ // it is a fixing ON of the commitment [see forced_on(), and start_label()
+ // for the start-up, which cannot happen at that instant either]
  f_last_forced = -1;
  for( Index t = 0 ; t < time_horizon ; ++t )
   if( f_rules.on_forced( t ) )
@@ -235,25 +261,9 @@ double NuclearUnitRules< Algo >::rule_bit( Index i , int bit ) const
 template< class Algo >
 Solution * NuclearUnitRules< Algo >::get_Solution( Configuration * solc )
 {
- // the base packs everything but the modulation, and it does so into a
- // NuclearUnitBlockSolution because the shape is asked to the Block
- auto sol = static_cast< NuclearUnitBlockSolution * >(
-                            Algo::get_Solution( solc ) );
-
- const auto bits = [ & ]( int bit ) {
-  std::vector< double > v( time_horizon );
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   v[ i ] = rule_bit( i , bit );
-  return( v );
-  };
-
- sol->set_modulation( bits( NuclearRules::TagStep ) );
- if( f_rules.direction )
-  sol->set_modulation_down( bits( NuclearRules::TagDown ) );
- if( ! f_rules.deep_thr.empty() )
-  sol->set_deep_decrease( bits( NuclearRules::TagDeep ) );
-
- return( sol );
+ // the Variable of the rules that the Block derives from the schedule are
+ // those of the Block's own Solution [see NuclearUnitBlock::get_Solution()]
+ return( Solver::get_Solution( solc ) );
 
  }  // end( NuclearUnitRules::get_Solution )
 

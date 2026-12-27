@@ -19,9 +19,9 @@ where `yml` can be one of the followings:
 
 The same names with the `_two_stage` suffix enable scenario sampling with a
 single short-period scenario per long-period one, and the `_three_stage`
-suffix enables several short-period scenarios per long-period one (the
-deterministic UCBlock is still produced; an additional `TSSB_*.nc4` is
-written that references it via the `filename` attribute).
+suffix enables several short-period scenarios per long-period one; from
+either the script writes a `TSSB_*.nc4`, whose UCBlock is a group inside it,
+in place of the deterministic UCBlock.
 
 By default the thermal generator is included (the output file gets the `_TUB`
 suffix and SMS++ models the generator as a `ThermalUnitBlock`). Pass
@@ -176,14 +176,16 @@ market CSV are needed:
 
 ## Output
 
-The script writes one or two files into `../../data/nc4/EC_Data/`, in the
+The script writes one file into `../../data/nc4/EC_Data/`, in the
 sub-folder of the kind of problem (`ucblock`, `tssb` or `mssb`):
 
 - `ucblock/EC_<MODE>_Test[_TUB][_NB].nc4` — the deterministic UCBlock instance,
-  always produced.
+  produced from a deterministic YAML.
 - `tssb/TSSB_EC_<MODE>_Test[_TUB][_NB].nc4` — the TwoStageStochasticBlock
-  instance, produced only when `scen_s_sample * scen_eps_sample > 1`, whose
-  inner UCBlock is a child Block of the StochasticBlock group.
+  instance, produced from a stochastic YAML (one giving `n_s` and `n_eps`),
+  whose inner UCBlock is a child Block of the StochasticBlock group. With
+  `n_s = n_eps = 1` it has the one scenario that EnergyCommunity.jl samples,
+  not the profiles of the YAML.
 - `mssb/MSSB_EC_<MODE>_Test[_TUB][_NB]_<n>S.nc4` — the MultiStageStochasticBlock
   instance, produced with `--multistage` from a stochastic YAML. It aggregates
   the `TwoStageStochasticBlock` as its inner sub-Block(s). The `_<n>S` suffix

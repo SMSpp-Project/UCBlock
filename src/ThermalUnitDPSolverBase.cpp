@@ -25,16 +25,6 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
 {
  ++f_load_epoch;  // what depends on the data is no longer valid
 
- // the deviation from a reference schedule is a term of the Objective of the
- // unit that this Solver does not have, i.e., it would answer for a unit
- // that pays nothing to depart from its schedule: rather than a value that
- // is not the one of the Objective, it refuses the unit
- if( ! static_cast< ThermalUnitBlock * >( f_Block
-                                          )->get_reference_schedule().empty() )
-  throw( std::invalid_argument(
-   "ThermalUnitDPSolverBase::load_common_parameters: a unit with a reference "
-   "schedule is not supported" ) );
-
  bool owned = f_Block->is_owned_by( f_id );
  if( ( ! owned ) && ( ! f_Block->read_lock() ) )
   throw( std::runtime_error(
@@ -44,6 +34,15 @@ void ThermalUnitDPSolverBase::load_common_parameters( void )
  ReadUnlock unlock{ owned ? nullptr : f_Block };
 
  auto b = static_cast< ThermalUnitBlock * >( f_Block );
+
+ // the deviation from a reference schedule is a term of the Objective of the
+ // unit that this Solver does not have, i.e., it would answer for a unit
+ // that pays nothing to depart from its schedule: rather than a value that
+ // is not the one of the Objective, it refuses the unit
+ if( ! b->get_reference_schedule().empty() )
+  throw( std::invalid_argument(
+   "ThermalUnitDPSolverBase::load_common_parameters: a unit with a reference "
+   "schedule is not supported" ) );
 
  // scalar parameters of the unit
  time_horizon = b->get_time_horizon();
@@ -199,10 +198,27 @@ void ThermalUnitDPSolverBase::load_start_up_tiers( void )
  const Index dmax = time_horizon - 1 + Index( std::max( - init_up_down_time ,
                                                         0 ) );
  const Index LS = std::min( Index( delay.back() ) , dmax );
- const Index Lr = LS > mdt ? LS - mdt + 1 : 1;
- su_layer_cost.resize( Lr );
- for( Index l = 0 ; l < Lr ; ++l )
-  su_layer_cost[ l ] = b->start_up_tier_cost( mdt + l );
+ // off since at least L_S > T instants, the run before the horizon is cold
+ // at every start-up and those within it last at most T - 1 instants: the
+ // durations up to T - 1, then one layer for the cold start, which no run
+ // within the horizon reaches before T - 1
+ if( ( init_up_down_time <= - int( delay.back() ) ) &&
+     ( Index( delay.back() ) > time_horizon ) ) {
+  for( Index d = mdt ; d < time_horizon ; ++d )
+   su_layer_cost.push_back( b->start_up_tier_cost( d ) );
+  su_layer_cost.push_back( b->start_up_tier_cost( Index( delay.back() ) ) );
+  }
+ else {
+  const Index Lr = LS > mdt ? LS - mdt + 1 : 1;
+  su_layer_cost.resize( Lr );
+  for( Index l = 0 ; l < Lr ; ++l )
+   su_layer_cost[ l ] = b->start_up_tier_cost( mdt + l );
+  }
+ // the trailing costs equal to the last one are those of the longer runs,
+ // which the last layer stands for anyway
+ while( ( su_layer_cost.size() > 1 ) &&
+        ( su_layer_cost[ su_layer_cost.size() - 2 ] == su_layer_cost.back() ) )
+  su_layer_cost.pop_back();
 
  }  // end( ThermalUnitDPSolverBase::load_start_up_tiers )
 
@@ -236,15 +252,7 @@ double ThermalUnitDPSolverBase::design_value( double v )
 {
  f_raw_value = v;
 
- // the reactive power, separable from the schedule: the end of the box
- // that minimises the cost of each instant
- double Q_star = 0;
- if( ( v < TUEDPINF ) && ( ! reactive_linear_term.empty() ) )
-  for( Index t = 0 ; t < time_horizon ; ++t ) {
-   const double c = reactive_linear_term[ t ];
-   if( c != 0 )
-    Q_star += std::min( c * reactive_min[ t ] , c * reactive_max[ t ] );
-   }
+ const double Q_star = v < TUEDPINF ? reactive_value() : 0;
 
  if( ! has_design )
   return( v + Q_star );  // the reactive term is always incurred
@@ -262,6 +270,23 @@ double ThermalUnitDPSolverBase::design_value( double v )
  return( f_must_build ? TUEDPINF : 0.0 );
 
  }  // end( ThermalUnitDPSolverBase::design_value )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::reactive_value( void ) const
+{
+ // the reactive power, separable from the schedule: the end of the box
+ // that minimises the cost of each instant
+ double Q_star = 0;
+ if( ! reactive_linear_term.empty() )
+  for( Index t = 0 ; t < time_horizon ; ++t ) {
+   const double c = reactive_linear_term[ t ];
+   if( c != 0 )
+    Q_star += std::min( c * reactive_min[ t ] , c * reactive_max[ t ] );
+   }
+ return( Q_star );
+
+ }  // end( ThermalUnitDPSolverBase::reactive_value )
 
 /*--------------------------------------------------------------------------*/
 
@@ -839,6 +864,48 @@ bool ThermalUnitDPSolverBase::is_dominated_by( const PQFun & F1 ,
 
 /*--------------------------------------------------------------------------*/
 
+double ThermalUnitDPSolverBase::max_excess( const PQFun & F1 ,
+                                            const PQFun & F2 )
+{
+ double e = - TUEDPINF;
+ std::size_t j = 0;
+ for( const auto & f : F1 ) {
+  // the pieces of F2 that meet [ f.left , f.right ], whose union must
+  // cover it
+  while( ( j > 0 ) && ( F2[ j - 1 ].right >= f.left ) )
+   --j;
+  double p = f.left;
+  for( std::size_t k = j ; ( k < F2.size() ) && ( F2[ k ].left <= f.right ) ;
+       ++k ) {
+   const auto & q = F2[ k ];
+   if( q.right < p )
+    continue;
+   if( q.left > p + 1e-12 )
+    return( TUEDPINF );
+   const double l = std::max( p , q.left );
+   const double r = std::min( f.right , q.right );
+   // the largest of q - f on [ l , r ]: at an end, or at the vertex if it
+   // is concave there
+   const double a = q.alfa - f.alfa , b = q.beta - f.beta ,
+                c = q.gamma - f.gamma;
+   const auto D = [ & ]( double x ) { return( ( a * x + b ) * x + c ); };
+   e = std::max( { e , D( l ) , D( r ) } );
+   if( a < 0 ) {
+    const double v = - b / ( 2 * a );
+    if( ( v > l ) && ( v < r ) )
+     e = std::max( e , D( v ) );
+    }
+   p = r;
+   j = k;
+   }
+  if( p < f.right - 1e-12 )
+   return( TUEDPINF );
+  }
+ return( e );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void ThermalUnitDPSolverBase::sliding_min(
  Scratch & scr , const PQFun & F , double ramp_up , double ramp_down ,
  double lo , double hi , PQFun & out )
@@ -1155,6 +1222,69 @@ void ThermalUnitDPSolverBase::hull_with_point( PQFun & H , double x0 ,
 
 /*--------------------------------------------------------------------------*/
 
+// The chords of convex F over runs of its pieces, greedily from the left:
+// the excess of the chord over F grows with the run, F being convex, so a
+// run is extended until the excess on one of its pieces passes tol, which
+// on a piece is the maximum of a concave quadratic. A chord of a convex
+// function is not smaller than it, its slope is between the derivatives of
+// F at its two ends, and so the pieces it replaces leave G convex.
+
+std::size_t ThermalUnitDPSolverBase::chord_majorant( PQFun & F , double tol )
+{
+ const std::size_t k = F.size();
+ if( ( k < 3 ) || ( ! ( tol > 0 ) ) )
+  return( 0 );
+ // the largest excess of the line s x + c over the piece pc
+ const auto excess = [ & ]( const PieceQuad & pc , double s , double c ) {
+  const auto d = [ & ]( double x ) {
+   return( s * x + c - eval_piece( pc , x ) );
+   };
+  double m = std::max( d( pc.left ) , d( pc.right ) );
+  if( pc.alfa > 0 ) {
+   const double x = ( s - pc.beta ) / ( 2 * pc.alfa );
+   if( ( x > pc.left ) && ( x < pc.right ) )
+    m = std::max( m , d( x ) );
+   }
+  return( m );
+  };
+ std::size_t o = 0 , i = 0;
+ while( i < k ) {
+  const double x0 = F[ i ].left , y0 = eval_piece( F[ i ] , x0 );
+  std::size_t end = i + 1;   // the pieces [ i , end ) of the run
+  double bs = 0 , bc = 0;
+  for( std::size_t j = i + 2 ; j <= k ; ++j ) {
+   const double x1 = F[ j - 1 ].right;
+   if( ! ( x1 > x0 + 1e-12 ) )
+    break;
+   const double s = ( eval_piece( F[ j - 1 ] , x1 ) - y0 ) / ( x1 - x0 );
+   const double c = y0 - s * x0;
+   bool ok = true;
+   for( std::size_t m = i ; ok && ( m < j ) ; ++m )
+    ok = ( excess( F[ m ] , s , c ) <= tol );
+   if( ! ok )
+    break;
+   end = j;
+   bs = s;
+   bc = c;
+   }
+  if( end >= i + 2 ) {
+   F[ o++ ] = { 0.0 , bs , bc , x0 , F[ end - 1 ].right };
+   i = end;
+   }
+  else {
+   if( o != i )
+    F[ o ] = F[ i ];
+   ++o;
+   ++i;
+   }
+  }
+ F.resize( o );
+ return( k - o );
+
+ }  // end( ThermalUnitDPSolverBase::chord_majorant )
+
+/*--------------------------------------------------------------------------*/
+
 // The convex piecewise linear minorant of a convex PQFun H, in place: the
 // maximum of the tangents of H at WCTG_PIECES + 1 points evenly spaced on
 // its domain, the slope at a breakpoint being that of the piece on its
@@ -1282,7 +1412,19 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     }
   }
 
- std::vector< PQFun > Won( std::size_t( n ) * NL );
+ // W^on_t( l ) only for the labels reachable at each instant from t0 on,
+ // in Won, widx[ t NL + l ] its position (NO_LABEL if l is not reachable
+ // at t, W^on_t( l ) being then empty)
+ std::vector< Index > widx( std::size_t( n ) * NL , NO_LABEL );
+ Index nw = 0;
+ for( std::size_t k = std::size_t( t0 ) * NL ; k < widx.size() ; ++k )
+  if( onr[ k ] )
+   widx[ k ] = nw++;
+ std::vector< PQFun > Won( nw );
+ PQFun none;
+ const auto W = [ & ]( std::size_t k ) -> PQFun & {
+  return( widx[ k ] == NO_LABEL ? none : Won[ widx[ k ] ] );
+  };
  std::vector< double > Woff( std::size_t( n ) * E , TUEDPINF );
  // W^off_t( e , l ) of the off layers [see su_layer_cost], entry l * E + e,
  // at t and at s, Woff[ t E + e ] being that of the layer 0; without
@@ -1294,7 +1436,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
  double mag = 0;   // a bound on the absolute values of all the terms
  for( Index l = 0 ; l < NL ; ++l )
   if( onr[ std::size_t( n - 1 ) * NL + l ] && can_on( n - 1 ) )
-   Won[ std::size_t( n - 1 ) * NL + l ].assign( 1 , { 0 , 0 , 0 ,
+   W( std::size_t( n - 1 ) * NL + l ).assign( 1 , { 0 , 0 , 0 ,
     min_power[ n - 1 ] , std::max( min_power[ n - 1 ] ,
                                    max_power[ n - 1 ] ) } );
  for( Index e = 0 ; e < E ; ++e )
@@ -1304,7 +1446,9 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     WoffLs[ std::size_t( l ) * E + e ] = 0;
    }
 
- PQFun V , A , Am , H;
+ PQFun V , A , Am , H , Hsu;
+ // the cost of the instant of each constant of the moves [see on_moves()]
+ std::vector< std::pair< double , PQFun > > Hm;
  // F restricted to [ lo , hi ], kept as a single point where the two meet
  // in one, which clamp_domain() would drop: a start-up whose cap is the
  // minimum power, or a move into an instant with P^mn_s = P^mx_s, is still
@@ -1339,25 +1483,33 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
   // next layer, or start up at s in one of the labels and ranges of
   // start_labels(), paying the tier of l
   std::fill( WoffL.begin() , WoffL.end() , TUEDPINF );
+  // the cost of the instant s, under the start-up cap and by the constant
+  // of each move, the same for all the labels: made once per instant
+  const double phs = std::min( double( max_power[ s ] ) ,
+                               double( bound_on[ s ] ) );
+  bool hsu_made = false;
+  Hm.clear();
   if( can_off( t ) )
    for( Index e = 0 ; e < E ; ++e ) {
     if( ! offr[ f + e ] )
      continue;
     const Index e1 = idle_label( t , e , 1 );
     double v = TUEDPINF;
-    const double phs = std::min( double( max_power[ s ] ) ,
-                                 double( bound_on[ s ] ) );
     if( can_on( s ) ) {
      start_labels( s , e1 , ls );
      for( const auto & [ lab , rng ] : ls ) {
-      const PQFun & Ws = Won[ os + lab ];
+      const PQFun & Ws = W( os + lab );
       const double lo = std::max( double( min_power[ s ] ) , rng.first );
       const double hi = std::min( phs , rng.second );
       if( Ws.empty() || ( hi < lo - 1e-12 ) )
        continue;
       // the band of the reserve under the start-up cap, the range of the
       // label only restricting the power
-      H = cost( s , phs , TUEDPINF , 0.0 , true );
+      if( ! hsu_made ) {
+       Hsu = cost( s , phs , TUEDPINF , 0.0 , true );
+       hsu_made = true;
+       }
+      H = Hsu;
       restrict_to( H , lo , std::max( lo , hi ) );
       if( H.empty() )
        continue;
@@ -1400,13 +1552,20 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     mv.clear();
     on_moves( s , l , mv );
     for( const auto & m : mv ) {
-     const PQFun & Ws = Won[ os + m.lab ];
+     const PQFun & Ws = W( os + m.lab );
      if( Ws.empty() )
       continue;
      Am.clear();
-     H = cost( s , max_power[ s ] , 0.5 * ( delta_ramp_up[ s ] +
-                                           delta_ramp_down[ s ] ) ,
-               m.cost , true );
+     auto hit = std::find_if( Hm.begin() , Hm.end() , [ & ]( const auto & x ) {
+      return( x.first == m.cost ); } );
+     if( hit == Hm.end() ) {
+      Hm.emplace_back( m.cost , cost( s , max_power[ s ] ,
+                                      0.5 * ( delta_ramp_up[ s ] +
+                                              delta_ramp_down[ s ] ) ,
+                                      m.cost , true ) );
+      hit = Hm.end() - 1;
+      }
+     const PQFun & H = hit->second;
      if( ( intervals > 0 ) && rewarded( s ) )
       tent_step( t , Ws , Am );
      else {
@@ -1491,7 +1650,7 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
     }
    if( A.size() > WCTG_PIECES )
     tangent_minorant( A );
-   Won[ o + l ] = std::move( A );
+   W( o + l ) = std::move( A );
    A = PQFun();
    }
   }
@@ -1502,6 +1661,8 @@ void ThermalUnitDPSolverBase::build_label_ctg( int intervals ,
  f_lwctg_eps = 8.0 * ( n + 1 ) * std::numeric_limits< double >::epsilon() *
                mag;
  f_lwctg = std::move( Won );
+ f_lwidx = std::move( widx );
+ f_lwnl = NL;
  f_lwctg_off = std::move( Woff );
  }
 
@@ -1516,6 +1677,7 @@ void ThermalUnitDPSolverBase::build_ramp_ctg( int intervals , bool labels ,
  const Index n = time_horizon;
  if( labels ) {
   f_lwctg.clear();
+  f_lwidx.clear();
   f_lwctg_off.clear();
   f_lwctg_eps = 0;
   }
@@ -3061,12 +3223,7 @@ void ThermalUnitDPSolverBase::process_modifications( void )
  // the spinlock, which is released however the processing ends; if it
  // throws, v_mod is left as it is, and the next call processes it again
  {
-  while( f_mod_lock.test_and_set( std::memory_order_acquire ) )
-   ;
-  struct ModUnlock {
-   std::atomic_flag & f;
-   ~ModUnlock() { f.clear( std::memory_order_release ); }
-   } mod_unlock{ f_mod_lock };
+  FlagLock lck( f_mod_lock );
 
   for( auto mod : v_mod )
    if( guts_of_process_modifications( mod.get() ) ) {
@@ -3079,6 +3236,24 @@ void ThermalUnitDPSolverBase::process_modifications( void )
 
  if( reload )
   load_parameters();
+
+ // Variable in the Objective of the unit other than its own, e.g., those
+ // that a LagBFunction adds for a relaxed row, have no counterpart in the
+ // data the DP reads, hence it could not price them: the DP refuses to run
+ // as long as they are there, whether they came before or after the Solver
+ // was registered, and runs again once they are removed
+ auto b = static_cast< ThermalUnitBlock * >( f_Block );
+ if( b && b->get_objective() ) {
+  const auto of = static_cast< FRealObjective * >( b->get_objective()
+                                                   )->get_function();
+  if( of && ( of->get_num_active_var() != b->objective_size() ) )
+   throw( std::logic_error( classname() + "::process_modifications: the "
+                            "Objective of the unit has Variable that the "
+                            "unit does not price; if they are Variable of "
+                            "the unit, the Configuration of its Objective "
+                            "puts them there (bits 0-1 the reserves, 2-4 "
+                            "the rules of NuclearUnitBlock)" ) );
+  }
 
  }  // end( ThermalUnitDPSolverBase::process_modifications )
 
@@ -3213,6 +3388,9 @@ bool ThermalUnitDPSolverBase::guts_of_process_modifications( const p_Mod mod )
   return( true );
 
   }  // end( ThermalUnitBlockMod )
+
+ // Variable added to (or removed from) the Objective by others leave the
+ // data alone: process_modifications() refuses to run while they are there
 
  return( false );  // any other Modification: I assume it's harmless
 

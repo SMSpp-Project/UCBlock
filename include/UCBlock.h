@@ -1030,6 +1030,19 @@ class UCBlock : public Block
                             Configuration * solc = nullptr ) override;
 
 /*--------------------------------------------------------------------------*/
+ /// maps a Modification of the UCBlock to its copy
+ /** As UnitBlock::map_forward_Modification(): a Modification of a UnitBlock
+  * or of a NetworkBlock of this UCBlock is mapped by that sub-Block to the
+  * same sub-Block of the copy \p R3B, and the physical Modification of
+  * this UCBlock by map_forward_physical_Modification(); the others give
+  * false. */
+
+ bool map_forward_Modification( Block * R3B , c_p_Mod mod ,
+                                Configuration * r3bc = nullptr ,
+                                ModParam issuePMod = eNoBlck ,
+                                ModParam issueAMod = eModBlck ) override;
+
+/*--------------------------------------------------------------------------*/
 /*----------------------- Methods for handling Solution --------------------*/
 /*--------------------------------------------------------------------------*/
  /// returns a UCBlockSolution with the current solution of this UCBlock
@@ -2149,6 +2162,21 @@ class UCBlock : public Block
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- PROTECTED METHODS OF THE CLASS ---------------------*/
+/*--------------------------------------------------------------------------*/
+
+ /// maps a physical Modification of this UCBlock to its copy
+ /** As UnitBlock::map_forward_physical_Modification(), \p R3B being the
+  * copy of this UCBlock: the active power demand (eSetActD), the energy
+  * demand of the other carriers (eSetEnD) and the two bounds of the
+  * pollutant budgets (eSetPolB and eSetPolMinB) are set on \p R3B by the
+  * setter that has issued \p mod, with the data of this UCBlock; false is
+  * returned for anything else. */
+
+ virtual bool map_forward_physical_Modification( UCBlock * R3B ,
+                                                 c_p_Mod mod ,
+                                                 ModParam issuePMod ,
+                                                 ModParam issueAMod );
+
 /*--------------------------------------------------------------------------*/
 
  /// states that the Variable of the UCBlock have been generated
@@ -3293,7 +3321,7 @@ class UCBlockRngdMod : public UCBlockMod
  virtual ~UCBlockRngdMod() override = default;
 
  /// accessor to the range
- Block::c_Range & rng( void ) { return( f_rng ); }
+ Block::c_Range & rng( void ) const { return( f_rng ); }
 
  protected:
 
@@ -3325,7 +3353,7 @@ class UCBlockSbstMod : public UCBlockMod
  virtual ~UCBlockSbstMod() override = default;
 
  /// accessor to the subset
- Block::c_Subset & nms( void ) { return( f_nms ); }
+ Block::c_Subset & nms( void ) const { return( f_nms ); }
 
  protected:
 

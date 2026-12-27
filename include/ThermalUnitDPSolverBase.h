@@ -243,6 +243,114 @@ class ThermalUnitDPSolverBase : public Solver
   }
 
 /*--------------------------------------------------------------------------*/
+ /// extends Solver::dbl_par_type_S with the parameter of the domination
+ enum dbl_par_type_TUDPSB {
+  dblDomEps = dblLastAlgPar ,  ///< the error the domination may make
+  /**< 0 (default): the domination of the on-states with labels removes a
+   * state only where another one is not larger, and the dynamic program is
+   * exact. \f$ \varepsilon > 0 \f$: at each instant of the
+   * \f$ T \f$ ones a state is also removed when another one is not larger
+   * than it plus \f$ \varepsilon / T \f$ [see prune_states()], and the
+   * value \f$ v \f$ of the schedule returned, which get_ub() gives, is at
+   * most \f$ z^* + \varepsilon \f$, with \f$ z^* \f$ the optimum:
+   * get_lb() gives \f$ v \f$ less, at each of the \f$ m \f$ instants at
+   * which a state has been so removed (in ThermalUnitDPSolver by any of
+   * its economic dispatches), the largest excess over it of a state that
+   * removed one there, at least \f$ v - \varepsilon m / T \f$. compute()
+   * still returns kOK, the error showing in get_ub() - get_lb() only,
+   * which a LagBFunction takes as an inexact value [see
+   * LagBFunction::get_lower_estimate()]. A negative value is 0, and a
+   * change of the value asks for the run again. It only acts on the states
+   * that carry labels in ThermalUnitDPSolver, i.e., in its economic
+   * dispatches with labels. */
+  dblDomAcc ,  ///< the share of the accuracy asked that the domination uses
+  /**< 0 (default): the error of the domination is dblDomEps. \f$ \theta
+   * > 0 \f$: it is the larger of dblDomEps and \f$ \theta \f$ times the
+   * accuracy asked to the Solver, i.e., the larger of dblAbsAcc (if finite)
+   * and of dblRelAcc times \f$ \max\{ | v | , 1 \} \f$, \f$ v \f$ being
+   * the value of the last schedule (0 before the first one), as a
+   * LagBFunction passes them on from the Solver of its dual [see
+   * LagBFunction::set_par() and compute()]. Either accuracy is enough,
+   * as in the :MILPSolver and in BranchAndXSolver, hence the larger of the
+   * two; since the relative one is taken on the value of the last run and
+   * not on get_lb() of this one, with \f$ \theta \leq 1 \f$ the gap
+   * between get_ub() and get_lb() is the one asked only up to the change of
+   * the value between the two runs. A negative value is 0, and a change of
+   * the value, or of the accuracy when it is positive, asks for the run
+   * again. */
+  dblLastAlgParTUDPSB  ///< 1st allowed new double parameter for derived
+                       ///< classes
+  };
+
+ using Solver::set_par;  // keep the others visible
+
+ /// intLogVerb: 0 (default) writes nothing in the log, >= 1 the counters
+ /// of each run of the dynamic program [see set_log()]
+ void set_par( idx_type par , int value ) override {
+  if( par == intLogVerb )
+   f_log_verb = value;
+  else
+   Solver::set_par( par , value );
+  }
+
+ void set_par( idx_type par , double value ) override {
+  // another error asks for the run again, the schedule found staying
+  // feasible [see invalidate()]
+  const double eps = dom_eps();
+  switch( par ) {
+   case( dblDomEps ): f_dom_eps = std::max( value , 0.0 ); break;
+   case( dblDomAcc ): f_dom_acc = std::max( value , 0.0 ); break;
+   case( dblRelAcc ): f_rel_acc = value; break;
+   case( dblAbsAcc ): f_abs_acc = value; break;
+   case( dblUpCutOff ): f_up_cut = value; return;
+   default: Solver::set_par( par , value ); return;
+   }
+  if( f_Block && ( dom_eps() != eps ) )
+   invalidate( eCosts );
+  }
+
+ [[nodiscard]] int get_int_par( idx_type par ) const override {
+  return( par == intLogVerb ? f_log_verb : Solver::get_int_par( par ) );
+  }
+
+ [[nodiscard]] double get_dbl_par( idx_type par ) const override {
+  switch( par ) {
+   case( dblDomEps ): return( f_dom_eps );
+   case( dblDomAcc ): return( f_dom_acc );
+   case( dblRelAcc ): return( f_rel_acc );
+   case( dblAbsAcc ): return( f_abs_acc );
+   case( dblUpCutOff ): return( f_up_cut );
+   }
+  return( Solver::get_dbl_par( par ) );
+  }
+
+ [[nodiscard]] idx_type get_num_dbl_par( void ) const override {
+  return( Solver::get_num_dbl_par() + dblLastAlgParTUDPSB - dblLastAlgPar );
+  }
+
+ [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
+  return( ( par == dblDomEps ) || ( par == dblDomAcc ) ? 0.0
+          : Solver::get_dflt_dbl_par( par ) );
+  }
+
+ [[nodiscard]] idx_type dbl_par_str2idx( const std::string & name )
+  const override {
+  if( name == "dblDomEps" )
+   return( dblDomEps );
+  if( name == "dblDomAcc" )
+   return( dblDomAcc );
+  return( Solver::dbl_par_str2idx( name ) );
+  }
+
+ [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
+  const override {
+  static const std::string names[] = { "dblDomEps" , "dblDomAcc" };
+  if( ( idx >= dblDomEps ) && ( idx < dblLastAlgParTUDPSB ) )
+   return( names[ idx - dblDomEps ] );
+  return( Solver::dbl_par_idx2str( idx ) );
+  }
+
+/*--------------------------------------------------------------------------*/
 /*-------------------- PROTECTED PART OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -366,8 +474,8 @@ class ThermalUnitDPSolverBase : public Solver
   eCosts ,      ///< the costs of the power at each instant
   eFixedCosts , ///< the start-up, shut-down, constant and reactive costs
   eDesign ,     ///< the cost of building the unit [see design_value()]
-  eStructure ,  ///< anything else the DP is built on
-  eHistory      ///< the initial state or the fixings
+  eHistory      ///< the last schedule may be infeasible (the initial
+                ///< state, the fixings, the ramps of the rules)
   };
 
  /// the class of the Block the Solver is for, exactly [see set_Block()]
@@ -393,7 +501,15 @@ class ThermalUnitDPSolverBase : public Solver
  /// process one Modification; returns true if a full reload is required
  /** Reads the data that the Modification changes and tells the DP [see
   * invalidate()]; virtual, so that a derived solver can intercept its own
-  * Modifications. */
+  * Modifications. Variable added to or removed from the Objective of the
+  * unit by others (e.g., by a LagBFunction) change no data, but the DP
+  * having none to price them, process_modifications() throws
+  * std::logic_error as long as the Objective has Variable other than
+  * those of the unit [see ThermalUnitBlock::objective_size()], whenever
+  * they were added. If they are Variable of the unit, such as its
+  * reserves, the Configuration of its Objective puts them there with
+  * coefficient 0 [see ThermalUnitBlock::generate_objective()], and the DP
+  * prices them. */
  virtual bool guts_of_process_modifications( const p_Mod mod );
 
  /// read the fixed status of the Variable of the ThermalUnitBlock
@@ -479,6 +595,11 @@ class ThermalUnitDPSolverBase : public Solver
   * variable, but not for a continuous one. */
  double design_value( double v );
 
+ /// the value \f$ Q^* \f$ of the reactive power [see design_value()]
+ /** What design_value() adds to the value of the best schedule of a unit
+  * built, 0 if the reactive power is not priced. */
+ double reactive_value( void ) const;
+
  /// the least cost of being on at \p t
  /** The minimum of \f$ f_t \f$ plus the constant \p c and the reserve term
   * \p disc (none if empty) over the operational bounds of \p t, TUEDPINF
@@ -508,6 +629,35 @@ class ThermalUnitDPSolverBase : public Solver
  /// first layer, since ThermalUnitBlock has nondecreasing costs
  double least_su_tier( void ) const {
   return( su_layer_cost.empty() ? 0.0 : su_layer_cost.front() );
+  }
+
+ /// the largest absolute value of the cost of a layer, 0 with none: that of
+ /// the first or of the last one, the costs being nondecreasing
+ double max_abs_su_tier( void ) const {
+  return( su_layer_cost.empty() ? 0.0
+          : std::max( std::abs( su_layer_cost.front() ) ,
+                      std::abs( su_layer_cost.back() ) ) );
+  }
+
+ /// the magnitude of the costs of a switch at \p t: the start-up cost, the
+ /// largest cost of a tier [see max_abs_su_tier()] and the shut-down cost,
+ /// in absolute value
+ double switch_cost_scale( Index t ) const {
+  return( ( startup_costs.empty() ? 0.0 : std::abs( startup_costs[ t ] ) ) +
+          max_abs_su_tier() +
+          ( shutdown_costs.empty() ? 0.0 : std::abs( shutdown_costs[ t ] ) ) );
+  }
+
+ /// the magnitude of the costs of the instant \p t that the rounding of the
+ /// values of the states and of the bounds is measured on: the largest cost
+ /// the power can give, \f$ ( |a_t| P + |b_t| ) P \f$ with \f$ P \f$ the
+ /// largest absolute value of the operational bounds, plus
+ /// switch_cost_scale()
+ double cost_scale( Index t ) const {
+  const double P = std::max( std::abs( double( min_power[ t ] ) ) ,
+                             std::abs( double( max_power[ t ] ) ) );
+  return( ( std::abs( quad_term[ t ] ) * P + std::abs( linear_term[ t ] ) ) *
+          P + switch_cost_scale( t ) );
   }
 
  /// adds the instants at which "FixToMaximum" keeps the unit on
@@ -933,6 +1083,10 @@ class ThermalUnitDPSolverBase : public Solver
  static bool is_dominated_by( const PQFun & F1 , const PQFun & F2 ,
                               double eps = 1e-9 );
 
+ /// the largest of \f$ F2 - F1 \f$ on the domain of F1, TUEDPINF if it is
+ /// not within that of F2
+ static double max_excess( const PQFun & F1 , const PQFun & F2 );
+
  /// take a spare PQFun from the pool of \p scr (empty, capacity
  /// retained) or a new one
  static PQFun pool_take( Scratch & scr ) {
@@ -1029,7 +1183,40 @@ class ThermalUnitDPSolverBase : public Solver
   std::vector< std::size_t > dofs , dk;
   /// the left and right ends of the domain of each state
   std::vector< double > dl , dr;
+  /// whether each state may only be removed exactly [see prune_states()]
+  std::vector< char > prot;
   };
+
+ /// the answers of label_dominance() by the codes of the labels, kept from
+ /// a call of prune_states() to the next until the data are loaded again
+ /// [see label_dom_cache()]
+ struct LabelDomCache {
+  std::vector< signed char > table;  ///< NL x NL, -1 if not asked yet
+  unsigned long epoch{ 0 };          ///< the loading it is valid for
+  };
+
+ /// the most labels whose answers of label_dominance() are kept, for the
+ /// run in a LabelDomCache or for a call of prune_states(): a table of
+ /// LDOM_MAX x LDOM_MAX bytes, which fits in the cache of a core;
+ /// otherwise the answer is computed again, at the cost of two lookups of
+ /// decoded labels and a few comparisons
+ static constexpr Index LDOM_MAX = 512;
+
+ /// \p c ready for the current loading of the data and \p NL labels, or
+ /// nullptr (\p c emptied) if they are more than LDOM_MAX
+ std::vector< signed char > * label_dom_cache( LabelDomCache & c ,
+                                               Index NL ) const {
+  if( NL > LDOM_MAX ) {
+   std::vector< signed char >().swap( c.table );
+   return( nullptr );
+   }
+  if( ( c.epoch != f_load_epoch ) ||
+      ( c.table.size() != std::size_t( NL ) * NL ) ) {
+   c.table.assign( std::size_t( NL ) * NL , -1 );
+   c.epoch = f_load_epoch;
+   }
+  return( & c.table );
+  }
 
  /// the counters of prune_states()
  struct PruneCount {
@@ -1037,7 +1224,16 @@ class ThermalUnitDPSolverBase : public Solver
   unsigned long long dominated = 0;  ///< the states removed
   unsigned long long trimmed = 0;    ///< the domains trimmed
   unsigned long long split = 0;      ///< the states added by the trimming
+  unsigned long long slack = 0;      ///< the states removed within slack
+  double excess = 0;                 ///< the most they cost, within slack
   };
+
+ /// records in \p cnt the excess \p e of a removal within \p slack, which
+ /// is at most \p slack
+ static void add_excess( PruneCount & cnt , double e , double slack ) {
+  cnt.excess = std::max( cnt.excess , std::min( std::max( e , 0.0 ) ,
+                                                slack ) );
+  }
 
  /// the domination of the on-states of an instant
  /** Marks in \p ws.keep the states of the list whose value functions are
@@ -1066,11 +1262,29 @@ class ThermalUnitDPSolverBase : public Solver
   * \f$ i \f$ is trimmed. The label of state \f$ i \f$ is \p lab_of( i );
   * how a label dominates another one is asked once for each pair, the
   * answers being kept in \p gcache, by the codes of the labels (\p NL of
-  * them), if it is not nullptr, and otherwise in \p ws for the call. A pair
+  * them), if it is not nullptr [see label_dom_cache()], and otherwise in
+  * \p ws for the call, if there are at most LDOM_MAX of them. A pair
   * \f$ ( j , i ) \f$ for which \p settled( j , i ) is true is not compared:
   * the caller knows that \f$ j \f$ neither removes nor trims \f$ i \f$
   * (e.g., because their predecessors did not either, and the same function
-  * has been added to both). The caller compacts its lists by \p ws.keep. */
+  * has been added to both). The caller compacts its lists by \p ws.keep.
+  *
+  * With \p slack \f$ \sigma > 0 \f$ a state \f$ i \f$ is also removed
+  * when no state removes it as above and some \f$ j \f$ is not larger than
+  * \f$ i \f$ plus \f$ \sigma \f$ (on its domain, or at its point), and
+  * \f$ j \f$ is then protected: a protected state is only removed as
+  * above, and the state that removes it or trims it is protected in turn,
+  * as are the states that its trimming adds. Hence the states removed
+  * within \f$ \sigma \f$ (counted in \p cnt.slack, the largest excess
+  * over one of them of the state that removes it in \p cnt.excess) cost
+  * at most
+  * \f$ \sigma \f$ at the instant: a schedule through a removed state
+  * \f$ i \f$ has the same completions from the state that removes it,
+  * whose value is not larger, from it to the next one and so on, and in this
+  * chain of states, each alive when it removes the one before, one step at
+  * most is within \f$ \sigma \f$, every step after it being from a
+  * protected state, until a state that is kept. With \p slack 0 nothing of
+  * this is done. */
 
  template< class LabOf , class Gate , class Split , class Shrink ,
            class Settled = bool ( * )( std::size_t , std::size_t ) >
@@ -1078,12 +1292,22 @@ class ThermalUnitDPSolverBase : public Solver
                     LabOf lab_of , Gate gate ,
                     Split split , Shrink shrink , PruneScratch & ws ,
                     std::vector< signed char > * gcache , Index NL ,
-                    double domeps , double off2 , PruneCount & cnt ,
+                    double domeps , double off2 , double slack ,
+                    PruneCount & cnt ,
                     Settled settled = []( std::size_t , std::size_t ) {
                      return( false ); } ) {
   const bool trim = trim_domination();
   ws.keep.assign( F.size() , 1 );
   auto & keep = ws.keep;
+  // the protected states, if a state may be removed within the slack
+  const bool eps = ( slack > 0 );
+  if( eps )
+   ws.prot.assign( F.size() , 0 );
+  // j removes or trims i: j is protected if i is
+  const auto inherit = [ & ]( std::size_t j , std::size_t i ) {
+   if( eps && ws.prot[ i ] )
+    ws.prot[ j ] = 1;
+   };
   ws.labs.clear();
   for( std::size_t i = 0 ; i < F.size() ; ++i )
    ws.labs.push_back( lab_of( i ) );
@@ -1099,7 +1323,7 @@ class ThermalUnitDPSolverBase : public Solver
   // if there are not too many labels, and otherwise for the call, by their
   // indices (if there are not too many of them either)
   const bool glob = ( gcache != nullptr ) && ( ! gcache->empty() );
-  const bool cache = glob || ( K <= 2048 );
+  const bool cache = glob || ( K <= LDOM_MAX );
   if( ! glob )
    ws.ldom.assign( cache ? K * K : 0 , -1 );
   if( ws.members.size() < K )
@@ -1262,15 +1486,30 @@ class ThermalUnitDPSolverBase : public Solver
    // not depend on their order; only those whose domain contains that of i
    // can. This is all the domination does without trimming
    if( ! point ) {
+    // the first j that removes i within the slack, if none removes it
+    std::size_t se = n0 + F.size();
     for( const std::size_t j : ws.cand ) {
      if( ( ! contains( j , i ) ) || ( ! gate( j , i ) ) || settled( j , i ) )
       continue;
      ++cnt.pairs;
      if( is_dominated_by( F[ i ] , F[ j ] , domeps - off_of( j , i ) ) ) {
+      inherit( j , i );
       kill( i );
       ++cnt.dominated;
       break;
       }
+     if( eps && ( se == n0 + F.size() ) && ( ! ws.prot[ i ] ) &&
+         is_dominated_by( F[ i ] , F[ j ] ,
+                          domeps + slack - off_of( j , i ) ) )
+      se = j;
+     }
+    if( keep[ i ] && ( se < n0 + F.size() ) ) {
+     ws.prot[ se ] = 1;
+     add_excess( cnt , max_excess( F[ i ] , F[ se ] ) + off_of( se , i ) -
+                       domeps , slack );
+     kill( i );
+     ++cnt.dominated;
+     ++cnt.slack;
      }
     if( ( ! keep[ i ] ) || ( ! trim ) )
      continue;
@@ -1301,17 +1540,40 @@ class ThermalUnitDPSolverBase : public Solver
     if( point ) {
      if( is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ||
          ( eval( F[ j ] , xi ) + off <= fi ) ) {
+      inherit( j , i );
       kill( i );
       ++cnt.dominated;
       break;
       }
+     if( eps && ( ! ws.prot[ i ] ) &&
+         ( is_dominated_by( F[ i ] , F[ j ] , domeps + slack - off ) ||
+           ( eval( F[ j ] , xi ) + off <= fi + slack ) ) ) {
+      ws.prot[ j ] = 1;
+      add_excess( cnt , eval( F[ j ] , xi ) + off - fi , slack );
+      kill( i );
+      ++cnt.dominated;
+      ++cnt.slack;
+      break;
+      }
      continue;
      }
-    if( ( cut || ( j >= n_old ) ) && contains( j , i ) &&
-        is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ) {
-     kill( i );
-     ++cnt.dominated;
-     break;
+    if( ( cut || ( j >= n_old ) ) && contains( j , i ) ) {
+     if( is_dominated_by( F[ i ] , F[ j ] , domeps - off ) ) {
+      inherit( j , i );
+      kill( i );
+      ++cnt.dominated;
+      break;
+      }
+     if( eps && ( ! ws.prot[ i ] ) &&
+         is_dominated_by( F[ i ] , F[ j ] , domeps + slack - off ) ) {
+      ws.prot[ j ] = 1;
+      add_excess( cnt , max_excess( F[ i ] , F[ j ] ) + off - domeps ,
+                  slack );
+      kill( i );
+      ++cnt.dominated;
+      ++cnt.slack;
+      break;
+      }
      }
     if( ! trim )
      continue;
@@ -1348,6 +1610,7 @@ class ThermalUnitDPSolverBase : public Solver
      }
     if( ri > from + narrow( from , ri ) )
      ws.rest.emplace_back( from , ri );
+    inherit( j , i );
     if( ws.rest.empty() ) {       // dominated on the whole domain
      kill( i );
      ++cnt.dominated;
@@ -1369,6 +1632,8 @@ class ThermalUnitDPSolverBase : public Solver
      F.push_back( std::move( Fr ) );
      split( i , vp );
      keep.push_back( 1 );
+     if( eps )
+      ws.prot.push_back( ws.prot[ i ] );
      ws.lid.push_back( ws.lid[ i ] );
      ws.members[ ws.lid[ i ] ].push_back( F.size() - 1 );
      ++cnt.split;
@@ -1397,6 +1662,16 @@ class ThermalUnitDPSolverBase : public Solver
   * \p H; the slope at a breakpoint is that of the piece on its right (on
   * its left at the right end of the domain). */
  static void tangent_minorant( PQFun & H );
+
+ /// a convex majorant within \p tol of a convex PQFun, in place
+ /** Replaces each longest run of two or more consecutive pieces of \p F
+  * whose chord, the segment between the values of \p F at the ends of the
+  * run, exceeds \p F by at most \p tol on the run with that chord, the
+  * runs being taken greedily from the left; the result is convex,
+  * continuous, not smaller than \p F and not larger than \p F + \p tol
+  * on the same domain. Returns the number of pieces removed, 0 if \p F has
+  * fewer than three or \p tol is not positive. */
+ static std::size_t chord_majorant( PQFun & F , double tol );
 
  /// the cost-to-go of a relaxation that keeps the ramps
  /** Computes f_wctg and f_wctg_off, the cost-to-go of the relaxation of the
@@ -1525,13 +1800,22 @@ class ThermalUnitDPSolverBase : public Solver
   * Without \p layers every start-up pays the least tier,
   * \f$ \kappa_{s(\tau^-)} \f$ in place of \f$ \kappa_{s(\tau^- + l)} \f$,
   * i.e., \f$ L_r = 1 \f$: then \f$ W^{off}_t \f$ also bounds an off run
-  * that began at \f$ t \f$, as the off nodes of ThermalUnitDPSolver need,
-  * and its search by the bounds stays exact. With \p layers
-  * \f$ W^{on}_t \f$ is larger, while \f$ W^{off}_t \f$ bounds only the off
-  * runs of at least \f$ \tau^- \f$ instants, which is what
-  * ThermalUnitExtDPSolver needs. */
+  * that began at \f$ t \f$. With \p layers \f$ W^{on}_t \f$ is larger,
+  * while \f$ W^{off}_t \f$ bounds only the off runs of at least
+  * \f$ \tau^- \f$ instants, which is what both dynamic programs read
+  * (ThermalUnitDPSolver at the end of the minimum down time of its off
+  * nodes). */
  void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 ,
                       bool layers = false );
+
+ /// \f$ W^{on}_t( \ell ) \f$ of build_ramp_ctg() with the labels, empty
+ /// if \p lab is not reachable at \p t [see f_lwctg]; only if it has been
+ /// computed, i.e., f_lwidx is not empty
+ const PQFun & label_ctg( Index t , Index lab ) const {
+  static const PQFun none;
+  const Index k = f_lwidx[ std::size_t( t ) * f_lwnl + lab ];
+  return( k == NO_LABEL ? none : f_lwctg[ k ] );
+  }
 
  /// the last instant of the minimum down time of a shut-down at t + 1
  /** The instant \f$ k = \min\{ t + \tau^- , T - 1 \} \f$ (with
@@ -1723,6 +2007,34 @@ class ThermalUnitDPSolverBase : public Solver
  // ---- data loaded from the ThermalUnitBlock --------------------------- //
 
  Index time_horizon;          ///< time horizon
+ double f_dom_eps = 0;        ///< dblDomEps
+ double f_dom_acc = 0;        ///< dblDomAcc
+ double f_rel_acc = 1e-6;     ///< dblRelAcc [see dblDomAcc]
+ double f_abs_acc = Inf< double >();    ///< dblAbsAcc [see dblDomAcc]
+ double f_up_cut = Inf< double >();     ///< dblUpCutOff
+ int f_log_verb = 0;          ///< intLogVerb
+
+ /// true if the counters of the run go in the log [see intLogVerb]
+ [[nodiscard]] bool logging( void ) const {
+  return( f_log && ( f_log_verb > 0 ) );
+  }
+
+ /// the error that the domination may make [see dblDomEps, dblDomAcc]
+ double dom_eps( void ) const {
+  if( f_dom_acc <= 0 )
+   return( f_dom_eps );
+  const double v = f_raw_value < TUEDPINF ? std::abs( f_raw_value ) : 0.0;
+  double acc = std::max( f_rel_acc , 0.0 ) * std::max( v , 1.0 );
+  if( std::isfinite( f_abs_acc ) )
+   acc = std::max( acc , f_abs_acc );
+  return( std::max( f_dom_eps , f_dom_acc * acc ) );
+  }
+
+ /// the error that the domination may make at each instant [see dblDomEps]
+ double dom_slack( void ) const {
+  const double eps = dom_eps();
+  return( ( eps > 0 ) && ( time_horizon > 0 ) ? eps / time_horizon : 0.0 );
+  }
  int init_up_down_time;       ///< initial up/down time (can be < 0)
  Index min_up_time;           ///< minimum up time
  Index min_down_time;         ///< minimum down time
@@ -1737,9 +2049,14 @@ class ThermalUnitDPSolverBase : public Solver
   * ThermalUnitBlock], the last one that of any longer run too, i.e., of the
   * cold start \f$ L_S \f$, with \f$ \tau^- \f$ the minimum down time
   * (at least 1), or that of the longest off run of a start-up within the
-  * horizon, \f$ T - 1 + \max\{ - \tau_0 , 0 \} \f$, if this is shorter;
-  * empty if the unit has no tiers. Its size \f$ L_r \f$ is the number of
-  * off layers of ThermalUnitExtDPSolver. */
+  * horizon, \f$ T - 1 + \max\{ - \tau_0 , 0 \} \f$, if this is shorter.
+  * If the unit is off since \f$ - \tau_0 \geq L_S > T \f$ instants, the
+  * off run before the horizon is cold at every start-up and those within
+  * it last at most \f$ T - 1 \f$ instants, so that the entries stop at
+  * \f$ T - 1 \f$, followed by the one of the cold start. The trailing
+  * entries equal to the last one are dropped (all of them but one with a
+  * single tier); empty if the unit has no tiers. Its size \f$ L_r \f$ is
+  * the number of off layers of ThermalUnitExtDPSolver. */
  std::vector< double > su_layer_cost;
  std::vector< double > delta_ramp_up;
  std::vector< double > delta_ramp_down;
@@ -1817,11 +2134,15 @@ class ThermalUnitDPSolverBase : public Solver
  /// bound on the rounding of the \f$ W_t \f$ [see build_ramp_ctg()]
  double f_wctg_eps{ 0 };
 
- /// the cost-to-go of build_ramp_ctg() with the labels: f_lwctg[ t NL + l ]
- /// is \f$ W^{on}_t( l ) \f$, NL = on_labels(), empty for the labels that
- /// are not reached or have no completion, and f_lwctg_off[ t E + e ] is
+ /// the cost-to-go of build_ramp_ctg() with the labels: label_ctg( t , l )
+ /// is \f$ W^{on}_t( l ) \f$, empty for the labels that are not reached or
+ /// have no completion, kept in f_lwctg for the labels reachable at each
+ /// instant only, f_lwidx[ t NL + l ] its position there (NO_LABEL if l is
+ /// not reachable at t), NL = on_labels(); f_lwctg_off[ t E + e ] is
  /// \f$ W^{off}_t( e ) \f$, E = off_labels(), the label e entering t
  std::vector< PQFun > f_lwctg;
+ std::vector< Index > f_lwidx;  ///< empty if not computed
+ Index f_lwnl{ 1 };             ///< the NL of f_lwidx
  std::vector< double > f_lwctg_off;
  double f_lwctg_eps{ 0 };     ///< bound on their rounding
 

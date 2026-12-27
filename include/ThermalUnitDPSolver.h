@@ -336,13 +336,17 @@ namespace SMSpp_di_unipi_it
  * that over the range of the node). Hence \f$ h \f$ is consistent with the
  * labels too, and the search by bounds gives the value of intBoundPrune =
  * 0. Moreover, with labels \f$ h( ( k , e ) ) \f$ is also raised to
- * \f$ W^{off}_k( e ) \f$ and \f$ h( v ) \f$ of an on node \f$ ( h , \ell ,
- * [ p^{lo} , p^{hi} ] ) \f$ to the least cost of its start-up on its range
+ * \f$ W^{off}_r( e_r ) \f$, \f$ e_r \f$ the label of \f$ e \f$ after
+ * the idle instants \f$ k , \ldots , r - 1 \f$, and \f$ h( v ) \f$ of an
+ * on node \f$ ( h , \ell , [ p^{lo} , p^{hi} ] ) \f$ to the least cost of
+ * its start-up on its range
  * plus \f$ W^{on}_h( \ell ) \f$, the cost-to-go of the relaxation of
  * ThermalUnitDPSolverBase::build_ramp_ctg() that keeps the rules of the
  * labels, which is consistent for the same reason as \f$ W \f$. The
- * economic dispatch with labels is not stopped by the bound [see
- * EDSolver::set_bound()]: only the nodes are.
+ * economic dispatch with labels is stopped by the bound as the one without
+ * [see EDSolver::set_bound()], by the least value of its states, the bound
+ * of the rest of the run taking the least \f$ h \f$ of the off nodes of
+ * all the labels.
  *
  * <b>Complexity.</b> The graph has \f$ O( T ) \f$ nodes and \f$ O( T^2 )
  * \f$ arcs, and the shortest path costs \f$ O( T^2 ) \f$. Without the
@@ -370,11 +374,13 @@ namespace SMSpp_di_unipi_it
  *
  * <b>Bounding.</b> If intBoundPrune is nonzero the graph is searched as in a
  * branch-and-bound: the economic dispatches of the nodes that cannot be on
- * an optimal path are not solved, or are stopped. The bounds below, the
+ * an optimal path are not solved, or are stopped. The scheme is the
+ * bounding of a dynamic program by a lower bound and an incumbent of Morin
+ * and Marsten (Operations Research 24(4), 1976); the bounds below, the
  * stopping rule of the economic dispatches and the proof that the result
- * is that of intBoundPrune = 0 are our own construction on the graph of
- * Frangioni and Gentile (2006); the best-first search that uses them is A*
- * with \f$ h \f$ as its heuristic. Let
+ * is that of intBoundPrune = 0 are specific to the graph of Frangioni and
+ * Gentile (2006), and the best-first search that uses them is A* with
+ * \f$ h \f$ as its heuristic. Let
  * \f[
  *   \underline{c}_t = \min\bigl\{ \, a_t p^2 + b_t p + g_t( p , \min\{ p -
  *     P^{mn}_t , P^{mx}_t - p \} ) \, : \, P^{mn}_t \leq p \leq P^{mx}_t
@@ -429,12 +435,17 @@ namespace SMSpp_di_unipi_it
  * that is on most of the time with slow ramps and rewarded reserves. Hence
  * they are strengthened by the cost-to-go \f$ W^{on}_t \f$, \f$ W^{off}_t
  * \f$ of the relaxation of ThermalUnitDPSolverBase::build_ramp_ctg(), which
- * keeps the ramps and the start-up and shut-down costs and drops the
- * minimum up and down times, with \f$ \lfloor T / 8 \rfloor \f$ intervals
+ * keeps the ramps, the start-up and shut-down costs, the tiers of the
+ * start-ups by the off layers and the minimum down time of a shut-down and
+ * drops the minimum up time, with \f$ \lfloor T / 8 \rfloor \f$ intervals
  * for the ramp terms of the band of the reserves (none if they would be
- * fewer than 16). As \f$ W^{off}_k \f$ is not larger than the
- * cost of the instants after \f$ k \f$ of a schedule off at \f$ k \f$,
- * \f$ h( ( k , 0 ) ) \f$ is replaced by its maximum with \f$ W^{off}_k
+ * fewer than 16). The arcs out of the off node \f$ ( k , 0 ) \f$ reach
+ * the on nodes at \f$ j \geq k + \tau^- \f$ only, hence every completion
+ * of the node is off at \f$ k , \ldots , r = \min\{ k + \tau^- - 1 ,
+ * T - 1 \} \f$ and ready to start after \f$ r \f$, with the tier of its
+ * whole off run; as \f$ W^{off}_r \f$ of the layer 0 is not larger than
+ * the cost of the instants after \f$ r \f$ of such a schedule,
+ * \f$ h( ( k , 0 ) ) \f$ is replaced by its maximum with \f$ W^{off}_r
  * \f$, and \f$ h( ( i , 1 ) ) \f$ by its maximum with
  * \f[
  *   \min\bigl\{ \, a_i p^2 + b_i p + c_i + g_i( p , \min\{ p - P^{mn}_i ,
@@ -541,15 +552,31 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  bool has_var_solution( void ) override { return( f_end.pred ); }
 
  /// returns a valid lower bound on the optimal objective function value
- OFValue get_lb( void ) override { return( f_end.lab ); }
+ /** The value of the path, less the error that the domination within
+  * dblDomEps of the economic dispatches with labels may have made: the
+  * sum over the instants of the largest excess, at most \f$ \varepsilon /
+  * T \f$, over a state of the one that has removed it within the slack
+  * there in the last run, which solves them all again, the runs of a path
+  * being disjoint [see ThermalUnitDPSolverBase::dblDomEps]; the value
+  * itself if no state has been so removed. */
+ OFValue get_lb( void ) override;
 
- /// returns a valid upper bound on the optimal objective function value
- OFValue get_ub( void ) override { return( f_end.lab ); }
-
- /// returns the value of the current solution, if any
- OFValue get_var_value( void ) override {
+ /// returns the value of the schedule that get_var_solution() writes
+ /** The optimal value after compute(), that of the schedule of the pool
+  * after a new_var_solution() that returned true [see Solver::get_ub()]. */
+ OFValue get_ub( void ) override {
   return( f_pool_sols > 1 ? f_pool_val : f_end.lab );
   }
+
+ /// returns the value of the current solution, if any
+ OFValue get_var_value( void ) override { return( get_ub() ); }
+
+ /// returns the number of calls to compute() so far
+ /** Each line of the log [see Solver::strLogFileName] carries it, so that
+  * the lines of a solve can be matched with the caller (e.g., with the
+  * iteration of a Lagrangian dual whose component is solved twice in the
+  * same iteration). */
+ long get_elapsed_calls( void ) const override { return( f_ncalls ); }
 
  /// moves to the next schedule of the pool of the eps-optimal ones
  /** After compute(), the optimal schedule is the first of a pool of at most
@@ -567,13 +594,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   * the pool holds the arcs of the eps-optimal schedules, which a master
   * problem built on the arcs, as the restricted DP formulation of
   * ThermalUnitBlock, may need besides the optimal one. The schedule is
-  * written by get_var_solution() and its value is given by get_var_value(),
-  * while get_lb() and get_ub() stay at the optimal value; the next compute()
-  * goes back to the optimal schedule. The pool needs the labels of every
-  * node, hence it is empty with intBoundPrune nonzero, for a unit whose
-  * states carry labels and for a unit with a design decision. The backward
-  * pass costs as much as the shortest path, i.e., \f$ O( T^2 ) \f$ arcs
-  * without any economic dispatch, and each schedule as its recovery. */
+  * written by get_var_solution() and its value is given by get_var_value()
+  * and get_ub(), as Solver asks, while get_lb() stays at the optimal value;
+  * the next compute() goes back to the optimal schedule. The pool needs the
+  * labels of every node, hence it is empty with intBoundPrune nonzero, for
+  * a unit whose states carry labels and for a unit with a design decision.
+  * The backward pass costs as much as the shortest path, i.e.,
+  * \f$ O( T^2 ) \f$ arcs without any economic dispatch, and each schedule
+  * as its recovery. */
  bool new_var_solution( void ) override;
 
 /*--------------------------------------------------------------------------*/
@@ -663,7 +691,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_bound_prune = value;
    return;
    }
-  Solver::set_par( par , value );
+  ThermalUnitDPSolverBase::set_par( par , value );
   }
 
  [[nodiscard]] int get_int_par( idx_type par ) const override {
@@ -675,7 +703,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return( f_par_min_n );
   if( par == intBoundPrune )
    return( f_bound_prune );
-  return( Solver::get_int_par( par ) );
+  return( ThermalUnitDPSolverBase::get_int_par( par ) );
   }
 
  [[nodiscard]] idx_type get_num_int_par( void ) const override {
@@ -709,6 +737,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /*--------------------------------------------------------------------------*/
 
  /// honored parameters: dblRAccSol and dblAAccSol [see new_var_solution()]
+ /// and dblDomEps [see ThermalUnitDPSolverBase::dblDomEps]
  void set_par( idx_type par , double value ) override {
   if( par == dblRAccSol )
    f_racc_sol = value;
@@ -716,7 +745,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    if( par == dblAAccSol )
     f_aacc_sol = value;
    else
-    Solver::set_par( par , value );
+    ThermalUnitDPSolverBase::set_par( par , value );
   }
 
  [[nodiscard]] double get_dbl_par( idx_type par ) const override {
@@ -724,7 +753,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return( f_racc_sol );
   if( par == dblAAccSol )
    return( f_aacc_sol );
-  return( Solver::get_dbl_par( par ) );
+  return( ThermalUnitDPSolverBase::get_dbl_par( par ) );
   }
 
 /*--------------------------------------------------------------------------*/
@@ -767,6 +796,19 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /*--------------------------------------------------------------------------*/
 
  protected:
+
+ /// one pass backward on the arcs of the graph, with their costs
+ /** Computes, backward in the topological order, the least cost from each
+  * node to the destination over the arcs of the graph with their costs, as
+  * the pool of new_var_solution() does, and returns that of the source,
+  * i.e., the optimal value if the economic dispatches of all the on nodes
+  * are solved; it allocates nothing after the first call on a graph. It
+  * needs the arcs of a full pass: after a compute() with intBoundPrune 0
+  * on a unit without labels nor design, and it returns +INF otherwise, as
+  * new_var_solution() returns false. It is the bare pass on the arcs,
+  * with no economic dispatch, which a derived class may time to compare it
+  * with a solve. */
+ double backward_pass( void );
 
  /// builds the graph
  void build_graph( void );
@@ -947,6 +989,20 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    peak = f_peak;
    }
 
+  /// the error the domination within dblDomEps may have made at each
+  /// instant: \p s[ k ] becomes the larger of itself and the largest
+  /// excess, within the slack, with which a state at \f$ k \f$ has been
+  /// removed by the sweeps since clear_slack() (only LabelledEDSolver
+  /// removes any)
+
+  void add_slack( std::vector< double > & s ) const {
+   for( Index k = 0 ; k < f_slack.size() ; ++k )
+    s[ k ] = std::max( s[ k ] , f_slack[ k ] );
+   }
+
+  /// forgets the errors of add_slack()
+  void clear_slack( void ) { f_slack.clear(); }
+
 /*--------------------------------------------------------------------------*/
 /*-------------------- PRIVATE FIELDS OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -973,6 +1029,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   unsigned long f_kept{ 0 };          ///< [see states()]
   unsigned long f_peak{ 0 };
   std::vector< Index > f_fin;         ///< the entries of finite()
+  std::vector< double > f_slack;      ///< [see add_slack()]
 
  };  // end( class( EDSolver ) )
 
@@ -1141,9 +1198,10 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   /// minimizer in \p p; +INF if it cannot close there
   double closing( Index k , std::size_t i , double & p );
 
-  /// the domination of the states f_nF, f_nS of an instant [see
-  /// ThermalUnitDPSolverBase::prune_states()]
-  void prune( void );
+  /// the domination of the states f_nF, f_nS of the instant \p k [see
+  /// ThermalUnitDPSolverBase::prune_states()], with the offset of that
+  /// instant [see ThermalUnitDPSolverBase::label_offset()]
+  void prune( Index k );
 
   /// the states of the current instant and of the next one
   std::vector< PQFun > f_F , f_nF;
@@ -1160,10 +1218,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   Index f_sc_k{ 0 };
   bool f_sc_ok{ false };
   PruneScratch f_ws;             ///< scratch of prune()
-  /// the answers of label_dominates() [see prune()], valid for the loading
-  /// of the parameters f_ldom_epoch [see f_load_epoch]
-  std::vector< signed char > f_ldom;
-  unsigned long f_ldom_epoch{ 0 };
+  /// the answers of label_dominance() [see prune()]
+  LabelDomCache f_ldom;
 
  };  // end( class( LabelledEDSolver ) );
 
@@ -1579,6 +1635,13 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// builds v_pool_arcs, v_pool_succ and v_pool_used
  void pool_build( void );
 
+ /// the least cost from each node to d in f_back, by the topological
+ /// order, and the successor that gives it in v_pool_succ if Succ
+ template< bool Succ >
+ void back_costs( void );
+
+ std::vector< double > f_back;  ///< the least costs of back_costs()
+
  /// puts back the predecessors of the shortest path
  void pool_restore( void );
 
@@ -1642,6 +1705,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_reopen{ 0 } , f_selected{ 0 } ,
    f_ed_steps{ 0 } , f_st_built{ 0 } , f_st_kept{ 0 } , f_st_peak{ 0 } ,
    f_ndom{ 0 };
+
+ /// the calls to compute() [see get_elapsed_calls()], and the seconds that
+ /// the bounds of the last solve took, measured only with a log
+ long f_ncalls{ 0 };
+ double f_bnd_time{ 0 };
 
 /// the graph as the domain of the best-first searches of intBoundPrune = 2,
  /// and the searches with the structures that they keep from one solve to

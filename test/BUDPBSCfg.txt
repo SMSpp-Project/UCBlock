@@ -1,0 +1,35 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - -  BUDPBSCfg.txt  - - - - - - - - - - - - - - -
+#
+# BlockSolverConfig of a BatteryUnitBlock in the tests that compare its
+# dynamic programming Solver with the :MILPSolver, which solves the LP of
+# the unit [see ConvMILPCfg.txt]: the first Solver is the one under test,
+# the second one the reference
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+BlockSolverConfig     # exact type of the Configuration object
+
+1  # the BlockSolverConfig is a "differential" one
+
+2  # number of (the names of) Solver in this BlockSolverConfig
+
+# now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
+BatteryUnitDPSolver    # name of 1st Solver
+GRBMILPSolver          # name of 2nd Solver
+
+2  # number of ComputeConfig in this BlockSolverConfig
+
+# now all the ComputeConfig
+# 1st ComputeConfig, none: the defaults - - - - - - - - - - - - - - - - - -
+*  # [none]
+
+# 2nd ComputeConfig, the :MILPSolver - - - - - - - - - - - - - - - - - - - -
+*ConvMILPCfg.txt
+
+# end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - -  END BUDPBSCfg.txt  - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

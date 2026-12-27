@@ -428,6 +428,70 @@ void UnitBlock::map_forward_solution( Block * R3B , Configuration * r3bc ,
 
 /*--------------------------------------------------------------------------*/
 
+bool UnitBlock::map_forward_Modification( Block * R3B , c_p_Mod mod ,
+					  Configuration * r3bc ,
+					  ModParam issuePMod ,
+					  ModParam issueAMod )
+{
+ return( copy_R3_Modification( this , R3B , mod , r3bc , issuePMod ,
+			       issueAMod ,
+			       [ this , R3B ]( c_p_Mod m , ModParam iPM ,
+					       ModParam iAM ) {
+				return( map_forward_physical_Modification(
+					 static_cast< UnitBlock * >( R3B ) ,
+					 m , iPM , iAM ) );
+				} ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool UnitBlock::copy_R3_Modification( Block * block , Block * R3B ,
+				      c_p_Mod mod , Configuration * r3bc ,
+				      ModParam issuePMod ,
+				      ModParam issueAMod ,
+				      const std::function< bool( c_p_Mod ,
+								 ModParam ,
+								 ModParam ) > &
+				      own )
+{
+ if( r3bc || ( ! R3B ) || ( typeid( * R3B ) != typeid( * block ) ) )
+  return( block->Block::map_forward_Modification( R3B , mod , r3bc ,
+						  issuePMod , issueAMod ) );
+
+ if( const auto gmod = dynamic_cast< const GroupModification * >( mod ) ) {
+  // one GroupModification of R3B on each channel, nested in the given one
+  const auto iPM = make_par( par2mod( issuePMod ) ,
+			     R3B->open_channel( par2chnl( issuePMod ) ) );
+  const auto iAM = make_par( par2mod( issueAMod ) ,
+			     R3B->open_channel( par2chnl( issueAMod ) ) );
+
+  bool all = true;
+  try {
+   for( const auto & submod : gmod->sub_Modifications() )
+    if( ! block->map_forward_Modification( R3B , submod.get() , nullptr ,
+					   iPM , iAM ) )
+     all = false;
+   }
+  catch( ... ) {
+   R3B->close_channel( par2chnl( iAM ) );
+   R3B->close_channel( par2chnl( iPM ) );
+   throw;
+   }
+
+  R3B->close_channel( par2chnl( iAM ) );
+  R3B->close_channel( par2chnl( iPM ) );
+  return( all );
+  }
+
+ if( mod->get_Block() != block )  // a Modification of a sub-Block
+  return( block->Block::map_forward_Modification( R3B , mod , nullptr ,
+						  issuePMod , issueAMod ) );
+
+ return( own( mod , issuePMod , issueAMod ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 Block * UnitBlock::copy_R3_Block( const Block * block , Block * base ,
 				  Block * father )
 {

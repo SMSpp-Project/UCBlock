@@ -3092,5 +3092,128 @@ ConversionUnitBlockSolution * ConversionUnitBlockSolution::clone(
  }
 
 /*--------------------------------------------------------------------------*/
+
+bool ConversionUnitBlock::map_forward_physical_Modification(
+				UnitBlock * R3B , c_p_Mod mod ,
+				ModParam issuePMod , ModParam issueAMod )
+{
+ const auto copy = static_cast< ConversionUnitBlock * >( R3B );
+ const auto tmod = dynamic_cast< const ConversionUnitBlockMod * >( mod );
+ if( ! tmod )
+  return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+							issuePMod ,
+							issueAMod ) );
+
+ const auto col = tmod->index();
+ const auto & nms = tmod->nms();
+
+ // the datum [ T ][ col ] of the copy set at the instants of the change to
+ // the values it has here, \p dflt where it is absent
+ const auto matrix = [ & ]( MAdbl ConversionUnitBlock::* data ,
+			    double dflt , bool rows , const char * who ) {
+  std::vector< double > values( nms.size() , dflt );
+  if( ! absent( this->*data ) )
+   for( Index h = 0 ; h < nms.size() ; ++h )
+    values[ h ] = ( this->*data )[ nms[ h ] ][ col ];
+  copy->guts_of_set( copy->*data , dflt , tmod->type() , col ,
+		     MF_dbl_sp( values ) , Subset( nms ) , true , issuePMod ,
+		     issueAMod , rows , who );
+  return( true );
+  };
+
+ // the datum [ T ] of the copy, as above
+ const auto vec = [ & ]( std::vector< double > ConversionUnitBlock::* data ,
+			 const char * who ) {
+  std::vector< double > values( nms.size() , 0 );
+  if( ! ( this->*data ).empty() )
+   for( Index h = 0 ; h < nms.size() ; ++h )
+    values[ h ] = ( this->*data )[ nms[ h ] ];
+  copy->guts_of_set( copy->*data , tmod->type() , MF_dbl_sp( values ) ,
+		     Subset( nms ) , true , issuePMod , issueAMod , who );
+  return( true );
+  };
+
+ // the Range of the indices in nms(), which are contiguous
+ const auto range = [ & ]() {
+  return( nms.empty() ? Range( 0 , 0 ) : Range( nms.front() ,
+						nms.back() + 1 ) );
+  };
+
+ switch( tmod->type() ) {
+  case( ConversionUnitBlockMod::eSetLinT ):
+   return( matrix( & ConversionUnitBlock::v_LinearTerm , 0 , false ,
+		   "ConversionUnitBlock::set_linear_term" ) );
+  case( ConversionUnitBlockMod::eSetQuadT ):
+   return( matrix( & ConversionUnitBlock::v_QuadTerm , 0 , false ,
+		   "ConversionUnitBlock::set_quad_term" ) );
+  case( ConversionUnitBlockMod::eSetPrCost ):
+   return( matrix( & ConversionUnitBlock::v_PrimaryCost , 0 , false ,
+		   "ConversionUnitBlock::set_primary_spinning_reserve_cost"
+		   ) );
+  case( ConversionUnitBlockMod::eSetScCost ):
+   return( matrix( & ConversionUnitBlock::v_SecondaryCost , 0 , false ,
+		   "ConversionUnitBlock::set_secondary_spinning_reserve_cost"
+		   ) );
+  case( ConversionUnitBlockMod::eSetMaxP ):
+   return( matrix( & ConversionUnitBlock::v_MaxPower , 0 , true ,
+		   "ConversionUnitBlock::set_maximum_power" ) );
+  case( ConversionUnitBlockMod::eSetMinP ):
+   return( matrix( & ConversionUnitBlock::v_MinPower , 0 , true ,
+		   "ConversionUnitBlock::set_minimum_power" ) );
+  case( ConversionUnitBlockMod::eSetOpRHS ):
+   return( matrix( & ConversionUnitBlock::v_OperatingRHS , INF , true ,
+		   "ConversionUnitBlock::set_operating_rhs" ) );
+  case( ConversionUnitBlockMod::eSetOpLHS ):
+   return( matrix( & ConversionUnitBlock::v_OperatingLHS , - INF , true ,
+		   "ConversionUnitBlock::set_operating_lhs" ) );
+  case( ConversionUnitBlockMod::eSetRampUp ):
+   return( matrix( & ConversionUnitBlock::v_DeltaRampUp , 0 , true ,
+		   "ConversionUnitBlock::set_delta_ramp_up" ) );
+  case( ConversionUnitBlockMod::eSetRampDown ):
+   return( matrix( & ConversionUnitBlock::v_DeltaRampDown , 0 , true ,
+		   "ConversionUnitBlock::set_delta_ramp_down" ) );
+  case( ConversionUnitBlockMod::eSetConstT ):
+   return( vec( & ConversionUnitBlock::v_ConstTerm ,
+		"ConversionUnitBlock::set_const_term" ) );
+  case( ConversionUnitBlockMod::eSetSUC ):
+   return( vec( & ConversionUnitBlock::v_StartUpCost ,
+		"ConversionUnitBlock::set_startup_costs" ) );
+  case( ConversionUnitBlockMod::eSetSDC ):
+   return( vec( & ConversionUnitBlock::v_ShutDownCost ,
+		"ConversionUnitBlock::set_shutdown_costs" ) );
+  case( ConversionUnitBlockMod::eSetInitP ): {  // nms() are the generators
+   const auto rng = range();
+   copy->set_initial_power( MF_dbl_sp( v_InitialPower ).subspan(
+			     rng.first , rng.second - rng.first ) , rng ,
+			    issuePMod , issueAMod );
+   return( true );
+   }
+  case( ConversionUnitBlockMod::eSetInitDelP ): {
+   const auto rng = range();
+   std::vector< double > values( rng.second - rng.first );
+   for( Index s = rng.first ; s < rng.second ; ++s )
+    values[ s - rng.first ] = get_initial_delayed_power( s , col );
+   copy->set_initial_delayed_power( MF_dbl_sp( values ) , col , rng ,
+				    issuePMod , issueAMod );
+   return( true );
+   }
+  case( ConversionUnitBlockMod::eSetInitUD ): {
+   const int value = f_InitUpDownTime;
+   copy->set_init_updown_time( MF_int_sp( & value , 1 ) , Range( 0 , 1 ) ,
+			       issuePMod , issueAMod );
+   return( true );
+   }
+  case( ConversionUnitBlockMod::eSetInvCost ):
+   copy->set_investment_cost( MF_dbl_sp( & f_InvestmentCost , 1 ) ,
+			      Range( 0 , 1 ) , issuePMod , issueAMod );
+   return( true );
+  default:
+   return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+							 issuePMod ,
+							 issueAMod ) );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 /*------------------- End File ConversionUnitBlock.cpp ---------------------*/
 /*--------------------------------------------------------------------------*/

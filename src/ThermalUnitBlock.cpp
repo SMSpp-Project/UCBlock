@@ -55,30 +55,6 @@ using namespace SMSpp_di_unipi_it;
 /*------------------------------- FUNCTIONS --------------------------------*/
 /*--------------------------------------------------------------------------*/
 
-template< typename T >
-static bool identical( std::vector< T > & vec , const Block::Subset sbst ,
-                       std::span< const T > values ) {
- // returns true if the sub-vector of vec[] corresponding to the indices
- // in sbst is identical to values
- for( Block::Index h = 0 ; h < sbst.size() ; ++h )
-  if( vec[ sbst[ h ] ] != values[ h ] )
-   return( false );
- return( true );
-}
-
-/*--------------------------------------------------------------------------*/
-
-template< typename T >
-static void assign( std::vector< T > & vec , const Block::Subset sbst ,
-                    std::span< const T > values ) {
- // assign to the sub-vector of vec[] corresponding to the indices in sbst
- // the values in values
- for( Block::Index h = 0 ; h < sbst.size() ; ++h )
-  vec[ sbst[ h ] ] = values[ h ];
-}
-
-/*--------------------------------------------------------------------------*/
-
 Block::Subset subset_add( const Block::Subset & sbst , Block::Index dlt ) {
  Block::Subset ret = sbst;
  for( auto & t : ret )
@@ -315,7 +291,7 @@ void ThermalUnitBlock::deserialize( const netCDF::NcGroup & group )
  ::deserialize( group , "InertiaCommitment" , f_time_horizon ,
                 v_InertiaCommitment , true , true , v_change_intervals );
 
- if( ! ( f_ignore_netcdf_vars & 1 ) ) {
+ if( ! f_ignore_netcdf_vars.load( std::memory_order_relaxed ) ) {
   ::deserialize( group , "PrimaryRho" , f_time_horizon , v_PrimaryRho ,
 		 true , true , v_change_intervals );
   if( std::all_of( v_PrimaryRho.begin() , v_PrimaryRho.end() ,
@@ -618,16 +594,23 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
  if( variables_generated() )  // variables have already been generated
   return;                     // nothing to do
 
- UnitBlock::generate_abstract_variables( stvv );
-
  // read Configuration to set the formulation - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
- 
+ // a negative value, or a bit that neither this class nor the derived one
+ // reads [see form_bits()], is refused before anything is generated
+
  Index wf = 1;  // T formulation
  if( ( ! stvv ) && f_BlockConfig )
   stvv = f_BlockConfig->f_static_variables_Configuration;
- if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) )
+ if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) ) {
+  if( ( sci->f_value < 0 ) || ( sci->f_value & ~ form_bits() ) )
+   throw( std::invalid_argument( "ThermalUnitBlock::generate_abstract_"
+                                 "variables: unknown formulation " +
+                                 std::to_string( sci->f_value ) ) );
   wf = sci->f_value;
+  }
+
+ UnitBlock::generate_abstract_variables( stvv );
 
  init_t = first_free_instant( f_InitUpDownTime );
 
@@ -1125,8 +1108,10 @@ void ThermalUnitBlock::generate_abstract_variables( Configuration * stvv )
                               ( f_InitUpDownTime <= 0 ) &&
                               ( v_Y_minus[ j ].first == 0 ) } );
 
- const Index LS = v_StartUpTierDelay.empty() ? 0
-                                             : v_StartUpTierDelay.back();
+ // a single tier is all on the start-up variables, with no Variable of
+ // its own
+ const Index LS = ( v_StartUpTierDelay.size() < 2 ) ? 0
+                  : Index( v_StartUpTierDelay.back() );
  if( f_su_fold && ( LS > f_MinDownTime ) ) {
   const Index S = v_StartUpTierDelay.size();
   for( Index t = init_t ; t < f_time_horizon ; ++t )
@@ -1677,8 +1662,8 @@ void ThermalUnitBlock::build_rows( bool generate_ZOConstraints )
   }
 
   default:
-
-   exit( 1 );
+   throw( std::invalid_argument(
+    "ThermalUnitBlock::build_rows: invalid formulation" ) );
 
  }  // end( switch )
 
@@ -4833,6 +4818,53 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
   throw( std::logic_error( "ThermalUnitBlock::generate_objective: "
 			   "v_start_up must have size horizon - init_t" ) );
 
+ f_shut_down_in_obj = ! v_ShutDownCost.empty();
+
+ // the reserve terms: a reserve enters the Objective if its Variable exist
+ // and either its cost is nonzero at some instant or the Configuration of
+ // the Objective asks for it (bit 0 the primary, bit 1 the secondary) [see
+ // objective_bits()]; an absent cost is 0
+ const int objr = objective_bits( objc );
+
+ auto nonzero = []( const std::vector< double > & cost ) {
+  return( std::any_of( cost.begin() , cost.end() ,
+                       []( double c ) { return( c != 0 ); } ) );
+  };
+
+ f_primary_in_obj = ( reserve_vars & 1u ) &&
+                    ( ! v_primary_spinning_reserve.empty() ) &&
+                    ( ( objr & 1 ) ||
+                      nonzero( v_PrimarySpinningReserveCost ) );
+
+ f_secondary_in_obj = ( reserve_vars & 2u ) &&
+                      ( ! v_secondary_spinning_reserve.empty() ) &&
+                      ( ( objr & 2 ) ||
+                        nonzero( v_SecondarySpinningReserveCost ) );
+
+ // seed the change-detection cache with the initial design cost, so that the
+ // first (no-op) rewrite of the coefficient vector by a dualizing Solver does
+ // not issue a useless eSetInvCost (the DP Solvers read the initial value
+ // directly at setup via get_design_cost()), the cost of one copy as
+ // get_design_cost()
+ if( f_InvestmentCost != 0 )
+  f_last_design_cost = f_InvestmentCost;
+
+ auto vars = objective_terms();
+ f_obj_ntub = vars.size();
+ objective.set_function( new DQuadFunction( std::move( vars ) ) );
+ objective.set_sense( Objective::eMin );
+
+ // set Block objective
+ set_objective( &objective , eNoMod );
+
+ set_objective_generated();
+
+}  // end( ThermalUnitBlock::generate_objective )
+
+/*--------------------------------------------------------------------------*/
+
+DQuadFunction::v_coeff_triple ThermalUnitBlock::objective_terms( void )
+{
  DQuadFunction::v_coeff_triple vars;
 
  // NOTE: the design (investment) variable, if present, is added LAST (after
@@ -4849,7 +4881,6 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
                                    v_StartUpCost[ t ] + fold , 0 ) );
 
  // add the shut-down variables, if the unit pays anything to shut down - - -
- f_shut_down_in_obj = ! v_ShutDownCost.empty();
  if( f_shut_down_in_obj )
   for( Index t = init_t ; t < f_time_horizon ; ++t )
    vars.push_back( std::make_tuple( & v_shut_down[ t - init_t ] ,
@@ -4872,36 +4903,6 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
  if ( ! v_RefSchedule.empty() )
   for( Index t = 0 ; t < f_time_horizon ; ++t )
    vars.push_back( std::make_tuple( & v_abs_ref_schedule[ t ] , 1 , 0 ) );
-
- // the reserve terms: a reserve enters the Objective if its Variable exist
- // and either its cost is nonzero at some instant or the Configuration of
- // the Objective asks for it (bit 0 the primary, bit 1 the secondary), \p
- // objc or else the one of the BlockConfig; an absent cost is 0
- int objr = 0;
- auto extract_objr = [ & objr ]( Configuration * c ) {
-  if( auto sc = dynamic_cast< SimpleConfiguration< int > * >( c ) ) {
-   objr = sc->f_value;
-   return( true );
-   }
-  return( false );
-  };
- if( ( ! extract_objr( objc ) ) && f_BlockConfig )
-  extract_objr( f_BlockConfig->f_objective_Configuration );
-
- auto nonzero = []( const std::vector< double > & cost ) {
-  return( std::any_of( cost.begin() , cost.end() ,
-                       []( double c ) { return( c != 0 ); } ) );
-  };
-
- f_primary_in_obj = ( reserve_vars & 1u ) &&
-                    ( ! v_primary_spinning_reserve.empty() ) &&
-                    ( ( objr & 1 ) ||
-                      nonzero( v_PrimarySpinningReserveCost ) );
-
- f_secondary_in_obj = ( reserve_vars & 2u ) &&
-                      ( ! v_secondary_spinning_reserve.empty() ) &&
-                      ( ( objr & 2 ) ||
-                        nonzero( v_SecondarySpinningReserveCost ) );
 
  if( f_primary_in_obj ) {
   // add the primary spinning reserve variables - - - - - - - - - - - - - - -
@@ -4995,26 +4996,51 @@ void ThermalUnitBlock::generate_objective( Configuration * objc )
  // update_objective_investment() (which issues a eSetInvCost
  // ThermalUnitBlockMod for the DP Solvers), independent of all the optional
  // sections that may precede it.
- if( f_InvestmentCost != 0 ) {
+ if( f_InvestmentCost != 0 )
   vars.push_back( std::make_tuple( & design ,
                                    f_InvestmentCost , 0 ) );
-  // seed the change-detection cache with the initial design cost, so that the
-  // first (no-op) rewrite of the coefficient vector by a dualizing Solver does
-  // not issue a useless eSetInvCost (the DP Solvers read the initial value
-  // directly at setup via get_design_cost()), the cost of one copy as
-  // get_design_cost()
-  f_last_design_cost = f_InvestmentCost;
-  }
 
- objective.set_function( new DQuadFunction( std::move( vars ) ) );
- objective.set_sense( Objective::eMin );
+ return( vars );
 
- // set Block objective
- set_objective( &objective , eNoMod );
 
- set_objective_generated();
+ }  // end( ThermalUnitBlock::objective_terms )
 
-}  // end( ThermalUnitBlock::generate_objective )
+/*--------------------------------------------------------------------------*/
+
+int ThermalUnitBlock::objective_bits( Configuration * objc ) const
+{
+ int objr = 0;
+ auto extract_objr = [ & objr ]( Configuration * c ) {
+  if( auto sc = dynamic_cast< SimpleConfiguration< int > * >( c ) ) {
+   objr = sc->f_value;
+   return( true );
+   }
+  return( false );
+  };
+ if( ( ! extract_objr( objc ) ) && f_BlockConfig )
+  extract_objr( f_BlockConfig->f_objective_Configuration );
+ return( objr );
+
+ }  // end( ThermalUnitBlock::objective_bits )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlock::restore_objective( void )
+{
+ // the design variable only lives in the Objective [see get_design_cost()]
+ auto qf = static_cast< DQuadFunction * >( objective.get_function() );
+ auto vars = objective_terms();
+ auto tail = objective_tail_terms();
+ vars.insert( vars.end() , tail.begin() , tail.end() );
+ for( Index i = 0 ; i < vars.size() ; ++i )
+  if( ( std::get< 0 >( vars[ i ] ) != & design ) &&
+      ( ( qf->get_linear_coefficient( i ) != std::get< 1 >( vars[ i ] ) ) ||
+        ( qf->get_quadratic_coefficient( i ) !=
+          std::get< 2 >( vars[ i ] ) ) ) )
+   qf->modify_term( i , std::get< 1 >( vars[ i ] ) ,
+                    std::get< 2 >( vars[ i ] ) , eNoMod );
+
+ }  // end( ThermalUnitBlock::restore_objective )
 
 /*--------------------------------------------------------------------------*/
 /*---------------- METHODS FOR CHECKING THE ThermalUnitBlock ---------------*/
@@ -5053,77 +5079,32 @@ bool ThermalUnitBlock::is_feasible( bool useabstract , Configuration * fsbc )
  bool rel_viol = true;
  extract_tolerance( fsbc , f_BlockConfig , tol , rel_viol );
 
- return(
-  UnitBlock::is_feasible( useabstract )
-  // Variables
-  && ColVariable::is_feasible( v_start_up , tol )
-  && ColVariable::is_feasible( v_shut_down , tol )
-  && ColVariable::is_feasible( v_primary_spinning_reserve , tol )
-  && ColVariable::is_feasible( v_secondary_spinning_reserve , tol )
-  && ColVariable::is_feasible( v_commitment , tol )
-  && ColVariable::is_feasible( v_commitment_plus , tol )
-  && ColVariable::is_feasible( v_commitment_minus , tol )
-  && ColVariable::is_feasible( v_active_power , tol )
-  && ColVariable::is_feasible( v_reactive_power , tol )
-  && ColVariable::is_feasible( v_active_power_h_k , tol )
-  && ColVariable::is_feasible( l_dp_y , tol )
-  && ColVariable::is_feasible( l_dp_ym , tol )
-  && ColVariable::is_feasible( l_dp_p , tol )
-  && ColVariable::is_feasible( l_dp_z , tol )
-  && ColVariable::is_feasible( v_pr_h_k , tol )
-  && ColVariable::is_feasible( v_sr_h_k , tol )
-  && ColVariable::is_feasible( l_dp_pr , tol )
-  && ColVariable::is_feasible( l_dp_sr , tol )
-  && ColVariable::is_feasible( v_active_power_h , tol )
-  && ColVariable::is_feasible( v_active_power_k , tol )
-  && ColVariable::is_feasible( v_cut , tol )
-  && ColVariable::is_feasible( v_cut_h_k , tol )
-  && ColVariable::is_feasible( v_cut_h , tol )
-  && ColVariable::is_feasible( v_cut_k , tol )
-  && ColVariable::is_feasible( v_cut_teta , tol )
-  && ColVariable::is_feasible( v_abs_ref_schedule , tol )
-  && design.is_feasible( tol )
-  // Constraints: notice that the ZOConstraints are not checked, since the
-  // corresponding check is made on the ColVariable
-  && RowConstraint::is_feasible( CommitmentDesign_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( StartUp_ShutDown_Variables_Const , tol ,
-				 rel_viol )
-  && RowConstraint::is_feasible( StartUp_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( ShutDown_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( RampUp_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( RampDown_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( MinPower_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( MaxPower_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( PrimaryRho_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( SecondaryRho_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Reserve_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Eq_ActivePower_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Eq_Reserve_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( DPPrimaryRho_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( DPSecondaryRho_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Eq_Commitment_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Eq_StartUp_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Eq_ShutDown_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Network_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Init_PC_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Eq_PC_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( Max_SUSD_PC_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( fixed_to_max_Power_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( PC_cuts , tol , rel_viol )
-  && RowConstraint::is_feasible( ShutDownZero_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( MaxPower5_Const.rows , tol , rel_viol )
-  && RowConstraint::is_feasible( MaxPower6_Const.rows , tol , rel_viol )
-  && RowConstraint::is_feasible( RampUpSUSD_Const.rows , tol , rel_viol )
-  && RowConstraint::is_feasible( RampDownSUSD_Const.rows , tol , rel_viol )
-  && RowConstraint::is_feasible( Commitment_fixed_to_One_Const , tol ,
-				 rel_viol )
-  && RowConstraint::is_feasible( Reference_Schedule_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( ReactivePower_Bound_Const , tol
-				 , rel_viol )
-  && RowConstraint::is_feasible( ReactivePowerMax_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( ReactivePowerMin_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( ActivePower_Bound_Const , tol , rel_viol )
-  && RowConstraint::is_feasible( ArcBound_Const , tol , rel_viol ) );
+ if( ! UnitBlock::is_feasible( useabstract ) )
+  return( false );
+
+ // every group of Variable and of RowConstraint of the Block, those of a
+ // derived class included, so that no group can be left out: the
+ // FRowConstraint by their own type, the others (the BoxConstraint) as
+ // RowConstraint; a ZOConstraint is checked on its Variable
+ bool ok = design.is_feasible( tol );
+ for_each_variable_group( [ & ]( const BaseGroup & g ) {
+  if( ok )
+   g.for_each_as< ColVariable >( [ & ]( ColVariable & v ) {
+    ok = ok && v.is_feasible( tol );
+    } );
+  } );
+ for_each_constraint_group( [ & ]( const BaseGroup & g ) {
+  if( ! ok )
+   return;
+  if( ! g.for_each_as< FRowConstraint >( [ & ]( FRowConstraint & c ) {
+	ok = ok && RowConstraint::is_feasible( c , tol , rel_viol );
+	} ) )
+   g.for_each_as< RowConstraint >( [ & ]( RowConstraint & c ) {
+    ok = ok && RowConstraint::is_feasible( c , tol , rel_viol );
+    } );
+  } );
+
+ return( ok );
 
 }  // end( ThermalUnitBlock::is_feasible )
 
@@ -6032,25 +6013,23 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
   throw( std::invalid_argument( "ThermalUnitBlock::set_startup_costs: "
                                 "the span is shorter than the Subset" ) );
 
- if( v_StartUpCost.empty() ) {
-  if( std::all_of( values.begin() ,
-                   values.begin() + subset.size() ,
-                   []( double cst ) { return( cst == 0 ); } ) )
-   return;
-
-  v_StartUpCost.assign( f_time_horizon , 0 );
- }
+ // absent costs are 0, and are given only if a nonzero one is set (not
+ // in a dry run)
+ const bool fill = v_StartUpCost.empty();
+ if( fill && std::all_of( values.begin() , values.begin() + subset.size() ,
+                          []( double cst ) { return( cst == 0 ); } ) )
+  return;
 
  std::vector< double > sorted;  // the values in the order of the subset
  if( ! ordered )
   sort_by_index( subset , values , sorted );
 
- if( subset.back() >= v_StartUpCost.size() )
+ if( subset.back() >= f_time_horizon )
   throw( std::invalid_argument(
    "ThermalUnitBlock::set_startup_costs: invalid index in subset." ) );
 
- if( identical( v_StartUpCost , subset , values ) )  // if nothing changes
-  return;                                                 // return
+ if( ( ! fill ) && identical( v_StartUpCost , subset , values ) )
+  return;                                       // if nothing changes, return
 
  // the order of the variables in the Objective Function is:
  //
@@ -6065,9 +6044,12 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
   throw( std::invalid_argument(
   "ThermalUnitBlock::set_startup_costs: invalid starting index in subset." ) );
 
- if( not_dry_run( issuePMod ) )
+ if( not_dry_run( issuePMod ) ) {
   // Change the physical representation
+  if( fill )
+   v_StartUpCost.assign( f_time_horizon , 0 );
   assign( v_StartUpCost , subset , values );
+  }
 
  if( not_dry_run( issueAMod ) && objective_generated() ) {
   // Change the abstract representation
@@ -6109,18 +6091,16 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
                                 "the span is shorter than the Range" ) );
 
  c_Index sz = rng.second - rng.first;
- if( v_StartUpCost.empty() ) {
-  if( std::all_of( values.begin() ,
-                   values.begin() + sz ,
-                   []( double cst ) { return( cst == 0 ); } ) )
-   return;
-
-  v_StartUpCost.assign( f_time_horizon , 0 );
- }
+ // absent costs are 0, and are given only if a nonzero one is set (not in
+ // a dry run)
+ const bool fill = v_StartUpCost.empty();
+ if( fill && std::all_of( values.begin() , values.begin() + sz ,
+                          []( double cst ) { return( cst == 0 ); } ) )
+  return;
 
  // If nothing changes, return
- if( std::equal( values.begin() , values.begin() + sz ,
-                 v_StartUpCost.begin() + rng.first ) )
+ if( ( ! fill ) && std::equal( values.begin() , values.begin() + sz ,
+                               v_StartUpCost.begin() + rng.first ) )
   return;
 
  // the order of the variables in the Objective Function is:
@@ -6136,11 +6116,14 @@ void ThermalUnitBlock::set_startup_costs( MF_dbl_sp values ,
   throw( std::invalid_argument( "ThermalUnitBlock::set_startup_costs: invalid"
                                 " starting index in range." ) );
 
- if( not_dry_run( issuePMod ) )
+ if( not_dry_run( issuePMod ) ) {
   // Change the physical representation
+  if( fill )
+   v_StartUpCost.assign( f_time_horizon , 0 );
   std::copy( values.begin() ,
              values.begin() + sz ,
              v_StartUpCost.begin() + rng.first );
+  }
 
  if( not_dry_run( issueAMod ) && objective_generated() ) {
   // Change the abstract representation
@@ -6238,7 +6221,7 @@ void ThermalUnitBlock::update_objective_tiers(
   for( Index t = init_t ; t < f_time_horizon ; ++t )
    put( t - init_t , v_StartUpCost[ t ] + su_fold( kappa ) );
 
- const Index first = tier_objective_start( qf );
+ const Index first = tier_objective_start();
  for( Index i = 0 ; i < v_tier_terms.size() ; ++i )
   put( first + i , tier_coef( v_tier_terms[ i ] , kappa ) );
 
@@ -6325,34 +6308,37 @@ std::vector< double > ThermalUnitBlock::tier_objective_costs(
  // last tier is on the start-up variables, and a Variable of v_tier_terms
  // in it has coefficient 0, which cannot change [see
  // start_up_tier_objective()]
- const Index start = tier_objective_start( qf );
+ const Index start = tier_objective_start();
  const double fold = su_fold( v_StartUpTierCost );
  auto kappa = v_StartUpTierCost;
  std::vector< bool > seen( kappa.size() , false );
+ std::vector< double > coef( kappa.size() );  // the coefficient of tier s
  for( Index i = first ; i < last ; ++i ) {
   const Index s = tier_of( v_tier_terms[ i ] );
-  kappa[ s ] = qf->get_linear_coefficient( start + i ) + fold;
+  if( seen[ s ] )
+   continue;
+  coef[ s ] = qf->get_linear_coefficient( start + i );
+  kappa[ s ] = coef[ s ] + fold;
   seen[ s ] = true;
   }
 
  // a refused change gives the Objective back the coefficients of the
- // current costs, so that it stays in step with them
+ // physical representation, those of the other sections of the same
+ // Modification included, so that it stays in step with it
  auto refuse = [ & ]( const std::string & why ) {
-  update_objective_tiers( v_StartUpTierCost , eNoMod );
+  restore_objective();
   throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: " +
                                 why ) );
   };
 
- if( f_su_fold && seen.back() &&
-     ( kappa.back() != v_StartUpTierCost.back() ) )
+ if( f_su_fold && seen.back() && ( coef.back() != 0 ) )
   refuse( "in 3bin and T the cost of the last start-up tier is on the "
           "start-up variables, and it changes only by "
           "set_startup_tier_costs()" );
 
  for( Index i = 0 ; i < v_tier_terms.size() ; ++i ) {
   const Index s = tier_of( v_tier_terms[ i ] );
-  if( seen[ s ] &&
-      ( qf->get_linear_coefficient( start + i ) != kappa[ s ] - fold ) )
+  if( seen[ s ] && ( qf->get_linear_coefficient( start + i ) != coef[ s ] ) )
    refuse( "the cost of a start-up tier is the same for all its Variable, "
            "and a change of the Objective has to give it to all of them" );
   }
@@ -6847,7 +6833,7 @@ void ThermalUnitBlock::set_reactive_linear_term( MF_dbl_sp values ,
 
  if( not_dry_run( issueAMod ) && objective_generated() && f_reactive_power ) {
   auto * qf = static_cast< DQuadFunction * >( objective.get_function() );
-  const Index dpos = reactive_objective_start( qf );
+  const Index dpos = reactive_objective_start();
   Subset tmps = subset_add( subset , dpos );
   DQuadFunction::Vec_FunctionValue tmpv( values.begin() ,
                                          values.begin() + subset.size() );
@@ -6899,7 +6885,7 @@ void ThermalUnitBlock::set_reactive_linear_term( MF_dbl_sp values ,
 
  if( not_dry_run( issueAMod ) && objective_generated() && f_reactive_power ) {
   auto * qf = static_cast< DQuadFunction * >( objective.get_function() );
-  const Index dpos = reactive_objective_start( qf );
+  const Index dpos = reactive_objective_start();
   DQuadFunction::Vec_FunctionValue tmpv( values.begin() ,
                                          values.begin() + sz );
   qf->modify_linear_coefficients( std::move( tmpv ) ,
@@ -7636,10 +7622,12 @@ void ThermalUnitBlock::set_min_up_down_time( Index min_up_time ,
                            "Variable have been generated already, and the "
                            "minimum times decide how many there are" ) );
 
- f_MinUpTime = clamp_min_time( min_up_time , f_time_horizon ,
-                               f_InitUpDownTime , true );
- f_MinDownTime = clamp_min_time( min_down_time , f_time_horizon ,
-                                 f_InitUpDownTime , false );
+ if( not_dry_run( issuePMod ) ) {
+  f_MinUpTime = clamp_min_time( min_up_time , f_time_horizon ,
+                                f_InitUpDownTime , true );
+  f_MinDownTime = clamp_min_time( min_down_time , f_time_horizon ,
+                                  f_InitUpDownTime , false );
+  }
 
  if( issue_pmod( issuePMod , ThermalUnitBlockMod::changes_of(
                  ThermalUnitBlockMod::eSetInitUD ) ) )
@@ -7648,6 +7636,117 @@ void ThermalUnitBlock::set_min_up_down_time( Index min_up_time ,
                            Observer::par2chnl( issuePMod ) );
 
  }  // end( ThermalUnitBlock::set_min_up_down_time )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitBlock::map_forward_physical_Modification( UnitBlock * R3B ,
+                                                          c_p_Mod mod ,
+                                                          ModParam issuePMod ,
+                                                          ModParam issueAMod )
+{
+ const auto tmod = dynamic_cast< const ThermalUnitBlockMod * >( mod );
+ if( ! tmod )
+  return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                        issuePMod ,
+                                                        issueAMod ) );
+
+ const auto copy = static_cast< ThermalUnitBlock * >( R3B );
+
+ using SetR = void ( ThermalUnitBlock::* )( MF_dbl_sp , Range , ModParam ,
+                                            ModParam );
+ using SetS = void ( ThermalUnitBlock::* )( MF_dbl_sp , Subset && , bool ,
+                                            ModParam , ModParam );
+
+ // the vector of data, of size, that the setters set_r and set_s change
+ const auto data = [ & ]( const std::vector< double > & v , Index size ,
+                          double dflt , SetR set_r , SetS set_s ) {
+  return( copy_R3_data< ThermalUnitBlockRngdMod , ThermalUnitBlockSbstMod >(
+           mod , v , size , dflt ,
+           [ & ]( MF_dbl_sp values , Range rng ) {
+            ( copy->*set_r )( values , rng , issuePMod , issueAMod );
+            } ,
+           [ & ]( MF_dbl_sp values , Subset && subset ) {
+            ( copy->*set_s )( values , std::move( subset ) , false ,
+                              issuePMod , issueAMod );
+            } ) );
+  };
+
+ const auto T = f_time_horizon;
+
+ switch( tmod->type() ) {
+  case( ThermalUnitBlockMod::eSetMaxP ):
+   return( data( v_MaxPower , T , 0 , & ThermalUnitBlock::set_maximum_power ,
+                 & ThermalUnitBlock::set_maximum_power ) );
+  case( ThermalUnitBlockMod::eSetAv ):
+   return( data( v_Availability , T , 1 ,
+                 & ThermalUnitBlock::set_availability ,
+                 & ThermalUnitBlock::set_availability ) );
+  case( ThermalUnitBlockMod::eSetSUC ):
+   return( data( v_StartUpCost , T , 0 ,
+                 & ThermalUnitBlock::set_startup_costs ,
+                 & ThermalUnitBlock::set_startup_costs ) );
+  case( ThermalUnitBlockMod::eSetSDC ):
+   return( data( v_ShutDownCost , T , 0 ,
+                 & ThermalUnitBlock::set_shutdown_costs ,
+                 & ThermalUnitBlock::set_shutdown_costs ) );
+  case( ThermalUnitBlockMod::eSetLinT ):
+   return( data( v_LinearTerm , T , 0 , & ThermalUnitBlock::set_linear_term ,
+                 & ThermalUnitBlock::set_linear_term ) );
+  case( ThermalUnitBlockMod::eSetQuadT ):
+   return( data( v_QuadTerm , T , 0 , & ThermalUnitBlock::set_quad_term ,
+                 & ThermalUnitBlock::set_quad_term ) );
+  case( ThermalUnitBlockMod::eSetConstT ):
+   return( data( v_ConstTerm , T , 0 , & ThermalUnitBlock::set_const_term ,
+                 & ThermalUnitBlock::set_const_term ) );
+  case( ThermalUnitBlockMod::eSetPrSpResCost ):
+   return( data( v_PrimarySpinningReserveCost , T , 0 ,
+                 & ThermalUnitBlock::set_primary_spinning_reserve_cost ,
+                 & ThermalUnitBlock::set_primary_spinning_reserve_cost ) );
+  case( ThermalUnitBlockMod::eSetSecSpResCost ):
+   return( data( v_SecondarySpinningReserveCost , T , 0 ,
+                 & ThermalUnitBlock::set_secondary_spinning_reserve_cost ,
+                 & ThermalUnitBlock::set_secondary_spinning_reserve_cost ) );
+  case( ThermalUnitBlockMod::eSetReactiveLinT ):
+   return( data( v_ReactiveLinearTerm , T , 0 ,
+                 & ThermalUnitBlock::set_reactive_linear_term ,
+                 & ThermalUnitBlock::set_reactive_linear_term ) );
+  case( ThermalUnitBlockMod::eSetSUTC ):
+   return( data( v_StartUpTierCost , v_StartUpTierCost.size() , 0 ,
+                 & ThermalUnitBlock::set_startup_tier_costs ,
+                 & ThermalUnitBlock::set_startup_tier_costs ) );
+  case( ThermalUnitBlockMod::eSetInitP ): {
+   std::vector< double > values = { f_InitialPower };
+   copy->set_initial_power( MF_dbl_sp( values ) , Range( 0 , 1 ) ,
+                            issuePMod , issueAMod );
+   return( true );
+   }
+  case( ThermalUnitBlockMod::eSetInitUD ): {
+   // the minimum times first, which clamp_min_time() cuts at the bound
+   // that InitUpDownTime puts on them, and that can only change before the
+   // Variable of the copy are generated
+   if( ( copy->f_MinUpTime != f_MinUpTime ) ||
+       ( copy->f_MinDownTime != f_MinDownTime ) )
+    copy->set_min_up_down_time( f_MinUpTime , f_MinDownTime , issuePMod );
+   if( copy->f_InitUpDownTime != f_InitUpDownTime ) {
+    std::vector< int > values = { f_InitUpDownTime };
+    copy->set_init_updown_time( MF_int_sp( values ) , Range( 0 , 1 ) ,
+                                issuePMod , issueAMod );
+    }
+   return( true );
+   }
+  case( ThermalUnitBlockMod::eSetInvCost ):
+   // issued by a change of the abstract Objective, the design cost having
+   // no datum of its own
+  case( ThermalUnitBlockMod::eFixVars ):
+  case( ThermalUnitBlockMod::eUnfixVars ):
+   // issued by a VariableMod of the abstract representation
+   return( false );
+  default:
+   return( UnitBlock::map_forward_physical_Modification( R3B , mod ,
+                                                         issuePMod ,
+                                                         issueAMod ) );
+  }
+ }  // end( ThermalUnitBlock::map_forward_physical_Modification )
 
 /*--------------------------------------------------------------------------*/
 
@@ -8009,11 +8108,11 @@ void ThermalUnitBlock::set_tier_solution( void )
  auto Ci = get_const_commitment( 0 );
  const Index T = f_time_horizon;
 
- // defined only for an integer commitment, as the path [see
- // solution_path()]
+ // defined only for a commitment integer up to IntTol, the commitment being
+ // read rounded
  for( Index t = 0 ; t < T ; ++t ) {
   const double ut = Ci[ t ].get_value();
-  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > 1e-6 )
+  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > IntTol )
    return;
   }
 
@@ -8066,12 +8165,12 @@ bool ThermalUnitBlock::solution_path(
  on_arcs.clear();
  off_arcs.clear();
 
- // the path is defined only for an integer commitment: a fractional one
- // (e.g., a convex combination of schedules) is a combination of paths
- // that it does not identify
+ // the path is defined only for a commitment integer up to IntTol: a
+ // fractional one (e.g., a convex combination of schedules) is a
+ // combination of paths that it does not identify
  for( Index t = 0 ; t < T ; ++t ) {
   const double ut = Ci[ t ].get_value();
-  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > 1e-6 )
+  if( std::min( std::abs( ut ) , std::abs( 1 - ut ) ) > IntTol )
    return( false );
   }
 
@@ -8243,6 +8342,42 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
   return( qf->get_quadratic_coefficient( i ) );
   };
 
+ // the changes that are refused, each of them before any section of the
+ // Modification is folded into the data, the Objective being given back the
+ // coefficients of the physical representation [see restore_objective()]:
+ // a quadratic coefficient of a Variable appended by a derived class [see
+ // objective_tail()], a coefficient of the deviation from the reference
+ // schedule that is not 1, and that of a Variable that is not in the
+ // Objective; those of the tiers are checked by tier_objective_costs()
+ const Index ntub_all = f_obj_ntub + objective_tail();
+ const Index dev_start = 3 * th - init_t + shut_down_offset();
+ const Index dev_end = dev_start + ( v_RefSchedule.empty() ? 0 : th );
+ const Index react_start = f_obj_ntub - ( ( f_InvestmentCost != 0 ) ? 1 : 0 )
+                           - v_tier_terms.size() - ( f_reactive_power ? th
+                                                                      : 0 );
+ const Index none_start = ( AR & PCuts ) ? react_start : cut_section_start();
+ auto refuse = [ & ]( const std::string & why ) {
+  restore_objective();
+  throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: " +
+                                why ) );
+  };
+ auto check = [ & ]( Index i ) {
+  if( i >= ntub_all )
+   return;  // appended by others
+  if( i >= f_obj_ntub ) {
+   if( qcoef( i ) != 0 )
+    refuse( "the Variable appended by a derived class have no quadratic "
+            "term" );
+   return;
+   }
+  if( ( i >= dev_start ) && ( i < dev_end ) &&
+      ( ( coef( i ) != 1 ) || ( qcoef( i ) != 0 ) ) )
+   refuse( "the coefficients of the schedule-deviation variables cannot "
+           "change" );
+  if( ( i >= none_start ) && ( i < react_start ) )
+   refuse( "the cost of a Variable that is not in the Objective changes" );
+  };
+
  // C05FunctionModLinRngd / DQuadFunctionModRngd - - - - - - - - - - - - - - -
  // split the Modification in up to 5 physical Modification by calling the
  // appropriate set_*() methods (ranged version) for those among startup,
@@ -8274,12 +8409,19 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    throw( std::invalid_argument(
 		  "ThermalUnitBlock::add_Modification: invalid Range [" +
 		  std::to_string( l ) + ", " + std::to_string( r ) + ")" ) );
+  for( Index i = l ; i < std::min( r , ntub_all ) ; ++i )
+   check( i );
 
-  // the Variable appended by a derived class [see objective_tail()] are the
-  // very last ones: peel off a change to them, and route it to the derived
-  // class; afterwards work with the count of the ThermalUnitBlock ones
+  // the Variable appended by a derived class [see objective_tail()] follow
+  // those of the ThermalUnitBlock: peel off a change to them, and route it
+  // to the derived class; those appended by others come after them and are
+  // left to the abstract representation; afterwards work with the count of
+  // the ThermalUnitBlock ones
   const Index ntail = objective_tail();
-  const Index ntub = qf->get_num_active_var() - ntail;
+  const Index ntub = f_obj_ntub;
+  r = std::min( r , ntub + ntail );
+  if( r <= l )
+   return;  // only the coefficients of Variable appended by others changed
 
   // the design (investment) variable, if present, is the trailing
   // single-var block at index ntub - 1, and the Variable that pay the
@@ -8434,16 +8576,10 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    gr += th;
 
    if( l < gr ) {
-    // their coefficient is 1: a Modification whose range
-    // crosses this section is fine as long as it leaves it there, which is
-    // what a restore of the original costs does
+    // their coefficient is 1, as check() has seen: a Modification whose
+    // range crosses this section is fine as long as it leaves it there,
+    // which is what a restore of the original costs does
     Index r2 = std::min( r , gr );
-    for( Index i = l ; i < r2 ; ++i )
-     if( ( qf->get_linear_coefficient( i ) != 1 ) ||
-	 ( with_quad && ( qf->get_quadratic_coefficient( i ) != 0 ) ) )
-      throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: the "
-       "coefficients of the schedule-deviation variables cannot change" ) );
-
     l = r2;
     if( l == r )
      return;
@@ -8571,19 +8707,31 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
    with_quad = true;
    }
 
+ Subset own_reduced;  // storage when the indices of others are peeled off
  Subset tail_reduced;  // storage when the appended indices are peeled off
  Subset des_reduced;  // storage when the trailing design index is peeled off
  Subset tier_reduced;  // storage when the indices of the tiers are peeled off
  Subset reduced;  // storage when the reactive tail has to be peeled off
  if( sbs ) {
-  if( sbs->back() > qf->get_num_active_var() )
+  if( sbs->back() >= qf->get_num_active_var() )
    throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: "
 				 "invalid Subset" ) );
+  for( auto i : *sbs )
+   check( i );
 
   // the Variable appended by a derived class, the design variable and the
-  // Variable of the tiers, the latter checked first (see the ranged case)
+  // Variable of the tiers, the latter checked first, those appended by
+  // others left to the abstract representation (see the ranged case)
   const Index ntail = objective_tail();
-  const Index ntub = qf->get_num_active_var() - ntail;
+  const Index ntub = f_obj_ntub;
+  if( sbs->back() >= ntub + ntail ) {
+   own_reduced.assign( sbs->begin() ,
+                       std::lower_bound( sbs->begin() , sbs->end() ,
+                                         ntub + ntail ) );
+   sbs = & own_reduced;
+   if( sbs->empty() )
+    return;  // only the coefficients of Variable appended by others changed
+   }
   const Index has_design = ( f_InvestmentCost != 0 ) ? Index( 1 ) : Index( 0 );
   const Index nav = ntub - has_design;
   const Index ntv = nav - v_tier_terms.size();
@@ -8761,13 +8909,7 @@ void ThermalUnitBlock::handle_objective_change( FunctionMod * mod ,
     auto r = l;
     for( ++r ; ( r != sbs->end() ) && ( *r < gr ) ; )
      ++r;
-    while( l != r ) {
-     if( ( qf->get_linear_coefficient( *l ) != 1 ) ||
-	 ( with_quad && ( qf->get_quadratic_coefficient( *l ) != 0 ) ) )
-      throw( std::invalid_argument( "ThermalUnitBlock::add_Modification: the "
-       "coefficients of the schedule-deviation variables cannot change" ) );
-     ++l;
-     }
+    l = r;
     if( r == sbs->end() )
      return;
     }
@@ -8956,6 +9098,11 @@ void ThermalUnitBlockSolution::read( const Block * block )
   v_shut_down.clear();
   }
 
+ // and so are the Variable of the start-up tiers, for the same reason
+ v_su_tier.resize( TUB->get_number_tier_variables() );
+ for( Index i = 0 ; i < v_su_tier.size() ; ++i )
+  v_su_tier[ i ] = TUB->get_tier_variable( i )->get_value();
+
  }  // end( ThermalUnitBlockSolution::read )
 
 /*--------------------------------------------------------------------------*/
@@ -8982,10 +9129,19 @@ void ThermalUnitBlockSolution::write( Block * block )
  TUB->set_solution();
 
  // ... unless the indicators were saved, in which case they are the ones to
- // use: in a convex combination of Solution they have been averaged like
- // everything else, while deriving them from the averaged commitment gives
- // the start-ups of the average, which are fewer and therefore cheaper than
- // the average of the start-ups
+ // use [see write_indicators()]
+ write_indicators( TUB );
+
+ }  // end( ThermalUnitBlockSolution::write )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitBlockSolution::write_indicators( ThermalUnitBlock * TUB ) const
+{
+ // in a convex combination of Solution the indicators have been averaged
+ // like everything else, while deriving them from the averaged commitment
+ // gives the start-ups of the average, which are fewer and therefore
+ // cheaper than the average of the start-ups
  if( ! v_start_up.empty() ) {
   const auto nsu = std::min( Index( v_start_up.size() ) ,
                              TUB->get_number_start_up() );
@@ -8999,7 +9155,11 @@ void ThermalUnitBlockSolution::write( Block * block )
      sd[ i ].set_value( v_shut_down[ i ] );
   }
 
- }  // end( ThermalUnitBlockSolution::write )
+ if( v_su_tier.size() == TUB->get_number_tier_variables() )
+  for( Index i = 0 ; i < v_su_tier.size() ; ++i )
+   TUB->get_tier_variable( i )->set_value( v_su_tier[ i ] );
+
+ }  // end( ThermalUnitBlockSolution::write_indicators )
 
 /*--------------------------------------------------------------------------*/
 
@@ -9045,6 +9205,8 @@ ThermalUnitBlockSolution * ThermalUnitBlockSolution::scale( double factor )
   v *= factor;
  for( auto & v : sol->v_shut_down )
   v *= factor;
+ for( auto & v : sol->v_su_tier )
+  v *= factor;
 
  return( sol );
 
@@ -9082,6 +9244,13 @@ void ThermalUnitBlockSolution::sum( const Solution * solution ,
  for( Index i = 0 ; i < Index( v_shut_down.size() ) ; ++i )
   v_shut_down[ i ] += TUBS->v_shut_down[ i ] * multiplier;
 
+ // the Variable of the tiers of a Solution that has none are derived when it
+ // is written back, and so are those of the sum
+ if( v_su_tier.size() != TUBS->v_su_tier.size() )
+  v_su_tier.clear();
+ for( Index i = 0 ; i < Index( v_su_tier.size() ) ; ++i )
+  v_su_tier[ i ] += TUBS->v_su_tier[ i ] * multiplier;
+
  }  // end( ThermalUnitBlockSolution::sum )
 
 /*--------------------------------------------------------------------------*/
@@ -9095,6 +9264,7 @@ ThermalUnitBlockSolution * ThermalUnitBlockSolution::clone( bool empty ) const
   sol->f_design = f_design;
   sol->v_start_up = v_start_up;
   sol->v_shut_down = v_shut_down;
+  sol->v_su_tier = v_su_tier;
   }
 
  return( sol );
