@@ -68,6 +68,7 @@
 /*--------------------------------------------------------------------------*/
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -1240,6 +1241,136 @@ static TUData design_TU( bool reserves , bool quadratic )
    }
   }
  return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the penalties of the single fixings of ThermalUnitDPSolver [see
+/// get_fixing_penalties()], exact after a full pass and lower bounds after
+/// the searches by bounds of TUDPCfg-b1.txt and TUDPCfg-b2.txt, against the
+/// optimum of ThermalUnitExtDPSolver with each free binary Variable fixed to
+/// 0 and to 1 in turn, on random units with and without the design
+/// variable, the start-up tiers and the reserves, some of whose commitments
+/// are fixed
+
+static void test_DP_penalties( void )
+{
+ using Pen = std::vector< std::tuple< ColVariable * , double , double > >;
+ const std::vector< std::string > cfgs = { "" , "TUDPCfg-b1.txt" ,
+                                           "TUDPCfg-b2.txt" };
+ int compared = 0;
+ for( int i = 0 ; i < 160 ; ++i ) {
+  const bool design = ( i % 4 ) == 3;
+  auto d = design ? design_TU( i % 2 , ( i % 3 ) == 2 )
+                  : random_TU( i % 2 );
+  if( design )
+   d.inv = rnd( 0 , 1 ) ? rnd( 1 , 30 ) : - rnd( 1 , 10 );
+  if( ( i % 5 ) == 1 ) {
+   d.tierL = { 1 , 3 };
+   d.tierK = { 2 , 5 };
+   }
+  auto tub = new_TU( d );
+  generate_all( tub );
+  const auto what = "penalties " + std::to_string( i ) + " (" +
+                    describe( d ) + ( design ? ", design" : "" ) + ")";
+  auto u = tub->get_commitment( 0 );
+  if( ( i % 3 ) == 0 )
+   for( Index t = 0 ; t < d.T ; ++t )
+    if( ( ! u[ t ].is_fixed() ) && ( rnd( 0 , 3 ) == 0 ) ) {
+     u[ t ].set_value( rnd( 0 , 1 ) );
+     u[ t ].is_fixed( true );
+     }
+
+  auto ref = Solver::new_Solver( "ThermalUnitExtDPSolver" );
+  tub->register_Solver( ref );
+  std::vector< ThermalUnitDPSolver * > dps;
+  for( const auto & f : cfgs ) {
+   auto slv = new ThermalUnitDPSolver;
+   if( ! f.empty() ) {
+    auto cc = dynamic_cast< ComputeConfig * >( read_test_cfg( f ) );
+    check( cc != nullptr , what + ": " + f + " is not a ComputeConfig" );
+    if( cc ) {
+     slv->set_ComputeConfig( cc );
+     delete cc;
+     }
+    }
+   tub->register_Solver( slv );
+   dps.push_back( slv );
+   }
+
+  if( ref->compute() != Solver::kOK ) {
+   tub->unregister_Solvers( true );
+   delete tub;
+   continue;
+   }
+  const double zs = ref->get_var_value();
+
+  // the penalties of each, before anything changes
+  std::vector< Pen > pen( dps.size() );
+  std::vector< bool > exact( dps.size() , false );
+  for( std::size_t k = 0 ; k < dps.size() ; ++k ) {
+   check( dps[ k ]->compute() == Solver::kOK ,
+          what + ", " + std::to_string( k ) + ": not solved" );
+   bool ex = false;
+   check( dps[ k ]->get_fixing_penalties( pen[ k ] , ex ) ,
+          what + ", " + std::to_string( k ) + ": no penalties" );
+   check( ex == ( k == 0 ) , what + ", " + std::to_string( k ) +
+          ": exact " + std::to_string( ex ) );
+   exact[ k ] = ex;
+   }
+
+  // the binary Variable free, and the optimum with each of them fixed
+  std::vector< ColVariable * > vars;
+  for( Index t = 0 ; t < d.T ; ++t )
+   if( ! u[ t ].is_fixed() )
+    vars.push_back( u + t );
+  if( design && ( ! tub->get_design().is_fixed() ) )
+   vars.push_back( & tub->get_design() );
+  std::map< ColVariable * , std::array< double , 2 > > z;
+  for( auto v : vars )
+   for( int x = 0 ; x < 2 ; ++x ) {
+    v->set_value( x );
+    v->is_fixed( true );
+    const int st = ref->compute();
+    z[ v ][ x ] = st == Solver::kOK ? double( ref->get_var_value() ) : INF;
+    v->is_fixed( false );
+    }
+
+  for( std::size_t k = 0 ; k < dps.size() ; ++k ) {
+   const auto who = what + ", " + ( cfgs[ k ].empty() ? "full pass"
+                                                      : cfgs[ k ] );
+   check( pen[ k ].size() == vars.size() , who + ": " +
+          std::to_string( pen[ k ].size() ) + " entries for " +
+          std::to_string( vars.size() ) + " free Variable" );
+   for( const auto & [ v , p0 , p1 ] : pen[ k ] ) {
+    const auto it = z.find( v );
+    check( it != z.end() , who + ": an entry of a fixed Variable" );
+    if( it == z.end() )
+     continue;
+    const double p[ 2 ] = { p0 , p1 };
+    for( int x = 0 ; x < 2 ; ++x ) {
+     const double want = it->second[ x ] < INF ? it->second[ x ] - zs : INF;
+     const auto at = who + ", " + ( v == & tub->get_design() ? "design"
+                     : "u[ " + std::to_string( v - u ) + " ]" ) + " = " +
+                     std::to_string( x ) + ": " + str( p[ x ] ) + " vs " +
+                     str( want );
+     ++compared;
+     if( exact[ k ] )
+      check( close( p[ x ] , want , 1e-7 ) , at );
+     else
+      check( ( p[ x ] >= 0 ) && ( ( want == INF ) ||
+                                  ( p[ x ] <= want + 1e-7 *
+                                    std::max( 1.0 , std::abs( zs ) ) ) ) ,
+             at );
+     }
+    if( exact[ k ] )
+     check( std::min( p0 , p1 ) <= 1e-7 * std::max( 1.0 , std::abs( zs ) ) ,
+            who + ": no penalty is 0" );
+    }
+   }
+  tub->unregister_Solvers( true );
+  delete tub;
+  }
+ check( compared > 0 , "penalties: nothing compared" );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -27199,6 +27330,7 @@ int main( int argc , char ** argv )
   test_DP_random_quadratic();
   test_DP_pool();
   test_DP_backward();
+  test_DP_penalties();
   test_DP_fixed();
   test_DP_design();
   test_DP_set_min_up_down();

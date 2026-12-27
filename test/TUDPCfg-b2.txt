@@ -4,7 +4,8 @@
 # The ComputeConfig of the ThermalUnitDPSolver of TUDPBSCfg.txt that
 # searches its graph by the bounds best first (intBoundPrune 2), by the
 # batch A* on 4 threads on every horizon; TUDPCfg-<scheme>.txt take it
-# with the other searches of strAStarScheme.
+# with the other searches of strAStarScheme, and the penalties of the
+# single fixings of the unit test with it.
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
