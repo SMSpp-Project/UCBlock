@@ -397,6 +397,7 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   f_inc_redo = 0;
   f_inc_first = TUDPINF;
   f_inc_from = eNoInc;
+  f_run_bounded = f_bound_prune;
   }
  f_est_lvl = ( f_use_est && f_bound_prune ) ? estimate_level( est )
                                             : TUDPINF;
@@ -2931,7 +2932,7 @@ void ThermalUnitDPSolver::back_costs( void )
 
 double ThermalUnitDPSolver::backward_pass( void )
 {
- if( ( stage < path_OK ) || f_bound_prune || f_lazy || f_labelled ||
+ if( ( stage < path_OK ) || f_run_bounded || f_lazy || f_labelled ||
      has_design || v_topo.empty() )
   return( TUDPINF );
 
@@ -3002,7 +3003,7 @@ bool ThermalUnitDPSolver::new_var_solution( void )
 {
  std::lock_guard< Solver > guard( *this );
 
- if( ( stage != sol_OK ) || ( ! f_end.pred ) || f_bound_prune || f_lazy ||
+ if( ( stage != sol_OK ) || ( ! f_end.pred ) || f_run_bounded || f_lazy ||
      f_labelled || has_design || ( f_pool_sols >= f_max_sol ) )
   return( false );
 

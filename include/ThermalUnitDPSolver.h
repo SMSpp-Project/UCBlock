@@ -695,7 +695,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * states are removed by bounds at all, 1 (yes) by default, there being no
    * order of search to choose [see ThermalUnitExtDPSolver::intBoundPrune];
    * hence the same value in a BlockSolverConfig that attaches both Solvers
-   * does not do the same in the two, and the default differs (0 here). */
+   * does not do the same in the two, and the default differs (0 here). A
+   * new value asks for the run again at the next compute(). */
   intUseCutOff ,   ///< whether dblUpCutOff bounds the search
   /**< 0 (default): dblUpCutOff is not used. 1: with intBoundPrune nonzero,
    * a finite dblUpCutOff \f$ c \f$ bounds the search as an incumbent of
@@ -992,6 +993,9 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return;
    }
   if( par == intBoundPrune ) {
+   // another search asks for the run again, as intUseCutOff
+   if( ( f_bound_prune != value ) && f_Block )
+    invalidate( eCosts );
    f_bound_prune = value;
    return;
    }
@@ -2044,6 +2048,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  Index f_E{ 1 };                   ///< off_labels() at build_graph()
  bool f_labelled{ false };         ///< has_labels() at build_graph()
  bool f_lazy{ false };             ///< whether the last path is lazy_path()
+ bool f_run_bounded{ false };      ///< whether the last search was one by
+                                   ///< bounds [see intBoundPrune]
  bool f_reprice{ false };          ///< the arcs need price_arcs()
  std::vector< node * > v_topo;     ///< the nodes in the topological order
  Index f_kmin{ 0 };                ///< the first off instant of the source

@@ -1459,6 +1459,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1: V given by a :MILPSolver carries its error, which on a c + V close to
   0 exceeded 1e-6 absolute (e.g., 2e-6 on V = -45.12 with Gurobi 14)
 
+- `ThermalUnitDPSolver` records the search of its last `compute()`, which
+  `new_var_solution()` and the backward pass on the arcs read instead of
+  the current `intBoundPrune`: a new value set after a search by bounds
+  made them read the costs of the arcs of an earlier run; a new value of
+  `intBoundPrune` asks for the run again at the next `compute()`, as
+  `intUseCutOff` does
+
 - the search by bounds of `ThermalUnitDPSolver` (`intBoundPrune` = 2), and
   that of `NuclearUnitDPSolver`, adds to the cost of each arc M times the
   instants it covers and M ( T - t( v ) ) to the heuristic h( v ), M >= 0
