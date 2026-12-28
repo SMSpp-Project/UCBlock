@@ -718,11 +718,105 @@ class ThermalUnitDPSolverBase : public Solver
                    bool stop , bool upper , double & mag ) const;
 
  /// the least cost of being on at \p t
- /** The minimum of \f$ f_t \f$ plus the constant \p c and the reserve term
-  * \p disc (none if empty) over the operational bounds of \p t, TUEDPINF
-  * if they are empty; the function minimised is left in \p G. */
+ /** The minimum of \f$ f_t \f$ plus the constant \p c, the linear term
+  * \p db and the reserve term \p disc (none if empty) over the
+  * operational bounds of \p t, or over [ \p lo , \p hi ] if they are not
+  * NaN, TUEDPINF if the box is empty; the function minimised is left in
+  * \p G, and its minimiser in \p arg if not nullptr. */
  double least_on_cost( Index t , double c , const PQFun & disc ,
-                       PQFun & G ) const;
+                       PQFun & G , double db = 0 ,
+                       double lo = std::nan( "" ) ,
+                       double hi = std::nan( "" ) ,
+                       double * arg = nullptr ) const;
+
+ /// the multipliers of the rows that couple the band with the ramps
+ /** For \f$ t = 1 , \ldots , T - 1 \f$, \f$ \mu^u_t \f$ = u[ t ] and
+  * \f$ \mu^d_t \f$ = d[ t ] are those of the two rows
+  * \f[
+  *   U_t : \; r_t + p_t - p_{t-1} \leq \Delta^+_t \, , \qquad
+  *   D_t : \; r_t - p_t + p_{t-1} \leq \Delta^-_t
+  * \f]
+  * of an instant \f$ t \f$ inside an on-run, \f$ r_t = p^{pr}_t +
+  * p^{sc}_t \f$, i.e., of the two ramp terms of the band (3), which with
+  * \f$ r_t \geq 0 \f$ also give the ramps; both vectors have
+  * \f$ T + 1 \f$ entries, those of 0 and \f$ T \f$ being 0 (the move
+  * from InitialPower is kept as a box of the power at 0). */
+ struct LagMu {
+  std::vector< double > u;  ///< \f$ \mu^u \f$
+  std::vector< double > d;  ///< \f$ \mu^d \f$
+  };
+
+ /// the minima by instant of the Lagrangian relaxation of a LagMu
+ /** With the rows of LagMu moved into the cost with \f$ \mu \geq 0 \f$,
+  * the cost of the power of an on-run separates by instant: the instant
+  * \f$ t \f$ takes the terms of the row \f$ t \f$ in \f$ p_t \f$,
+  * \f$ r_t \f$ and the constant, if it is not the first of the run, and
+  * the term in \f$ p_t \f$ of the row \f$ t + 1 \f$, if it is not the
+  * last, i.e.,
+  * \f[
+  *   q^\tau_t( \mu ) = \min\bigl\{ \, a_t p^2 + ( b_t + \beta^\tau_t ) p +
+  *     g^{\gamma^\tau_t}_t\bigl( p , \min\{ p - P^{lo}_t , K^\tau_t - p
+  *     \} \bigr) + \kappa^\tau_t \, : \, P^{lo}_t \leq p \leq
+  *     \bar{P}^\tau_t \, \bigr\}
+  * \f]
+  * with \f$ \beta^\tau_t = ( \mu^u_t - \mu^d_t ) [ t \mbox{ not first}
+  * ] - ( \mu^u_{t+1} - \mu^d_{t+1} ) [ t \mbox{ not last} ] \f$,
+  * \f$ \gamma^\tau_t = ( \mu^u_t + \mu^d_t ) [ t \mbox{ not first} ]
+  * \f$ added to both reserve costs of (2), \f$ \kappa^\tau_t = -(
+  * \mu^u_t \Delta^+_t + \mu^d_t \Delta^-_t ) [ t \mbox{ not first} ]
+  * \f$, and the box and the cap of the role \f$ \tau \f$ of
+  * \f$ t \f$ as in Drift (inside, start, stop, both, and the first
+  * instant of the run of a unit on before the horizon, alone or also the
+  * last), the box never above the cap. Hence, by weak duality, for every
+  * \f$ \mu \geq 0 \f$ the sum of the \f$ q^\tau_t( \mu ) \f$ over
+  * the instants of an on-run, by their roles, is not larger than the cost
+  * of its power [see lag_run()]; a single \f$ q^\tau_t( \mu ) \f$ is
+  * not a bound on the cost of the instant \f$ t \f$ (it lacks the term in
+  * \f$ p_{t-1} \f$ of the row \f$ t \f$), so the other bounds by
+  * instant are those of \f$ \mu = 0 \f$. With \f$ \mu = 0 \f$ the role
+  * inside is least_on_cost() with no shift, i.e., \f$ \underline{c}_t
+  * \f$ of ThermalUnitDPSolver. With labels each minimum also has
+  * \f$ \min\{ 0 , \underline{c}^{mv}_t \} \f$ [see min_move_cost()].
+  * The minimisers of the power and of the total reserve are kept, for the
+  * supergradient of the rows along a run. */
+ struct LagMin {
+  /// \f$ q^\tau_t( \mu ) \f$ by instant, for the roles inside, start,
+  /// stop and both (+INF where the box is empty)
+  std::vector< double > q[ 4 ];
+  std::vector< double > p[ 4 ];  ///< the minimiser of the power
+  std::vector< double > r[ 4 ];  ///< the total reserve at it
+  double qi = 0 , qis = 0;       ///< at 0 of the initial run, alone and
+                                 ///< also the last instant
+  double pi = 0 , pis = 0 , ri = 0 , ris = 0;  ///< their minimisers
+  /// prefix sums of the role inside, and the count of its empty boxes
+  std::vector< double > P;
+  std::vector< Index > Pinf;
+  /// \f$ \eta_\mu \f$, the rounding of a minimum [see lag_minima()]
+  double eta = 0;
+  };
+
+ /// the minima of LagMin at \p mu
+ /** Fills \p out at the multipliers \p mu, with the minimum of the moves
+  * if \p moves; if \p zero is not nullptr, it is \p out at
+  * \f$ \mu = 0 \f$, whose minima are copied at the instants \f$ t \f$
+  * with \f$ \mu_t = \mu_{t+1} = 0 \f$, the only ones that change being
+  * those that the rows touch. \f$ \eta_\mu = 16 \epsilon ( 1 + \sigma +
+  * \sum_t m_t ) \f$, with \p sigma the scale of the costs, \f$ m_t =
+  * ( \mu^u_t + \mu^d_t ) ( \Delta^+_t + \Delta^-_t + 2 P_t ) +
+  * ( \mu^u_{t+1} + \mu^d_{t+1} ) P_t \f$ and \f$ P_t \f$ the largest
+  * absolute value of the bounds of the power, bounds the rounding of a
+  * minimum, whose terms in \f$ \mu \f$ cancel. */
+ void lag_minima( const LagMu & mu , bool moves , double sigma ,
+                  LagMin & out , const LagMin * zero = nullptr ) const;
+
+ /// the bound of LagMin on the cost of the power of the on-run [ \p h ,
+ /// \p k ), that of the initial run if \p init, shut down at \p k if
+ /// \p stop; +INF if a box is empty, 0 if \p k <= \p h
+ static double lag_run( const LagMin & m , Index h , Index k , bool init ,
+                        bool stop );
+
+ /// the minimum of \p F + \p lin p over the domain of \p F, +INF if empty
+ static double min_lin( const PQFun & F , double lin );
 
  /// t_init from init_up_down_time, min_up_time and min_down_time: the
  /// first instant at which the commitment is not fixed by the state
@@ -812,10 +906,11 @@ class ThermalUnitDPSolverBase : public Solver
   * \mbox{cap} - p \} \f$, where \p floor is taken as \f$ P^{mn}_t \f$
   * when it is NaN, i.e., the band (3) without the ramp terms, writes the
   * optimal reserves in \p pr and \p sr and returns \f$ g_t( p , H ) \f$,
-  * which is 0 unless some reserve cost is negative. */
+  * which is 0 unless some reserve cost is negative; \p shift is added to
+  * both reserve costs [see LagMin]. */
  double reserve_alloc( Index t , double p , double & pr , double & sr ,
-                       double cap ,
-                       double floor = std::nan( "" ) ) const;
+                       double cap , double floor = std::nan( "" ) ,
+                       double shift = 0 ) const;
 
  /// packs a schedule into a ThermalUnitBlockSolution
  /** Packs the schedule the dynamic programming has found, i.e., the active
@@ -851,10 +946,12 @@ class ThermalUnitDPSolverBase : public Solver
                                 double & sr );
 
  /// optimal reserves at instant t with active power p and band \p H
- /** Solves (2) at \p t for the given band \p H, writes the optimal
-  * reserves in \p pr and \p sr and returns \f$ g_t( p , H ) \f$. */
+ /** Solves (2) at \p t for the given band \p H, with \p shift added to
+  * both reserve costs, writes the optimal reserves in \p pr and \p sr and
+  * returns \f$ g_t( p , H ) \f$. */
  double reserve_alloc_band( Index t , double p , double H ,
-                            double & pr , double & sr ) const;
+                            double & pr , double & sr ,
+                            double shift = 0 ) const;
 
  /// the reserve band of the on instant \p i of the schedule \p p , \p u
  /** The band \f$ H \f$ of (3) at the power \p p [ i ] of the schedule:
@@ -878,9 +975,11 @@ class ThermalUnitDPSolverBase : public Solver
   * nonpositive, and the empty PQFun, i.e., \f$ g_t \equiv 0 \f$, when no
   * reserve cost is negative. The cap \p cap is \f$ P^{mx}_t \f$,
   * \f$ P^{su}_t \f$ or the smaller of those and \f$ P^{sd}_{t+1} \f$ as
-  * in (3); \p floor, if not NaN, takes the place of \f$ P^{mn}_t \f$. */
+  * in (3); \p floor, if not NaN, takes the place of \f$ P^{mn}_t \f$, and
+  * \p shift is added to both reserve costs [see LagMin]. */
  PQFun build_reserve_discount( Index t , double cap ,
-                               double floor = std::nan( "" ) ) const;
+                               double floor = std::nan( "" ) ,
+                               double shift = 0 ) const;
 
  /// the reserve term of instant 0 of a unit on before the horizon
  /** Returns the function \f$ p \mapsto g_0( p , \mathcal{H}_0( p , p_{-1}
@@ -1929,9 +2028,23 @@ class ThermalUnitDPSolverBase : public Solver
   * while \f$ W^{off}_t \f$ bounds only the off runs of at least
   * \f$ \tau^- \f$ instants, which is what both dynamic programs read
   * (ThermalUnitDPSolver at the end of the minimum down time of its off
-  * nodes). */
+  * nodes).
+  *
+  * If \p mu is not nullptr (and not \p labels), the rows of LagMu are
+  * moved into the cost of the steps from on to on with the multipliers
+  * \p mu: the instant \f$ s \f$ takes \f$ b_s + \mu^u_s - \mu^d_s \f$,
+  * the reserve costs plus \f$ \mu^u_s + \mu^d_s \f$ and the constant
+  * \f$ - \mu^u_s \Delta^+_s - \mu^d_s \Delta^-_s \f$, the tent (or the
+  * intervals) and the window of the ramps staying as constraints, and
+  * \f$ ( \mu^d_s - \mu^u_s ) p \f$ is added to \f$ A_t \f$; the
+  * start-ups and the shut-downs have no row. On the points of the step the
+  * rows are not positive and imply the tent and the window, hence the step
+  * is still not larger than the cost, and \f$ W^{on}_t \f$, \f$ W^{off}_t
+  * \f$ bound the cost-to-go as above for every \f$ \mu \geq 0 \f$. The
+  * result goes into f_wmu, f_wmu_off and f_wmu_eps, the rounding of the
+  * terms in \f$ \mu \f$ included, and f_wctg is left as it is. */
  void build_ramp_ctg( int intervals , bool labels = false , Index t0 = 0 ,
-                      bool layers = false );
+                      bool layers = false , const LagMu * mu = nullptr );
 
  /// \f$ W^{on}_t( \ell ) \f$ of build_ramp_ctg() with the labels, empty
  /// if \p lab is not reachable at \p t [see f_lwctg]; only if it has been
@@ -2263,6 +2376,12 @@ class ThermalUnitDPSolverBase : public Solver
  std::vector< double > f_wctg_off;  ///< the cost-to-go of an instant off
  /// bound on the rounding of the \f$ W_t \f$ [see build_ramp_ctg()]
  double f_wctg_eps{ 0 };
+
+ /// the cost-to-go of build_ramp_ctg() with the multipliers of a LagMu,
+ /// as f_wctg, f_wctg_off and f_wctg_eps (empty if not computed)
+ std::vector< PQFun > f_wmu;
+ std::vector< double > f_wmu_off;
+ double f_wmu_eps{ 0 };
 
  /// the cost-to-go of build_ramp_ctg() with the labels: label_ctg( t , l )
  /// is \f$ W^{on}_t( l ) \f$, empty for the labels that are not reached or

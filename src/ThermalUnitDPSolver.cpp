@@ -493,6 +493,8 @@ void ThermalUnitDPSolver::build_graph( void )
  f_prev_ok = false;  // the schedule of the last run may not be in it
  f_arch.clear();     // nor the arcs of the runs kept [see intReuse]
  f_aoff.clear();
+ f_mu.u.clear();     // and the multipliers start again [see intBoundLag]
+ f_mu.d.clear();
 
  // read the current fixed status of the Variable: the commitment fixings
  // prune the arcs below, any other fixing makes load_fixings() throw
@@ -1597,11 +1599,21 @@ void ThermalUnitDPSolver::build_bounds( void )
               ( lb[ t ] < TUDPINF ? std::abs( lb[ t ] ) : 0 );
   }
 
+ // the multipliers of intBoundLag, by their ascent from those of the last
+ // run, and the minima by instant at them
+ const int lag = lagging();
+ f_lag_stop = false;
+ f_wmu.clear();
+ if( lag )
+  lag_ascent();
+ const bool lag_h = lag & 1;
+
  // the bound of the arcs: their fixed part, plus the least terms of the
  // instants of their on-run [ h , k ) if they leave an on node, and those
  // of the runs kept for the arc of index ai in them [see intReuse]
  constexpr auto noarc = std::size_t( -1 );
  bool use_arch = false;
+ bool use_lag = false;
  auto arc_lb = [ & ]( const node & nd , Index h , const node & w ,
                      double cost1 , std::size_t ai ) {
   if( ! nd.on )
@@ -1613,10 +1625,18 @@ void ThermalUnitDPSolver::build_bounds( void )
    return( TUDPINF );
   // with labels the fixed costs of the run are in the economic dispatch,
   // not in cost1 [see on_heads()]
-  if( f_labelled )
-   return( cost1 + f_cf[ k ] - f_cf[ h ] + f_lbp[ k ] - f_lbp[ h ] );
-  const double l = cost1 + f_lbp[ k ] - f_lbp[ h ];
-  if( ( ai == noarc ) || ( ! use_arch ) )
+  const double c1 = f_labelled ? cost1 + f_cf[ k ] - f_cf[ h ] : cost1;
+  double l = c1 + f_lbp[ k ] - f_lbp[ h ];
+  // the Lagrangian bound of the run, lowered by its rounding [see
+  // intBoundLag]
+  if( use_lag ) {
+   const double r = lag_run( f_lag , h , k , &nd == &f_start ,
+                             &w != &f_end );
+   if( ! ( r < TUDPINF ) )
+    return( TUDPINF );
+   l = std::max( l , c1 + r - 3 * f_lag.eta * double( k - h + 1 ) );
+   }
+  if( f_labelled || ( ai == noarc ) || ( ! use_arch ) )
    return( l );
   return( archive_lb( nd , w , ai , cost1 , l ) );
   };
@@ -1666,6 +1686,15 @@ void ThermalUnitDPSolver::build_bounds( void )
                                                   : int( T / 8 ) );
  build_ramp_ctg( K , false , 0 , true );
  const bool wb = ! f_wctg.empty();
+ // and that with the multipliers of intBoundLag, if any is not 0, which
+ // h takes as well [see intBoundLag]
+ if( ( lag & 2 ) && wb && ( ! f_labelled ) &&
+     ( std::any_of( f_mu.u.begin() , f_mu.u.end() ,
+                    []( double x ) { return( x != 0 ); } ) ||
+       std::any_of( f_mu.d.begin() , f_mu.d.end() ,
+                    []( double x ) { return( x != 0 ); } ) ) )
+  build_ramp_ctg( K , false , 0 , true , &f_mu );
+ bool wm = false;  // whether h takes it in this pass
  // with labels, also the cost-to-go per label, which keeps the rules of
  // the labels [see ThermalUnitDPSolverBase::build_ramp_ctg()]
  if( f_labelled )
@@ -1685,6 +1714,8 @@ void ThermalUnitDPSolver::build_bounds( void )
      continue;
     if( wb && ( f_wctg_off[ r ] < TUDPINF ) )
      f_hoff[ k ] = std::max( f_hoff[ k ] , f_wctg_off[ r ] - f_wctg_eps );
+    if( wm && ( f_wmu_off[ r ] < TUDPINF ) )
+     f_hoff[ k ] = std::max( f_hoff[ k ] , f_wmu_off[ r ] - f_wmu_eps );
     // and W^off_r of its label at r, idle instant after idle instant
     if( lw ) {
      Index er = e;
@@ -1710,6 +1741,11 @@ void ThermalUnitDPSolver::build_bounds( void )
     double a , b;
     m = min_sum( G , f_wctg[ i ] , TUDPINF , a , b );
     }
+   double mm = TUDPINF;
+   if( son && wm && ( ! f_wmu[ i ].empty() ) ) {
+    double a , b;
+    mm = min_sum( G , f_wmu[ i ] , TUDPINF , a , b );
+    }
    for( auto q : v_on_at[ i ] ) {
     double & hv = f_hon[ q ];
     hv = dist( v_on_nodes[ q ] , i );
@@ -1717,6 +1753,8 @@ void ThermalUnitDPSolver::build_bounds( void )
      continue;
     if( m < TUDPINF )
      hv = std::max( hv , m - f_wctg_eps );
+    if( mm < TUDPINF )
+     hv = std::max( hv , mm - f_wmu_eps );
     // and W^on_i of the label of the node, on its range
     const auto & nd = v_on_nodes[ q ];
     if( ! lw )
@@ -1740,12 +1778,14 @@ void ThermalUnitDPSolver::build_bounds( void )
   f_hs = dist( f_start , 0 );
   };
 
- // with the runs kept, M of the SearchDomain is that of the bounds without
- // them, which are not larger: the costs of the search, and hence which of
- // two paths whose costs are equal within the rounding it takes, are those
- // without them [see bound_run()]
+ // with the runs kept, or the bounds of intBoundLag, M of the
+ // SearchDomain is that of the bounds without them, which are not larger:
+ // the costs of the search, and hence which of two paths whose costs are
+ // equal within the rounding it takes, are those without them [see
+ // bound_run()]
  f_m0 = -1;
- if( reuse ) {
+ const bool lag_w = ! f_wmu.empty();
+ if( reuse || lag_h || lag_w ) {
   pass();
   f_m0 = 0;
   for( std::size_t k = 0 ; k + 1 < v_topo.size() ; ++k ) {
@@ -1754,7 +1794,9 @@ void ThermalUnitDPSolver::build_bounds( void )
    if( hv < 0 )
     f_m0 = std::max( f_m0 , - hv / double( T - n.h ) );
    }
-  use_arch = true;
+  use_arch = reuse;
+  use_lag = lag_h;
+  wm = lag_w;
   }
  pass();
 
@@ -1779,7 +1821,221 @@ void ThermalUnitDPSolver::build_bounds( void )
   R = std::min( off , on );
   }
 
+ // the stop of bit 2 of intBoundLag: H^in_t, the least cost by the
+ // multipliers of being on at t inside a run, its row in the cost, with
+ // the shut-down at any instant into any label of the off nodes, by h of
+ // the off nodes as it is [see intBoundLag]
+ if( lag & 4 ) {
+  f_lag_lin.assign( T , 0 );
+  f_lag_gb.assign( T , TUDPINF );
+  double H = TUDPINF;  // H^in_{ k + 1 }
+  for( Index t = T ; t-- > 1 ; ) {
+   const double fc = const_term[ t ] + reactive_delta[ t ];
+   const double qi = f_lag.q[ 0 ][ t ];
+   double v = TUDPINF;
+   if( t == T - 1 )
+    v = qi;
+   else {
+    double off = TUDPINF;
+    for( Index e = 0 ; e < E ; ++e )
+     off = std::min( off , f_hoff[ ( t + 1 ) * E + e ] );
+    const double qs = f_lag.q[ 2 ][ t ];
+    if( ( off < TUDPINF ) && ( qs < TUDPINF ) )
+     v = qs + ( shutdown_costs.empty() ? 0 : shutdown_costs[ t + 1 ] ) +
+         off;
+    if( ( qi < TUDPINF ) && ( H < TUDPINF ) )
+     v = std::min( v , qi + H );
+    }
+   H = v < TUDPINF ? v + fc : TUDPINF;
+   f_lag_gb[ t - 1 ] = H < TUDPINF ? f_cf[ t ] + H : TUDPINF;
+   f_lag_lin[ t - 1 ] = f_mu.d[ t ] - f_mu.u[ t ];
+   }
+  f_lag_tol = 3 * f_lag.eta * double( T + 1 ) + f_wctg_eps +
+              ( lag_w ? f_wmu_eps : 0 );
+  f_lag_stop = true;
+  }
+
  }  // end( ThermalUnitDPSolver::build_bounds )
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitDPSolver::ctg_stop( const PQFun & z , Index k ,
+                                    double budget ) const
+{
+ // no completion of the power p at k costs less than W^on_k( p ), nor
+ // than W_mu^on_k( p ) [see intBoundLag], each lowered by its rounding
+ const double base = budget - f_cf[ k + 1 ];
+ double a , b;
+ if( ! f_wctg.empty() ) {
+  const double lev = base + f_wctg_eps;
+  if( min_sum( z , f_wctg[ k ] , lev , a , b ) > lev )
+   return( true );
+  }
+ if( ! f_wmu.empty() ) {
+  const double lev = base + f_wmu_eps;
+  if( min_sum( z , f_wmu[ k ] , lev , a , b ) > lev )
+   return( true );
+  }
+ // nor than its continuation by the multipliers [see intBoundLag]
+ return( f_lag_stop && ( f_lag_gb[ k ] < TUDPINF ) &&
+         ( min_lin( z , f_lag_lin[ k ] ) + f_lag_gb[ k ] >
+           budget + f_lag_tol ) );
+
+ }  // end( ThermalUnitDPSolver::ctg_stop )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::lag_dist( const LagMin & m ,
+                                    std::vector< double > & dv ,
+                                    std::vector< const node * > & nx )
+{
+ // as dist() of build_bounds(), on the arcs of the bound of the run of
+ // intBoundLag alone, backwards in the topological order
+ const std::size_t NT = v_topo.size();
+ dv.assign( NT , TUDPINF );
+ nx.assign( NT , nullptr );
+ dv[ NT - 1 ] = 0;
+ for( std::size_t k = NT - 1 ; k-- > 0 ; ) {
+  node & nd = *v_topo[ k ];
+  if( ! nd.fs )
+   continue;
+  const Index h = h_of_node( &nd );
+  double best = TUDPINF;
+  const node * bw = nullptr;
+  auto arc = [ & ]( const node & w , double cost1 ) {
+   double l = cost1;
+   const Index kk = h_of_node( &w );
+   if( nd.on && ( kk > h ) ) {
+    const double r = lag_run( m , h , kk , &nd == &f_start , &w != &f_end );
+    if( ! ( r < TUDPINF ) )
+     return;
+    l = ( f_labelled ? cost1 + f_cf[ kk ] - f_cf[ h ] : cost1 ) + r;
+    }
+   const double ht = ( &w == &f_end ) ? 0 : dv[ w.topo ];
+   if( ( ht < TUDPINF ) && ( l + ht < best ) ) {
+    best = l + ht;
+    bw = &w;
+    }
+   };
+  if( ! f_labelled )
+   for( const auto & a : nd.v_arcs )
+    arc( *a.tail , a.cost1 );
+  else
+   if( nd.on )
+    on_heads( nd , arc );
+   else
+    off_heads( nd , arc );
+  dv[ k ] = best;
+  nx[ k ] = bw;
+  }
+
+ }  // end( ThermalUnitDPSolver::lag_dist )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::lag_ascent( void )
+{
+ // the multipliers of the last run, or 0 if the horizon or the quadratic
+ // term have changed since [see intBoundLag]
+ const Index T = time_horizon;
+ if( ( f_mu.u.size() != T + 1 ) || ( f_mu_quad != quad_term ) ) {
+  f_mu.u.assign( T + 1 , 0 );
+  f_mu.d.assign( T + 1 , 0 );
+  }
+ f_mu_quad = quad_term;
+ const auto nonzero = []( const LagMu & mu ) {
+  for( std::size_t t = 0 ; t < mu.u.size() ; ++t )
+   if( ( mu.u[ t ] != 0 ) || ( mu.d[ t ] != 0 ) )
+    return( true );
+  return( false );
+  };
+
+ // the minima at 0, which those at mu copy where the rows are not touched
+ LagMin zero;
+ {
+  const LagMu z0{ std::vector< double >( T + 1 , 0 ) ,
+                  std::vector< double >( T + 1 , 0 ) };
+  lag_minima( z0 , f_labelled , f_bscale , zero );
+  }
+
+ // the projected supergradient ascent of AdaGrad on the bound of s with
+ // the arcs of the bound of the run alone, whose supergradient is the
+ // vector of the rows at the minimisers by instant of the runs of its
+ // shortest path; the best multipliers are kept
+ constexpr double step = 1;
+ LagMu mu = f_mu , best_mu = f_mu;
+ double best = - TUDPINF;
+ std::vector< double > G( 2 * ( T + 1 ) , 1e-12 ) , gu , gd , dv;
+ std::vector< const node * > nx;
+ LagMin cur;
+ for( int it = 0 ; ; ++it ) {
+  if( nonzero( mu ) )
+   lag_minima( mu , f_labelled , f_bscale , cur , &zero );
+  else
+   cur = zero;
+  lag_dist( cur , dv , nx );
+  const double val = dv[ 0 ];
+  if( val > best ) {
+   best = val;
+   best_mu = mu;
+   f_lag = cur;
+   }
+  if( ( it >= f_lag_steps ) || ( ! ( val < TUDPINF ) ) )
+   break;
+
+  gu.assign( T + 1 , 0 );
+  gd.assign( T + 1 , 0 );
+  for( const node * v = v_topo[ 0 ] ; v && ( v != &f_end ) ; ) {
+   const node * w = nx[ v->topo ];
+   if( ! w )
+    break;
+   const Index h = h_of_node( v ) , k = h_of_node( w );
+   if( v->on && ( k > h ) ) {
+    const bool init = ( v == &f_start ) , stop = ( w != &f_end );
+    const Index last = k - 1;
+    const bool alone = ( last == h ) && stop;
+    double pp = 0;
+    for( Index t = h ; t <= last ; ++t ) {
+     double p , r;
+     if( t == h ) {
+      if( init ) {
+       p = alone ? cur.pis : cur.pi;
+       r = alone ? cur.ris : cur.ri;
+       }
+      else {
+       p = cur.p[ alone ? 3 : 1 ][ t ];
+       r = cur.r[ alone ? 3 : 1 ][ t ];
+       }
+      }
+     else {
+      const int role = ( ( t == last ) && stop ) ? 2 : 0;
+      p = cur.p[ role ][ t ];
+      r = cur.r[ role ][ t ];
+      gu[ t ] += r + p - pp - delta_ramp_up[ t ];
+      gd[ t ] += r - p + pp - delta_ramp_down[ t ];
+      }
+     pp = p;
+     }
+    }
+   v = w;
+   }
+  double nrm = 0;
+  for( Index t = 1 ; t < T ; ++t )
+   nrm += gu[ t ] * gu[ t ] + gd[ t ] * gd[ t ];
+  if( nrm <= 1e-18 )
+   break;
+  for( Index t = 1 ; t < T ; ++t ) {
+   G[ t ] += gu[ t ] * gu[ t ];
+   G[ T + 1 + t ] += gd[ t ] * gd[ t ];
+   mu.u[ t ] = std::max( 0.0 , mu.u[ t ] + step * gu[ t ] /
+                                            std::sqrt( G[ t ] ) );
+   mu.d[ t ] = std::max( 0.0 , mu.d[ t ] + step * gd[ t ] /
+                                            std::sqrt( G[ T + 1 + t ] ) );
+   }
+  }
+ f_mu = std::move( best_mu );
+
+ }  // end( ThermalUnitDPSolver::lag_ascent )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2750,17 +3006,13 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
  // coeffs[]
  PQFun zw;
  const auto wstop = [ & ]( Index bm , Index bt , Index np , Index kk ) {
-  if( f_solver->f_wctg.empty() )
+  if( f_solver->f_wctg.empty() && ( ! f_solver->f_lag_stop ) )
    return( false );
   zw.clear();
   for( Index i = 0 ; i < np ; ++i )
    zw.push_back( { coeffs[ bt + i ].alfa , coeffs[ bt + i ].beta ,
                    coeffs[ bt + i ].gamma , m[ bm + i ] , m[ bm + i + 1 ] } );
-  const double lev = f_bnd_budget - f_solver->f_cf[ kk + 1 ] +
-                     f_solver->f_wctg_eps;
-  double a , b;
-  return( f_solver->min_sum( zw , f_solver->f_wctg[ kk ] , lev , a , b ) >
-          lev );
+  return( f_solver->ctg_stop( zw , kk , f_bnd_budget ) );
   };
 
  coeffs[ 0 ].alfa = quad_term[ k ];
@@ -3223,11 +3475,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
  // the stop by the cost-to-go of build_ramp_ctg(): no completion of the
  // power p at k costs less than W^on_k( p )
  const auto wstop = [ & ]( const PQFun & zz , Index k ) {
-  if( S->f_wctg.empty() )
-   return( false );
-  const double lev = f_bnd_budget - S->f_cf[ k + 1 ] + S->f_wctg_eps;
-  double a , b;
-  return( S->min_sum( zz , S->f_wctg[ k ] , lev , a , b ) > lev );
+  return( S->ctg_stop( zz , k , f_bnd_budget ) );
   };
 
  PQFun z;
@@ -3620,8 +3868,17 @@ void ThermalUnitDPSolver::LabelledEDSolver::sweep(
   double mn = TUDPINF;
   for( const auto & F : f_F )
    mn = std::min( mn , S->min_over( F , - TUDPINF , TUDPINF ).first );
-  return( mn - ( S->f_cf[ k + 1 ] - S->f_cf[ h ] ) + f_bnd_g[ k ] >
-          f_bnd_budget );
+  if( mn - ( S->f_cf[ k + 1 ] - S->f_cf[ h ] ) + f_bnd_g[ k ] >
+      f_bnd_budget )
+   return( true );
+  // and by the continuation of intBoundLag, the least over the states
+  if( ( ! S->f_lag_stop ) || ( ! ( S->f_lag_gb[ k ] < TUDPINF ) ) )
+   return( false );
+  double ml = TUDPINF;
+  for( const auto & F : f_F )
+   ml = std::min( ml , S->min_lin( F , S->f_lag_lin[ k ] ) );
+  return( ml - ( S->f_cf[ k + 1 ] - S->f_cf[ h ] ) + S->f_lag_gb[ k ] >
+          f_bnd_budget + S->f_lag_tol );
   };
 
  f_nF.swap( f_F );

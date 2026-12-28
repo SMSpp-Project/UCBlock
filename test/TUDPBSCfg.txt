@@ -5,9 +5,11 @@
 # dynamic programming Solver of the unit with a known optimum: the
 # run-length one, with its defaults and as in Wuijts et al. (2021) [see
 # TUEDPCfg-vanilla.txt], and the base one with the full pass, with each
-# search of its graph by the bounds and with the batch A* whose cost-to-go W
+# search of its graph by the bounds, with the batch A* whose cost-to-go W
 # has 64 intervals of the band of the reserves or the fixed tent at every
-# horizon [see TUDPCfg-*.txt]
+# horizon, and with the batch A* with the multipliers of the rows of the
+# band and of the ramps in its bounds, also with the 64 intervals [see
+# TUDPCfg-*.txt]
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -16,7 +18,7 @@ BlockSolverConfig     # exact type of the Configuration object
 
 1  # the BlockSolverConfig is a "differential" one
 
-11  # number of (the names of) Solver in this BlockSolverConfig
+13  # number of (the names of) Solver in this BlockSolverConfig
 
 # now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
 ThermalUnitDPSolver    # name of 1st Solver
@@ -30,8 +32,10 @@ ThermalUnitDPSolver    # name of 8th Solver
 ThermalUnitExtDPSolver # name of 9th Solver
 ThermalUnitDPSolver    # name of 10th Solver
 ThermalUnitDPSolver    # name of 11th Solver
+ThermalUnitDPSolver    # name of 12th Solver
+ThermalUnitDPSolver    # name of 13th Solver
 
-11  # number of ComputeConfig in this BlockSolverConfig
+13  # number of ComputeConfig in this BlockSolverConfig
 
 # now all the ComputeConfig
 # 1st ComputeConfig, none: the defaults, the full pass - - - - - - - - - - -
@@ -67,6 +71,12 @@ ThermalUnitDPSolver    # name of 11th Solver
 
 # 11th ComputeConfig, the batch A* with the fixed tent in W - - - - - - - -
 *TUDPCfg-tent.txt
+
+# 12th ComputeConfig, the batch A* with the multipliers in its bounds - - -
+*TUDPCfg-lag.txt
+
+# 13th ComputeConfig, the same with 64 intervals of the band in W - - - - -
+*TUDPCfg-lag-wctg64.txt
 
 # end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
 

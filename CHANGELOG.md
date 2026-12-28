@@ -48,6 +48,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every horizon. The value and the schedule are those of `intBoundPrune`
   0 whatever it is, and it is not used with `intBoundPrune` 0
 
+- `ThermalUnitDPSolver::intBoundLag` (0 by default) and
+  `intBoundLagSteps` (10 by default): with `intBoundPrune` 1 or 2, the
+  multipliers mu >= 0 of the rows r_t + p_t - p_{t-1} <= Delta^+_t and
+  r_t - p_t + p_{t-1} <= Delta^-_t of the instants inside an on-run, one
+  pair per instant shared by all the arcs, kept from one run to the next
+  until the graph is made again or the quadratic term changes and moved in
+  each run by `intBoundLagSteps` steps of the supergradient ascent of
+  AdaGrad on the bound of s. Bit 0 raises the bound of each arc of an on
+  node to the Lagrangian bound of its run, a sum of minima by instant
+  (`ThermalUnitDPSolverBase::LagMu`, `LagMin`, `lag_minima()`,
+  `lag_run()`); bit 1 also folds into h, and stops the economic dispatches
+  by, the cost-to-go W of `build_ramp_ctg()` with the same multipliers;
+  bit 2 stops the economic dispatches by the Lagrangian bound of the
+  continuation of the run. The value and the schedule are those of
+  `intBoundPrune` 0 whatever they are; `least_on_cost()`,
+  `build_reserve_discount()`, `reserve_alloc()` and `reserve_alloc_band()`
+  take the shifts of the multipliers, with defaults that leave them as
+  they were
+
 - `ThermalUnitExtDPSolver::intUseEstimate` (0 by default): with
   `intBoundPrune`, the upper end of the estimate bounds the states as
   `dblUpCutOff` does with `intUseCutOff`, and the run is made again

@@ -729,6 +729,64 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * intervals it may be lower than with the fixed tent, neither of the two
    * dominating the other). A change of the value does not ask for the run
    * again. */
+  intBoundLag ,    ///< the Lagrangian bounds of the search
+  /**< A bit mask, 0 by default, of the uses, with intBoundPrune nonzero,
+   * of the multipliers \f$ \mu \geq 0 \f$ of the rows \f$ r_t + p_t -
+   * p_{t-1} \leq \Delta^+_t \f$ and \f$ r_t - p_t + p_{t-1} \leq
+   * \Delta^-_t \f$ of the instants inside an on-run, one pair per instant
+   * shared by all the arcs [see ThermalUnitDPSolverBase::LagMu]. With the
+   * rows moved into the cost the power of an on-run separates by instant,
+   * and the sum of the minima by instant and role \f$ q^\tau_t( \mu ) \f$
+   * of ThermalUnitDPSolverBase::LagMin over the run, by weak duality, is a
+   * lower bound \f$ \ell_\mu( v , w ) \f$ on its cost for every
+   * \f$ \mu \geq 0 \f$, made of prefix sums. Bit 0 (value 1): the bound
+   * of an arc of an on node of the class comment is also \f$ \ell_\mu( v ,
+   * w ) \f$ plus the fixed part of the arc, lowered by \f$ 3 \eta_\mu ( k
+   * - i + 1 ) \f$ for the run \f$ i , \ldots , k \f$, \f$ \eta_\mu \f$
+   * the rounding of a minimum [see
+   * ThermalUnitDPSolverBase::lag_minima()]; the maximum of two lower
+   * bounds of an arc is one, hence \f$ h \f$ stays consistent. Bit 1
+   * (value 2): \f$ h \f$ also takes the cost-to-go \f$ W_\mu \f$ of
+   * ThermalUnitDPSolverBase::build_ramp_ctg() with the same \f$ \mu \f$,
+   * as it takes \f$ W \f$, and the economic dispatches are stopped by
+   * it as by \f$ W \f$ (not with labels). Bit 2 (value 4): the economic
+   * dispatch of an expanded on node \f$ v \f$ at \f$ i \f$ is also
+   * stopped after the first \f$ k \f$ at which
+   * \f[
+   *   \Lambda( v ) + \min_p \bigl( z_{i,k}( p ) + ( \mu^d_{k+1} -
+   *     \mu^u_{k+1} ) p \bigr) + \sum_{ t = i }^{ k } c_t + H^{in}_{k+1}
+   *     > U + \epsilon + 3 \eta_\mu ( T + 1 ) + \epsilon_W \, ,
+   * \f]
+   * \f$ \epsilon_W \f$ the rounding of \f$ W \f$, with \f$ H^{in}_{T-1}
+   * = q^{in}_{T-1} + c_{T-1} \f$ and \f$ H^{in}_t = c_t + \min\{
+   * q^{st}_t + c^{sd}_{t+1} + \min_e h( ( t + 1 , e ) ) \, , \;
+   * q^{in}_t + H^{in}_{t+1} \} \f$, the least cost by \f$ \mu \f$ of
+   * being on at \f$ t \f$ inside a run (the row \f$ t \f$ in the cost,
+   * its term in \f$ p_{t-1} \f$ moved to \f$ z \f$), shutting down at
+   * any instant: no continuation of the run beyond \f$ k \f$ costs less
+   * than the left-hand side, by the same weak duality. The bounds by
+   * instant of the class comment, \f$ R_k \f$ and the bounds of intReuse
+   * stay those of \f$ \mu = 0 \f$, since a single \f$ q^\tau_t( \mu )
+   * \f$ is not a bound on the cost of an instant. The multipliers are a
+   * state of the Solver, kept from one run to the next until the graph is
+   * made again or the quadratic term changes (0 at first): each run makes
+   * intBoundLagSteps steps of the projected supergradient ascent of
+   * AdaGrad on the bound of \f$ s \f$ with the arcs \f$ \ell_\mu \f$
+   * alone, whose supergradient is the vector of the rows at the minimisers
+   * by instant along its shortest path, and keeps the best multipliers
+   * found. Every \f$ \mu \f$ gives valid bounds, hence the value and
+   * the schedule are those of intBoundPrune 0, and only the work changes:
+   * each step costs \f$ O( T ) \f$ minima by instant, only at the
+   * instants that \f$ \mu \ne 0 \f$ touches, and a pass on the arcs,
+   * \f$ W_\mu \f$ as much as \f$ W \f$, and the stop of bit 2 one
+   * minimum of a function of the sweep per instant. A change of the value
+   * does not ask for the run again. */
+  intBoundLagSteps , ///< the steps of the ascent of intBoundLag
+  /**< The number \f$ m \geq 0 \f$ of the steps of the supergradient ascent
+   * of the multipliers of intBoundLag in each run, from those of the run
+   * before; 10 by default, with \f$ m = 0 \f$ the multipliers stay those
+   * of the last run that has moved them (0 at first). A change of the
+   * value does not ask for the run again. */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 
@@ -773,8 +831,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  /// honored parameters: intMaxThread (workers), intParMinN (threshold),
  /// intBoundPrune (the search by bounds), intUseCutOff, intUseEstimate,
- /// intIncumbent, intReuse, intWCtgIntervals and intMaxSol [see
- /// new_var_solution()]
+ /// intIncumbent, intReuse, intWCtgIntervals, intBoundLag,
+ /// intBoundLagSteps and intMaxSol [see new_var_solution()]
  void set_par( idx_type par , int value ) override {
   switch( par ) {
    case( intUseCutOff ):
@@ -793,6 +851,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
      f_arch.resize( f_reuse );
     return;
    case( intWCtgIntervals ): f_wctg_intervals = value; return;
+   case( intBoundLag ): f_bound_lag = value; return;
+   case( intBoundLagSteps ): f_lag_steps = std::max( value , 0 ); return;
    }
   if( par == intMaxThread ) {
    f_max_thread = value;
@@ -820,6 +880,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    case( intIncumbent ): return( f_incumbent );
    case( intReuse ): return( f_reuse );
    case( intWCtgIntervals ): return( f_wctg_intervals );
+   case( intBoundLag ): return( f_bound_lag );
+   case( intBoundLagSteps ): return( f_lag_steps );
    }
   if( par == intMaxThread )
    return( f_max_thread );
@@ -839,8 +901,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
   if( ( par == intBoundPrune ) || ( par == intUseCutOff ) ||
       ( par == intUseEstimate ) || ( par == intIncumbent ) ||
-      ( par == intReuse ) || ( par == intWCtgIntervals ) )
+      ( par == intReuse ) || ( par == intWCtgIntervals ) ||
+      ( par == intBoundLag ) )
    return( 0 );
+  if( par == intBoundLagSteps )
+   return( 10 );
   return( par == intParMinN ? TUDPS_PAR_MIN_N
                             : Solver::get_dflt_int_par( par ) );
   }
@@ -859,6 +924,10 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return( intReuse );
   if( name == "intWCtgIntervals" )
    return( intWCtgIntervals );
+  if( name == "intBoundLag" )
+   return( intBoundLag );
+  if( name == "intBoundLagSteps" )
+   return( intBoundLagSteps );
   return( name == "intParMinN" ? intParMinN
                                : Solver::int_par_str2idx( name ) );
   }
@@ -869,7 +938,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   static const std::string bname = "intBoundPrune";
   static const std::string names[] = { "intUseCutOff" , "intUseEstimate" ,
                                        "intIncumbent" , "intReuse" ,
-                                       "intWCtgIntervals" };
+                                       "intWCtgIntervals" , "intBoundLag" ,
+                                       "intBoundLagSteps" };
   if( idx == intBoundPrune )
    return( bname );
   if( ( idx >= intUseCutOff ) && ( idx < intLastAlgParTUDPS ) )
@@ -1883,6 +1953,42 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// of the Archives in this run
  unsigned long f_arch_exact{ 0 };
  double f_arch_time{ 0 };
+
+ int f_bound_lag{ 0 };   ///< intBoundLag
+ int f_lag_steps{ 10 };  ///< intBoundLagSteps
+ /// the multipliers of intBoundLag, kept from one run to the next, and
+ /// the quadratic term they were made with (empty if none)
+ LagMu f_mu;
+ std::vector< double > f_mu_quad;
+ /// the minima by instant of this run at f_mu [see intBoundLag]
+ LagMin f_lag;
+ /// the stop of bit 2 of intBoundLag: whether it is on, the coefficient
+ /// \f$ \mu^d_{k+1} - \mu^u_{k+1} \f$ and f_cf[ k + 1 ] plus
+ /// \f$ H^{in}_{k+1} \f$ for each k, and its tolerance
+ bool f_lag_stop{ false };
+ std::vector< double > f_lag_lin , f_lag_gb;
+ double f_lag_tol{ 0 };
+
+ /// the bits of intBoundLag that act in this run
+ [[nodiscard]] int lagging( void ) const {
+  return( f_bound_prune ? ( f_bound_lag & 7 ) : 0 );
+  }
+
+ /// the ascent of the multipliers of intBoundLag, from f_mu: leaves in
+ /// f_mu the best ones and in f_lag their minima
+ void lag_ascent( void );
+
+ /// whether the sweep of an on node stops after \p k, \p z being
+ /// \f$ z_{i,k} \f$ and \p budget that of EDSolver::set_bound(): by
+ /// \f$ W \f$ of the class comment, by \f$ W_\mu \f$ and by the
+ /// continuation of intBoundLag, those that this run has
+ bool ctg_stop( const PQFun & z , Index k , double budget ) const;
+
+ /// the distance to d of the node \p nd with the arcs \f$ \ell_\mu \f$
+ /// of \p m alone [see intBoundLag], by topological index, backwards, in
+ /// \p dv, and the head of the arc that gives it in \p nx
+ void lag_dist( const LagMin & m , std::vector< double > & dv ,
+                std::vector< const node * > & nx );
 
  /// whether the Archives are used in this run [see intReuse]
  [[nodiscard]] bool reusing( void ) const {
