@@ -437,10 +437,11 @@ namespace SMSpp_di_unipi_it
  * \f$ of the relaxation of ThermalUnitDPSolverBase::build_ramp_ctg(), which
  * keeps the ramps, the start-up and shut-down costs, the tiers of the
  * start-ups by the off layers and the minimum down time of a shut-down and
- * drops the minimum up time, with \f$ \lfloor T / 8 \rfloor \f$ intervals
- * for the ramp terms of the band of the reserves (none if they would be
- * fewer than 16). The arcs out of the off node \f$ ( k , 0 ) \f$ reach
- * the on nodes at \f$ j \geq k + \tau^- \f$ only, hence every completion
+ * drops the minimum up time, with the intervals of intWCtgIntervals for
+ * the ramp terms of the band of the reserves (by default \f$ \lfloor T / 8
+ * \rfloor \f$, none if they would be fewer than 16). The arcs out of the
+ * off node \f$ ( k , 0 ) \f$ reach the on nodes at \f$ j \geq k + \tau^-
+ * \f$ only, hence every completion
  * of the node is off at \f$ k , \ldots , r = \min\{ k + \tau^- - 1 ,
  * T - 1 \} \f$ and ready to start after \f$ r \f$, with the tier of its
  * whole off run; as \f$ W^{off}_r \f$ of the layer 0 is not larger than
@@ -708,6 +709,26 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * change of the prices. The cost is a double per arc of an on node and per
    * node, per run kept, about 1.8 MB for a unit over a week (168 instants)
    * and 35 MB over a month. */
+  intWCtgIntervals , ///< the intervals of the band in the cost-to-go W
+  /**< The number of the intervals into which the cost-to-go \f$ W \f$ of
+   * the class comment (and the one per label of a unit with labels) splits
+   * the range of the power at each instant at which a reserve is rewarded,
+   * so as to keep the ramp terms of the band of the reserves [see
+   * ThermalUnitDPSolverBase::build_ramp_ctg()]: 0 (default) \f$ K =
+   * \lfloor T / 8 \rfloor \f$ intervals if \f$ K \geq 16 \f$, i.e., from
+   * \f$ T = 128 \f$ on, and none below, where the band is bounded by the
+   * fixed tent \f$ ( \Delta^+_s + \Delta^-_s ) / 2 \f$; K > 0, K
+   * intervals at every horizon; a negative value, the fixed tent at every
+   * horizon. With intBoundPrune 0 it is not used, \f$ W \f$ being built
+   * only by the search by bounds. Every choice gives a valid and consistent
+   * \f$ h \f$, hence the value and the schedule are those of intBoundPrune
+   * 0, and only the work changes: K intervals cost \f$ O( K ) \f$
+   * minimisations per rewarded instant in the building of \f$ W \f$,
+   * against one sliding minimum with the fixed tent, and the larger K the
+   * closer \f$ W \f$ is to the cost-to-go with the band (with few
+   * intervals it may be lower than with the fixed tent, neither of the two
+   * dominating the other). A change of the value does not ask for the run
+   * again. */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 
@@ -752,7 +773,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  /// honored parameters: intMaxThread (workers), intParMinN (threshold),
  /// intBoundPrune (the search by bounds), intUseCutOff, intUseEstimate,
- /// intIncumbent, intReuse and intMaxSol [see new_var_solution()]
+ /// intIncumbent, intReuse, intWCtgIntervals and intMaxSol [see
+ /// new_var_solution()]
  void set_par( idx_type par , int value ) override {
   switch( par ) {
    case( intUseCutOff ):
@@ -770,6 +792,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
     if( f_arch.size() > std::size_t( f_reuse ) )
      f_arch.resize( f_reuse );
     return;
+   case( intWCtgIntervals ): f_wctg_intervals = value; return;
    }
   if( par == intMaxThread ) {
    f_max_thread = value;
@@ -796,6 +819,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    case( intUseEstimate ): return( f_use_est ? 1 : 0 );
    case( intIncumbent ): return( f_incumbent );
    case( intReuse ): return( f_reuse );
+   case( intWCtgIntervals ): return( f_wctg_intervals );
    }
   if( par == intMaxThread )
    return( f_max_thread );
@@ -815,7 +839,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
   if( ( par == intBoundPrune ) || ( par == intUseCutOff ) ||
       ( par == intUseEstimate ) || ( par == intIncumbent ) ||
-      ( par == intReuse ) )
+      ( par == intReuse ) || ( par == intWCtgIntervals ) )
    return( 0 );
   return( par == intParMinN ? TUDPS_PAR_MIN_N
                             : Solver::get_dflt_int_par( par ) );
@@ -833,6 +857,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return( intIncumbent );
   if( name == "intReuse" )
    return( intReuse );
+  if( name == "intWCtgIntervals" )
+   return( intWCtgIntervals );
   return( name == "intParMinN" ? intParMinN
                                : Solver::int_par_str2idx( name ) );
   }
@@ -842,7 +868,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   static const std::string name = "intParMinN";
   static const std::string bname = "intBoundPrune";
   static const std::string names[] = { "intUseCutOff" , "intUseEstimate" ,
-                                       "intIncumbent" , "intReuse" };
+                                       "intIncumbent" , "intReuse" ,
+                                       "intWCtgIntervals" };
   if( idx == intBoundPrune )
    return( bname );
   if( ( idx >= intUseCutOff ) && ( idx < intLastAlgParTUDPS ) )
@@ -1833,6 +1860,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  bool f_prev_ok{ false };
 
  int f_reuse{ 0 };  ///< intReuse
+ int f_wctg_intervals{ 0 };  ///< intWCtgIntervals
  /// what a run leaves of the costs of the arcs [see intReuse]: its prices,
  /// the cost of the power of each arc of an on node, in the order of
  /// f_aoff, exact where it is known, +INF where it is not feasible, NaN

@@ -1657,16 +1657,19 @@ void ThermalUnitDPSolver::build_bounds( void )
   };
 
  // the cost-to-go of the relaxation with the ramps and the off layers of
- // the tiers, whose intervals for the tent of the reserve band grow with
- // the horizon, as the cost of the economic dispatches does faster (none
- // below 16)
- const int K = int( T / 8 );
- build_ramp_ctg( K >= 16 ? K : 0 , false , 0 , true );
+ // the tiers, with the intervals for the tent of the reserve band of
+ // intWCtgIntervals; by default they grow with the horizon, as the cost of
+ // the economic dispatches does faster (none below 16)
+ const bool tent = ( f_wctg_intervals < 0 ) ||
+                   ( ( f_wctg_intervals == 0 ) && ( T < 128 ) );
+ const int K = tent ? 0 : ( f_wctg_intervals > 0 ? f_wctg_intervals
+                                                  : int( T / 8 ) );
+ build_ramp_ctg( K , false , 0 , true );
  const bool wb = ! f_wctg.empty();
  // with labels, also the cost-to-go per label, which keeps the rules of
  // the labels [see ThermalUnitDPSolverBase::build_ramp_ctg()]
  if( f_labelled )
-  build_ramp_ctg( K >= 16 ? K : 0 , true , 0 , true );
+  build_ramp_ctg( K , true , 0 , true );
  const bool lw = f_labelled && ( ! f_lwctg_off.empty() );
  const Index dn = std::max( min_down_time , Index( 1 ) );
  auto pass = [ & ]( void ) {

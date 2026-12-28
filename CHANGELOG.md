@@ -40,6 +40,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   way); the line of the log, when it is nonzero, ends with the
   drift, the arcs kept exactly and the time of the costs kept
 
+- `ThermalUnitDPSolver::intWCtgIntervals` (0 by default): the number of
+  the intervals of the band of the reserves in the cost-to-go W of the
+  search by bounds, which was fixed at floor(T/8) from T = 128 on and none
+  (the fixed tent) below, the rule that 0 keeps; K > 0 asks for K
+  intervals at every horizon and a negative value for the fixed tent at
+  every horizon. The value and the schedule are those of `intBoundPrune`
+  0 whatever it is, and it is not used with `intBoundPrune` 0
+
 - `ThermalUnitExtDPSolver::intUseEstimate` (0 by default): with
   `intBoundPrune`, the upper end of the estimate bounds the states as
   `dblUpCutOff` does with `intUseCutOff`, and the run is made again
