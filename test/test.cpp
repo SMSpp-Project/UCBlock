@@ -267,14 +267,13 @@ static void check( bool ok , const std::string & what )
 // (when finite), where ref is what b is computed from when it is larger
 // than b (e.g., V in c + V, which carries the error of V)
 
-static bool close( double a , double b , double eps = 1e-6 ,
-		   double ref = 0 )
+static bool close( double a , double b , double eps = 1e-6 , double ref = 0 )
 {
  if( ( a == INF ) || ( b == INF ) )
   return( a == b );
  return( std::abs( a - b ) <=
-	 eps * std::max( { 1.0 , std::abs( b ) ,
-			   std::isfinite( ref ) ? std::abs( ref ) : 0 } ) );
+	  eps * std::max( { 1.0 , std::abs( b ) ,
+			    std::isfinite( ref ) ? std::abs( ref ) : 0 } ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1404,8 +1403,8 @@ static void test_DP_design( void )
   const double em = conv_milp( tub );
   if( ! std::isnan( em ) )
    check( close( em , E , 1e-6 , V ) , what + ": with InvestmentCost " +
-          str( d.inv ) + " the :MILPSolver gives " + str( em ) +
-          " instead of " + str( E ) );
+				     str( d.inv ) + " the :MILPSolver gives " +
+				     str( em ) + " instead of " + str( E ) );
 
   // every DP Solver, with the InvestmentCost c
   auto run = [ & ]( double c ) {
@@ -1459,8 +1458,9 @@ static void test_DP_design( void )
    const double em2 = conv_milp( tub );
    if( ! std::isnan( em2 ) )
     check( close( em2 , E , 1e-6 , V ) , what + ": with the coefficient " +
-           str( c2 ) + " the :MILPSolver gives " + str( em2 ) +
-           " instead of " + str( E ) );
+				       str( c2 ) + " the :MILPSolver gives " +
+				       str( em2 ) + " instead of " +
+				       str( E ) );
    }
   if( clr ) {
    clr->apply( tub );
