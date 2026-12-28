@@ -264,7 +264,7 @@ class ThermalUnitDPSolverBase : public Solver
  /// the compute() whose run the estimate has bounded [see
  /// set_value_estimate() and estimate_level()]
 
- [[nodiscard]] long get_num_estimate_limits( void ) const override {
+ [[nodiscard]] long get_num_estimate_limits( void ) const {
   return( f_num_est_limits );
   }
 
@@ -272,7 +272,7 @@ class ThermalUnitDPSolverBase : public Solver
  /// the compute() that have run again without the estimate, which has left
  /// no schedule within it
 
- [[nodiscard]] long get_num_estimate_retries( void ) const override {
+ [[nodiscard]] long get_num_estimate_retries( void ) const {
   return( f_num_est_retries );
   }
 

@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value of the reactive power and made weaker by the accuracy, as
   `estimate_level()`, and counts the calls it has limited and those made
   again without it (`get_num_estimate_limits()`,
-  `get_num_estimate_retries()`, which override those of `Solver`)
+  `get_num_estimate_retries()`)
 
 - `ThermalUnitDPSolver::get_elapsed_calls()`, the number of calls to
   `compute()`, which each line of the log now carries (`call`), so that
