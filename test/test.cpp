@@ -263,11 +263,18 @@ static void check( bool ok , const std::string & what )
 
 /*--------------------------------------------------------------------------*/
 
-static bool close( double a , double b , double eps = 1e-6 )
+// a and b equal up to eps relative to the largest of 1, |b| and |ref|
+// (when finite), where ref is what b is computed from when it is larger
+// than b (e.g., V in c + V, which carries the error of V)
+
+static bool close( double a , double b , double eps = 1e-6 ,
+		   double ref = 0 )
 {
  if( ( a == INF ) || ( b == INF ) )
   return( a == b );
- return( std::abs( a - b ) <= eps * std::max( 1.0 , std::abs( b ) ) );
+ return( std::abs( a - b ) <=
+	 eps * std::max( { 1.0 , std::abs( b ) ,
+			   std::isfinite( ref ) ? std::abs( ref ) : 0 } ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -647,10 +654,13 @@ static double brute_force( const TUData & d , const std::vector< int > & fix )
  * schedule is also written in the Variable, where it has to satisfy every
  * Constraint and to cost what the Solver says. check_solved() does it with
  * a Solver already registered to the unit, which it leaves there, and
- * tells whether the Solver has found a schedule. */
+ * tells whether the Solver has found a schedule; the value is compared up
+ * to 1e-6 relative to the largest of 1, |expected| and |ref| [see close()],
+ * ref being what expected is computed from (V in c + V). */
 
 static bool check_solved( ThermalUnitBlock * tub , Solver * slv ,
-			  double expected , const std::string & who )
+			  double expected , const std::string & who ,
+			  double ref = 0 )
 {
  int status;
  try {
@@ -669,7 +679,7 @@ static bool check_solved( ThermalUnitBlock * tub , Solver * slv ,
 
  check( status == Solver::kOK , who + ": status " + std::to_string( status ) );
  const double ub = slv->get_ub();
- check( close( ub , expected ) ,
+ check( close( ub , expected , 1e-6 , ref ) ,
 	who + ": value " + str( ub ) + " instead of " + str( expected ) );
  check( close( slv->get_lb() , ub ) , who + ": lb differs from ub" );
 
@@ -1393,8 +1403,9 @@ static void test_DP_design( void )
   double E = expected( d.inv , x_exp );
   const double em = conv_milp( tub );
   if( ! std::isnan( em ) )
-   check( close( em , E ) , what + ": with InvestmentCost " + str( d.inv ) +
-          " the :MILPSolver gives " + str( em ) + " instead of " + str( E ) );
+   check( close( em , E , 1e-6 , V ) , what + ": with InvestmentCost " +
+          str( d.inv ) + " the :MILPSolver gives " + str( em ) +
+          " instead of " + str( E ) );
 
   // every DP Solver, with the InvestmentCost c
   auto run = [ & ]( double c ) {
@@ -1402,7 +1413,7 @@ static void test_DP_design( void )
    for( auto slv : tub->get_registered_solvers() ) {
     const auto who = what + ", InvestmentCost " + str( c ) + ", " +
                      DP_name( slv );
-    if( ! check_solved( tub , slv , E , who ) )
+    if( ! check_solved( tub , slv , E , who , V ) )
      continue;
     const double x = tub->get_const_design().get_value();
     check( ( x == 0 ) || ( x == 1 ) , who + ": x is " + str( x ) );
@@ -1447,9 +1458,9 @@ static void test_DP_design( void )
    clr = nullptr;
    const double em2 = conv_milp( tub );
    if( ! std::isnan( em2 ) )
-    check( close( em2 , E ) , what + ": with the coefficient " + str( c2 ) +
-           " the :MILPSolver gives " + str( em2 ) + " instead of " +
-           str( E ) );
+    check( close( em2 , E , 1e-6 , V ) , what + ": with the coefficient " +
+           str( c2 ) + " the :MILPSolver gives " + str( em2 ) +
+           " instead of " + str( E ) );
    }
   if( clr ) {
    clr->apply( tub );
