@@ -9,6 +9,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitDPSolver` may start its search by bounds (`intBoundPrune`
+  1 or 2) with an upper bound on the cost of the optimal path, the least
+  of those that three new parameters, all 0 by default, ask for:
+  `intUseCutOff`, `dblUpCutOff`, after which a search that finds no
+  schedule within it stops with `kCutOff` as in `ThermalUnitExtDPSolver`;
+  `intUseEstimate`, the upper end of the estimate of
+  `set_value_estimate()` made weaker by the accuracy of the Solver as in
+  `MILPSolver`, the search being made again without it if it finds no
+  schedule within it; `intIncumbent` (bit 0), the cost at the current
+  data of the schedule of the last call, kept until the graph is made
+  again. Out of the cutoff, the value and the schedule are those of the
+  search without them; the line of the log, when one of them is on, ends
+  with the estimate, the bound taken, where it comes from and the searches
+  made again
+
+- `ThermalUnitDPSolver::intReuse` (0 by default): with `intBoundPrune`
+  1 or 2, on a unit with no labels and no design variable, the costs of
+  the power of the arcs of the on nodes that the last K runs have found
+  exactly are kept with their prices, until the graph is made again or the
+  quadratic term changes, and the bound of each arc is also the cost kept,
+  or where it is not known h( v ) - h( w ) of the search of that run less
+  the fixed part of the arc, plus the least change of the cost of its power since then over the box
+  of the output of each instant (`ThermalUnitDPSolverBase::Drift`,
+  `drift_build()`, `drift_run()`), lowered by the rounding; bit 1 of
+  `intIncumbent` bounds the search by the best path on the costs kept,
+  raised by the largest change. The value and the schedule are those
+  without them (the search of `strAStarScheme` keeps the scale M of the
+  bounds without them, so that the ties within the rounding go the same
+  way); the line of the log, when it is nonzero, ends with the
+  drift, the arcs kept exactly and the time of the costs kept
+
+- `ThermalUnitExtDPSolver::intUseEstimate` (0 by default): with
+  `intBoundPrune`, the upper end of the estimate bounds the states as
+  `dblUpCutOff` does with `intUseCutOff`, and the run is made again
+  without it if it leaves no schedule within it; the line of the log then
+  ends with the estimate and the runs made again
+
+- `ThermalUnitDPSolverBase` keeps the upper end of the estimate of
+  `set_value_estimate()` for the next `compute()`, gives it, less the
+  value of the reactive power and made weaker by the accuracy, as
+  `estimate_level()`, and counts the calls it has limited and those made
+  again without it (`get_num_estimate_limits()`,
+  `get_num_estimate_retries()`, which override those of `Solver`)
+
 - `ThermalUnitDPSolver::get_elapsed_calls()`, the number of calls to
   `compute()`, which each line of the log now carries (`call`), so that
   the lines can be matched with the caller, e.g., with the iteration of a
@@ -529,6 +573,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`DATA_VERSION_<fmt>`] and is downloaded only by the tests that read it
 
 ### Changed
+
+- the greedy reserves of `reserve_alloc_band()` are those of the static
+  `ThermalUnitDPSolverBase::greedy_reserves()`, with the costs given, which
+  the drift of the prices also takes
+
+- `schedule_cost()`, the cost of a schedule at the current data, is in
+  `ThermalUnitDPSolverBase`, out of `ThermalUnitExtDPSolver`, so that both
+  dynamic programs price the schedule of their last call
 
 - the active lock on the queue of the `Modification` is taken by the
   `FlagLock` of SMS++, which does the same, rather than by a spin and a

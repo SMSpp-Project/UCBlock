@@ -510,7 +510,32 @@ namespace SMSpp_di_unipi_it
  * on node of the path again, with the budget of its last expansion). With
  * intBoundPrune = 1 the economic
  * dispatches are solved one at a time, as their order depends on the
- * labels, and intMaxThread is not used. */
+ * labels, and intMaxThread is not used.
+ *
+ * <b>Incumbents.</b> The search by bounds may start with an upper bound
+ * \f$ U' \f$ on the cost of the optimal path, the least of those that
+ * intUseCutOff, intUseEstimate and intIncumbent ask for: dblUpCutOff, the
+ * upper end of the estimate of set_value_estimate() made weaker by the
+ * accuracy [see ThermalUnitDPSolverBase::estimate_level()], and the cost
+ * at the current data of the schedule of the last run [see
+ * ThermalUnitDPSolverBase::schedule_cost()], all less \f$ Q^* \f$ [see
+ * ThermalUnitDPSolverBase::reactive_value()], the value of the Solver
+ * being that of the path plus \f$ Q^* \f$. With intBoundPrune = 1 the
+ * level is then \f$ \min\{ U , U' \} + \epsilon \f$, \f$ \epsilon \f$
+ * being that of \f$ \min\{ U , U' \} \f$, and with intBoundPrune = 2
+ * the search is given \f$ U' + \epsilon + M T \f$ as the upper bound of
+ * its exhaustive termination [see SearchDomain in the .cpp], with which
+ * it returns the best path if it is cheaper. If the optimum \f$ z^* \f$
+ * is at most \f$ U' + \epsilon \f$, the nodes and the instants of an
+ * optimal path are not pruned, as above, and the value and the schedule
+ * are those of intBoundPrune = 0. Otherwise the search may end with no
+ * path, or with one of cost above \f$ U' + \epsilon \f$, and what
+ * follows depends on where \f$ U' \f$ comes from: from dblUpCutOff,
+ * compute() returns kCutOff, as ThermalUnitExtDPSolver does; from the
+ * estimate, which was then wrong (or right but for the accuracy), the
+ * search is made again without it [see get_num_estimate_retries()]; from
+ * a schedule, whose cost is at least \f$ z^* \f$, which only the rounding
+ * can make, the search is made again without it. */
 
 class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 {
@@ -558,7 +583,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   * T \f$, over a state of the one that has removed it within the slack
   * there in the last run, which solves them all again, the runs of a path
   * being disjoint [see ThermalUnitDPSolverBase::dblDomEps]; the value
-  * itself if no state has been so removed. */
+  * itself if no state has been so removed. dblUpCutOff, less the same
+  * error, if the run has stopped there [see intUseCutOff]. */
  OFValue get_lb( void ) override;
 
  /// returns the value of the schedule that get_var_solution() writes
@@ -629,6 +655,59 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * order of search to choose [see ThermalUnitExtDPSolver::intBoundPrune];
    * hence the same value in a BlockSolverConfig that attaches both Solvers
    * does not do the same in the two, and the default differs (0 here). */
+  intUseCutOff ,   ///< whether dblUpCutOff bounds the search
+  /**< 0 (default): dblUpCutOff is not used. 1: with intBoundPrune nonzero,
+   * a finite dblUpCutOff \f$ c \f$ bounds the search as an incumbent of
+   * value \f$ c \f$ with no schedule would [see the class comment], on a
+   * unit with no design variable; if no schedule of value at most \f$ c \f$
+   * is found, compute() returns kCutOff, get_lb() is \f$ c \f$ (the optimum
+   * is not smaller, up to the error of dblDomEps), get_ub() the value of
+   * the schedule found, if any, and the solution is that schedule, if any,
+   * as in ThermalUnitExtDPSolver. A change of the value, or of dblUpCutOff
+   * when it is 1, asks for the run again. */
+  intUseEstimate , ///< whether the estimate bounds the search
+  /**< 0 (default): the estimate of set_value_estimate() is not used. 1:
+   * with intBoundPrune nonzero, its upper end, less \f$ Q^* \f$ and made
+   * weaker by the accuracy of the Solver [see
+   * ThermalUnitDPSolverBase::estimate_level()], bounds the search [see the
+   * class comment], on a unit with no design variable; if the search finds
+   * no schedule within it, the search is made again without it [see
+   * get_num_estimate_retries()]. The value and the schedule are those of 0
+   * (with labels, the value). */
+  intIncumbent ,   ///< the schedules that bound the search
+  /**< A bit mask, 0 by default, of the schedules whose cost bounds the
+   * search with intBoundPrune nonzero [see the class comment], on a unit
+   * with no labels and no design variable: bit 0 is the schedule of the
+   * last run, which is kept until the graph is made again (a change of the
+   * initial state or of the fixings, or a reload of the data), and whose
+   * cost at the current costs is computed again at each run [see
+   * ThermalUnitDPSolverBase::schedule_cost()]; bit 1 is the best path of
+   * the graph whose arcs cost what the last run has found of them, only
+   * where it has found it exactly, raised by the largest change of their
+   * cost since then [see intReuse], an upper bound on the cost of a
+   * schedule without a schedule, which asks for intReuse nonzero. The cost
+   * of a schedule being at least the optimum, the value and the schedule
+   * are those of 0. */
+  intReuse ,       ///< the runs whose costs of the arcs are kept
+  /**< 0 (default) none; K > 0, with intBoundPrune nonzero on a unit with no
+   * labels and no design variable, the costs of the power of the arcs of the
+   * on nodes found exactly by the last K runs, at their prices, kept until
+   * the graph is made again or the quadratic term changes, with \f$ h \f$ of
+   * the class comment of each of these runs. The bound of an arc
+   * \f$ ( v , w ) \f$ of an on node is then also the cost kept, or where
+   * it is not known \f$ h( v ) - h( w ) \f$ of that run less the fixed
+   * part of the arc (\f$ h \f$ being consistent, and until the fixed costs
+   * change), for each run kept, plus the least change of the cost of its
+   * power from the prices of that run to the current ones over the box of
+   * the output of each instant [see ThermalUnitDPSolverBase::Drift], lowered
+   * by the rounding; the fixed part of the arc is exact. The bound is valid,
+   * the path of the search is that of intBoundPrune 0 (the costs of the
+   * search by strAStarScheme are shifted as without the runs kept, so that
+   * the ties within the rounding go the same way), and the run expands fewer
+   * nodes and solves fewer economic dispatches, the more so the smaller the
+   * change of the prices. The cost is a double per arc of an on node and per
+   * node, per run kept, about 1.8 MB for a unit over a week (168 instants)
+   * and 35 MB over a month. */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 
@@ -672,9 +751,26 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  using ThermalUnitDPSolverBase::get_str_par;
 
  /// honored parameters: intMaxThread (workers), intParMinN (threshold),
- /// intBoundPrune (the search by bounds) and intMaxSol [see
- /// new_var_solution()]
+ /// intBoundPrune (the search by bounds), intUseCutOff, intUseEstimate,
+ /// intIncumbent, intReuse and intMaxSol [see new_var_solution()]
  void set_par( idx_type par , int value ) override {
+  switch( par ) {
+   case( intUseCutOff ):
+    // another use of the cutoff asks for the run again
+    if( f_use_cut != ( value != 0 ) ) {
+     f_use_cut = ( value != 0 );
+     if( f_Block )
+      invalidate( eCosts );
+     }
+    return;
+   case( intUseEstimate ): f_use_est = ( value != 0 ); return;
+   case( intIncumbent ): f_incumbent = value; return;
+   case( intReuse ):
+    f_reuse = std::max( value , 0 );
+    if( f_arch.size() > std::size_t( f_reuse ) )
+     f_arch.resize( f_reuse );
+    return;
+   }
   if( par == intMaxThread ) {
    f_max_thread = value;
    return;
@@ -695,6 +791,12 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   }
 
  [[nodiscard]] int get_int_par( idx_type par ) const override {
+  switch( par ) {
+   case( intUseCutOff ): return( f_use_cut ? 1 : 0 );
+   case( intUseEstimate ): return( f_use_est ? 1 : 0 );
+   case( intIncumbent ): return( f_incumbent );
+   case( intReuse ): return( f_reuse );
+   }
   if( par == intMaxThread )
    return( f_max_thread );
   if( par == intMaxSol )
@@ -711,7 +813,9 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   }
 
  [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
-  if( par == intBoundPrune )
+  if( ( par == intBoundPrune ) || ( par == intUseCutOff ) ||
+      ( par == intUseEstimate ) || ( par == intIncumbent ) ||
+      ( par == intReuse ) )
    return( 0 );
   return( par == intParMinN ? TUDPS_PAR_MIN_N
                             : Solver::get_dflt_int_par( par ) );
@@ -721,6 +825,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   const override {
   if( name == "intBoundPrune" )
    return( intBoundPrune );
+  if( name == "intUseCutOff" )
+   return( intUseCutOff );
+  if( name == "intUseEstimate" )
+   return( intUseEstimate );
+  if( name == "intIncumbent" )
+   return( intIncumbent );
+  if( name == "intReuse" )
+   return( intReuse );
   return( name == "intParMinN" ? intParMinN
                                : Solver::int_par_str2idx( name ) );
   }
@@ -729,16 +841,24 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   const override {
   static const std::string name = "intParMinN";
   static const std::string bname = "intBoundPrune";
+  static const std::string names[] = { "intUseCutOff" , "intUseEstimate" ,
+                                       "intIncumbent" , "intReuse" };
   if( idx == intBoundPrune )
    return( bname );
+  if( ( idx >= intUseCutOff ) && ( idx < intLastAlgParTUDPS ) )
+   return( names[ idx - intUseCutOff ] );
   return( idx == intParMinN ? name : Solver::int_par_idx2str( idx ) );
   }
 
 /*--------------------------------------------------------------------------*/
 
- /// honored parameters: dblRAccSol and dblAAccSol [see new_var_solution()]
- /// and dblDomEps [see ThermalUnitDPSolverBase::dblDomEps]
+ /// honored parameters: dblRAccSol and dblAAccSol [see new_var_solution()],
+ /// dblDomEps [see ThermalUnitDPSolverBase::dblDomEps] and dblUpCutOff,
+ /// which asks for the run again where it bounds [see intUseCutOff]
  void set_par( idx_type par , double value ) override {
+  if( ( par == dblUpCutOff ) && f_use_cut && ( value != f_up_cut ) &&
+      f_Block )
+   invalidate( eCosts );
   if( par == dblRAccSol )
    f_racc_sol = value;
   else
@@ -832,6 +952,10 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  /// the EDPs and the min-path at once, by bounds [see intBoundPrune]
  void bound_search( void );
+
+ /// one search by bounds with the bound \p ub on the cost of the optimal
+ /// path [see the class comment], +INF for none, after build_bounds()
+ void bound_run( double ub );
 
  /// the EDPs and the min-path at once, the sweeps of the reached on nodes
  /// only [see the class comment]
@@ -1682,6 +1806,74 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  int f_max_thread{ 1 };  ///< intMaxThread: 1 = serial, 0 = all the cores
  int f_par_min_n{ TUDPS_PAR_MIN_N };  ///< intParMinN: min horizon for parallel
  int f_bound_prune{ 0 };              ///< intBoundPrune: the search by bounds
+ bool f_use_cut{ false };             ///< intUseCutOff
+ bool f_use_est{ false };             ///< intUseEstimate
+ int f_incumbent{ 0 };                ///< intIncumbent
+
+ /// where the bound \f$ U' \f$ of the search comes from [see the class
+ /// comment], in the order in which they are taken when two are equal
+ enum inc_origin { eCutInc = 0 , eEstInc , ePrevInc , eStitchInc , eNumInc ,
+                  eNoInc };
+
+ /// the bound of each origin of \f$ U' \f$ for this run, +INF if none,
+ /// and the one that the first search has taken, with its origin
+ double f_inc_ub[ eNumInc ] = {};
+ double f_inc_first{ Inf< double >() };
+ inc_origin f_inc_from{ eNoInc };
+ unsigned long f_inc_redo{ 0 };  ///< the searches made again in the run
+ /// the bound of the estimate for this run, +INF if none
+ double f_est_lvl{ Inf< double >() };
+ bool f_cut_off{ false };  ///< the run has stopped at dblUpCutOff
+
+ /// the schedule of the last run [see intIncumbent], its commitment and
+ /// the tags of its moves, and whether it is still feasible
+ std::vector< double > f_prev_P;
+ std::vector< bool > f_prev_U;
+ std::vector< int > f_prev_M;
+ bool f_prev_ok{ false };
+
+ int f_reuse{ 0 };  ///< intReuse
+ /// what a run leaves of the costs of the arcs [see intReuse]: its prices,
+ /// the cost of the power of each arc of an on node, in the order of
+ /// f_aoff, exact where it is known, +INF where it is not feasible, NaN
+ /// where it is not known, and h( v ) of its search by topological index
+ /// (empty once the fixed costs have changed)
+ struct Archive {
+  DriftPrices th;
+  std::vector< double > c2;
+  std::vector< double > hk;
+  };
+ std::vector< Archive > f_arch;  ///< the runs kept, the last first
+ /// the first arc in an Archive of the node of each topological index,
+ /// those of the off nodes having none
+ std::vector< std::size_t > f_aoff;
+ /// the drift from the prices of each Archive to those of this run
+ std::vector< Drift > f_drift;
+ /// the budget of each node in the last search [see bound_run()]
+ std::vector< double > f_rbud;
+ /// for the log: the arcs of the last Archive made exactly, and the time
+ /// of the Archives in this run
+ unsigned long f_arch_exact{ 0 };
+ double f_arch_time{ 0 };
+
+ /// whether the Archives are used in this run [see intReuse]
+ [[nodiscard]] bool reusing( void ) const {
+  return( ( f_reuse > 0 ) && f_bound_prune && ( ! f_labelled ) &&
+          ( ! has_design ) );
+  }
+
+ /// the Archive of the last search, at the current prices [see intReuse]
+ void make_archive( void );
+
+ /// the bound that the Archives give to the cost of the arc of index \p i
+ /// in them from \p nd , on node starting at \p h , to \p w , with the
+ /// fixed part \p cost1 , above \p lb , the bound without them
+ double archive_lb( const node & nd , const node & w , std::size_t i ,
+                    double cost1 , double lb ) const;
+
+ /// the cost of the best path on the costs of the last Archive, where
+ /// exact, raised by the largest drift [see intIncumbent]
+ double stitched_cost( void ) const;
  std::string f_astar_scheme{ "batch" };  ///< strAStarScheme
 
  /// the bounds of the class comment: f_lbp[ t ] is the sum of the least
@@ -1694,6 +1886,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  std::vector< Index > f_ninf;
  double f_hs{ 0 };
  double f_bscale{ 0 };  ///< the sigma of the class comment
+ double f_m0{ -1 };     ///< M of the bounds without the runs kept, or -1
 
  /// what the last solve did: the on and off nodes expanded, the nodes not
  /// expanded by the bound, the nodes expanded again, the nodes that the
