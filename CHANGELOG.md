@@ -1320,6 +1320,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `"BatteryUnitBlock::has_resize_feasibility_cut"` of the methods factory:
+  the getters give a feasibility cut also with the binary variables
+
 - `NuclearUnitRules::f_can_stay`, always true since the modulation ramps are
   nonnegative, and the branch of `NuclearRules` for no modulation ramp down
 
@@ -1344,6 +1347,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ThermalUnitExtDPSolver`, which wrote on `std::cerr`
 
 ### Fixed
+
+- `BatteryUnitBlock::get_kappa_linearization()` with reserves, and with the
+  binary variables of intake and outtake, which it reads only if fixed
 
 - the unit test compares the value c + V of a `ThermalUnitBlock` with the
   `InvestmentCost` c, V being the optimum without it, up to 1e-6 relative

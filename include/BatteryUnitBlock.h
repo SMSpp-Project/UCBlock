@@ -1135,8 +1135,9 @@ class BatteryUnitBlock : public UnitBlock
   * belongs to is told by its sign, and a term exists only if its row
   * does. This method returns that value
   * for the dual solution held by the Constraint, with two caveats.
-  * First, the terms of the binary rows (8) are evaluated at the current
-  * value of \f$ u^{ch}_t \f$, so that the value is a subgradient only when
+  * First, the terms of the binary rows (8) are evaluated at the value of
+  * \f$ u^{ch}_t \f$ if it is fixed, and the larger of them is taken if it
+  * is not, so that the value is a subgradient only when
   * these variables are fixed or relaxed. Second, where \f$ \kappa = 0 \f$
   * the two sides of a pair of rows meet, both dual values may be nonzero
   * on what is one equality, and of the two possible readings the one that
@@ -1986,13 +1987,11 @@ class BatteryUnitBlock : public UnitBlock
   * "BatteryUnitBlock::get_resize_linearization" with a pair of scalars. It
   * throws std::logic_error if a design variable exists, or if the
   * constraints have not been generated. It reads the duals that the last
-  * solve left in them, and, only with the binary variables of intake and
-  * outtake, whose coefficients kappa multiplies, the values of those as
-  * well [see get_kappa_linearization()]. Without them, after a solve that
-  * ended infeasible, with an unbounded dual direction where the duals go,
-  * it gives the coefficients of the condition that feasible sizes have to
-  * satisfy; with them it gives none, there being no solution to read, as
-  * "BatteryUnitBlock::has_resize_feasibility_cut" answers. */
+  * solve left in them, and the values of the binary variables of intake and
+  * outtake that are fixed [see get_kappa_linearization()]. After a solve
+  * that ended infeasible, with an unbounded dual direction where the duals
+  * go, it gives the coefficients of the condition that feasible sizes have
+  * to satisfy. */
 
  void get_resize_linearization( double & g_kappa , double & g_conv_kappa )
   const;
@@ -2491,19 +2490,6 @@ class BatteryUnitBlock : public UnitBlock
   register_method< BatteryUnitBlock , double & , double & >(
    "BatteryUnitBlock::get_resize_linearization" ,
    & BatteryUnitBlock::get_resize_linearization );
-
-  // whether, after a solve that ended infeasible, the getters above give
-  // the coefficients of the condition that feasible sizes have to satisfy,
-  // 1 or 0: not with the binary variables of intake and outtake, whose
-  // values they read [see get_resize_linearization()]; it is asked once
-  // the Variable are generated
-
-  register_method< QueryType< double & > >(
-   "BatteryUnitBlock::has_resize_feasibility_cut" ,
-   new QueryType< double & >( []( const Block * blck , double & answer ) {
-    answer = static_cast< const BatteryUnitBlock * >( blck )->
-              get_intake_outtake_binary_variables().empty() ? 1 : 0;
-    } ) );
 
   register_method< BatteryUnitBlock , MF_dbl_sp , Subset && , bool >(
    "BatteryUnitBlock::set_converter_kappa" ,

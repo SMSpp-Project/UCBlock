@@ -2977,6 +2977,17 @@ double BatteryUnitBlock::get_kappa_linearization( void ) const {
   return( ( dual == 0 ) || std::isinf( bound ) ? 0.0 : dual * bound );
   };
 
+ // with a reserve the rows of the power fence p - r and p + r, not one
+ // variable, also where kappa is 0
+ const bool has_reserve = ( ! primary_reserve_bounds.empty() ) ||
+			  ( ! secondary_reserve_bounds.empty() );
+
+ // the dual of a bound counts only on its upper side, as for the intake
+ // and outtake bounds below
+ const auto upper_side = [ & ]( double dual ) {
+  return( obj_sign * dual <= 0 ? std::abs( dual ) : 0.0 );
+  };
+
  const auto time_horizon = get_time_horizon();
 
  for( Index t = 0 ; t < time_horizon ; ++t ) {
@@ -3006,9 +3017,11 @@ double BatteryUnitBlock::get_kappa_linearization( void ) const {
 			    ? std::abs( max_power_constraints[ t ].get_dual() )
 			    : 0.0;
 
-  linearization += ( f_kappa == 0 )
-   ? safe( term( lambda_min , min_power ) , term( - lambda_max , max_power ) )
-   : term( lambda_min , min_power ) + term( - lambda_max , max_power );
+  linearization +=
+    ( ( f_kappa == 0 ) && ( ! has_reserve ) )
+      ? safe( term( lambda_min , min_power ) ,
+	      term( -lambda_max , max_power ) )
+      : term( lambda_min , min_power ) + term( -lambda_max , max_power );
 
   /* Intake and outtake level bounds, in the very form the unit states them
    * [see update_kappa_in_cnstrs()]: two one-sided bounds, one per variable,
@@ -3044,18 +3057,19 @@ double BatteryUnitBlock::get_kappa_linearization( void ) const {
     }
    }
 
-  if( max_intake_binary_constraints ) {
-   const auto alpha_max_u =
-    std::abs( max_intake_binary_constraints[ t ].get_dual() );
-   linearization += term( alpha_max_u * u[ t ].get_value() , min_power );
-  }
-
-  if( max_outtake_binary_constraints ) {
-   const auto alpha_min_u =
-    std::abs( max_outtake_binary_constraints[ t ].get_dual() );
-   linearization += term( - ( 1.0 - u[ t ].get_value() ) * alpha_min_u ,
-                          max_power );
-  }
+  /* A fixed u is a datum. One that is not is put by its reduced cost where
+   * the larger term is, whatever value the solve left in it: at kappa == 0
+   * and after a solve that ended infeasible that value says nothing. */
+  if( max_intake_binary_constraints && max_outtake_binary_constraints ) {
+   const auto intake = term(
+     std::abs( max_intake_binary_constraints[ t ].get_dual() ) , min_power );
+   const auto outtake = term(
+     -std::abs( max_outtake_binary_constraints[ t ].get_dual() ) , max_power );
+   linearization +=
+     u[ t ].is_fixed()
+       ? u[ t ].get_value() * intake + ( 1.0 - u[ t ].get_value() ) * outtake
+       : safe( intake , outtake );
+   }
 
   // Storage level bounds
 
@@ -3073,12 +3087,13 @@ double BatteryUnitBlock::get_kappa_linearization( void ) const {
   // Primary and secondary reserves bounds
 
   if( ! primary_reserve_bounds.empty() ) {
-   const auto gamma_pr = std::abs( primary_reserve_bounds[ t ].get_dual() );
+   const auto gamma_pr = upper_side( primary_reserve_bounds[ t ].get_dual() );
    linearization += term( - gamma_pr , get_max_primary_power()[ t ] );
   }
 
   if( ! secondary_reserve_bounds.empty() ) {
-   const auto gamma_sc = std::abs( secondary_reserve_bounds[ t ].get_dual() );
+   const auto gamma_sc =
+    upper_side( secondary_reserve_bounds[ t ].get_dual() );
    linearization += term( - gamma_sc , get_max_secondary_power()[ t ] );
   }
 
