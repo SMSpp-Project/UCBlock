@@ -367,8 +367,9 @@ namespace SMSpp_di_unipi_it
  * independent, are done one at a time by a single solver of the economic
  * dispatches (one per worker when they run in parallel) whose buffers take
  * \f$ O( T ) \f$; the sweeps of the
- * on-runs of the optimal path are done again, up to the end of each run,
- * to recover its dispatch, which costs \f$ O( T^2 ) \f$ more. The
+ * on-runs of the optimal path are done again, once, up to the end of each
+ * run, keeping the value functions (or the states) of its instants, to
+ * recover its dispatch, which costs \f$ O( T^2 ) \f$ more. The
  * best-first search keeps its queue and its table of the nodes reached,
  * \f$ O( T ) \f$.
  *
@@ -430,6 +431,42 @@ namespace SMSpp_di_unipi_it
  * z_{i,k'}( p ) \geq \min_p z_{i,k}( p ) + \sum_{ t = k + 1 }^{ k' }
  * \underline{c}_t \f$, hence any such run costs at least the left-hand
  * side.
+ *
+ * Without labels, \f$ h \f$ costs \f$ O( T \log T ) \f$ instead of the
+ * scan of the \f$ O( T^2 ) \f$ arcs. With \f$ C_t \f$ and \f$ L_t \f$ the
+ * sums of the \f$ c_r \f$ and of the \f$ \underline{c}_r \f$ for
+ * \f$ r < t \f$, the bound of the arc from \f$ ( i , 1 ) \f$ to
+ * \f$ ( k , 0 ) \f$ is \f$ g_k - C_i - L_i \f$ with \f$ g_k = C_k + L_k
+ * + c^{sd}_k \f$, finite for the \f$ k \f$ up to the first empty box
+ * after \f$ i \f$, and that of the arc from \f$ ( k , 0 ) \f$ to
+ * \f$ ( j , 1 ) \f$ with \f$ j \geq k + \tau^- + n_\kappa - 1 \f$
+ * (\f$ n_\kappa \f$ the number of tiers, 1 without) is \f$ c^{su}_j \f$
+ * plus the last tier, a term of \f$ j \f$ alone. Hence
+ * \f$ h \f$ goes backwards by two segment trees on the instants, which
+ * hold \f$ g_k + h( ( k , 0 ) ) \f$ and the cost of the arc into
+ * \f$ ( j , 1 ) \f$ with the last tier plus \f$ h( ( j , 1 ) ) \f$ as
+ * soon as they are known, and give the least value in a range of instants
+ * in \f$ O( \log T ) \f$; the other arcs, i.e., the start-ups with a
+ * lower tier, the arcs into \f$ d \f$ and those of \f$ s \f$, are
+ * scanned. The values are those of the scan of the arcs, bit for bit. The
+ * least value of the arcs into the on nodes is that of the scan, since the
+ * tree holds the same sums. The sums of \f$ g_k \f$ are in another order
+ * than in the scan, which sums the \f$ c_r \f$ from \f$ i \f$; by the
+ * bound on the rounding of a sum of at most \f$ 2 T + 4 \f$ terms, the
+ * two differ by less than \f$ \delta / 2 \f$ with \f$ \delta = 8 ( T +
+ * 8 ) \varepsilon ( \sigma_h + H ) \f$,
+ * \f$ \varepsilon \f$ the machine epsilon, \f$ \sigma_h \f$ the sum of
+ * the \f$ | c_t | \f$, of the finite \f$ | \underline{c}_t | \f$ and of
+ * the \f$ | c^{sd}_t | \f$ and \f$ H \f$ the largest \f$ | h | \f$ of
+ * the off nodes, hence the tree only gives the arcs whose \f$ g_k + h( (
+ * k , 0 ) ) \f$ is within \f$ \delta \f$ of the least one, which comprise
+ * all those of the least bound, and their bounds are computed as in the
+ * scan. The distances with the arcs of intBoundLag alone go in the same
+ * way, the bound of the run being \f$ q^1_i - P_{i+1} + P_{k-1} +
+ * q^2_{k-1} \f$ for \f$ k \geq i + 2 \f$ [see lag_run()]; the bounds
+ * of intReuse and of bit 0 of intBoundLag, the maxima of two bounds of
+ * this form, and the arcs of a unit with labels, whose heads depend on
+ * the labels, are scanned.
  *
  * The bounds above do not see the ramps, which make them weak for a unit
  * that is on most of the time with slow ramps and rewarded reserves. Hence
@@ -1152,14 +1189,21 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_lo = lo;
    f_hi = hi;
    f_last = f_solver->time_horizon ? f_solver->time_horizon - 1 : 0;
+   f_keep = false;
    }
 
   /// the next compute_costs() stops after the instant \p k
   /** The costs of the runs that end after \p k are not computed, and
    * compute_power_variables() may then be asked for the runs that end at
-   * \p k or before; this is what the recovery of the schedule needs. */
+   * \p k or before; this is what the recovery of the schedule needs. The
+   * next compute_costs() also keeps what compute_power_variables() reads
+   * (the value functions of the instants, or the states with labels), so
+   * that the recovery sweeps the run only once. */
 
-  void set_last( Index k ) { f_last = k; }
+  void set_last( Index k ) {
+   f_last = k;
+   f_keep = true;
+   }
 
   /// compute the dispatch costs of all the runs that start at h
   /** Writes in \p costs[ k E + e ], for \f$ k = h , \ldots , T - 1 \f$
@@ -1178,7 +1222,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
   /// compute the optimal powers of the run from h to k
-  /** After compute_costs(), writes in \p p[ h ], ..., \p p[ k ] an optimal
+  /** After the compute_costs() that follows set_last( \p k ), writes in
+   * \p p[ h ], ..., \p p[ k ] an optimal
    * dispatch of the run \f$ h , \ldots , k \f$ that shuts down into the off
    * node with label \p e if \f$ k < T - 1 \f$, i.e., a minimizer of
    * \f$ \mathrm{ED}( h , k ) \f$, by walking the recursion of the class
@@ -1257,6 +1302,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   double f_lo{ 0 };   ///< the range of their power at f_h [see set_start()]
   double f_hi{ 0 };
   Index f_last{ 0 };  ///< the last instant of compute_costs() [see set_last()]
+  bool f_keep{ false };  ///< whether compute_costs() keeps [see set_last()]
 
   const double * f_bnd_g{ nullptr };  ///< the bound of set_bound()
   double f_bnd_budget{ 0 };           ///< the budget of set_bound()
@@ -1335,6 +1381,13 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
   /// constrained optimal power values
   std::vector< double > con_p;
+
+  /// the value functions \f$ z_{h,t} \f$ of compute_costs_reserve()
+  /// for t = h , ... , f_zlast, which it keeps after set_last() for
+  /// compute_power_variables() (f_zlast < h if none)
+  std::vector< PQFun > f_Z;
+  Index f_zh{ 0 };
+  long f_zlast{ -1 };
 
   std::vector< double > m;
   std::vector< int > v;
@@ -2005,6 +2058,31 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  void lag_dist( const LagMin & m , std::vector< double > & dv ,
                 std::vector< const node * > & nx );
 
+ /// calls \p f( a ) on the arcs a of the on node \p nd, of a unit with
+ /// no labels, that may give its distance: the arcs into the off nodes at
+ /// k < \p klo, those at k in [ \p klo , \p khi ] whose value in f_ton is
+ /// within \p tau of the least one there, by increasing k, and that into d
+ /// [see the class comment]
+ template< class F >
+ void dist_on( const node & nd , Index klo , Index khi , double tau ,
+               F && f ) const;
+
+ /// calls \p f( a ) on the arcs a of the off node \p nd, of a unit with
+ /// no labels, whose start-up has a tier below the last one, and that into
+ /// d, and \p g( m , j ) with the least value m in f_toff of the on nodes
+ /// at j that the others reach and its first j, if it is finite
+ template< class F , class G >
+ void dist_off( const node & nd , F && f , G && g ) const;
+
+ /// the bound on the error of a distance of dist_on() over \p sigma, the
+ /// sum of the absolute values of the terms of its arcs, and \p hmax, the
+ /// largest absolute value of the distance of a head [see the class
+ /// comment]
+ [[nodiscard]] double dist_tol( double sigma , double hmax ) const {
+  return( 8 * double( time_horizon + 8 ) *
+          std::numeric_limits< double >::epsilon() * ( sigma + hmax ) );
+  }
+
  /// whether the Archives are used in this run [see intReuse]
  [[nodiscard]] bool reusing( void ) const {
   return( ( f_reuse > 0 ) && f_bound_prune && ( ! f_labelled ) &&
@@ -2033,6 +2111,78 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// is on at k
  std::vector< double > f_lbp , f_cf , f_hon , f_hoff , f_gb;
  std::vector< Index > f_ninf;
+ /// the last k >= t with f_ninf[ k ] == f_ninf[ t ], i.e., the arcs out of
+ /// an on node at t whose run has no instant with an empty box end there
+ std::vector< Index > f_kinf;
+
+ /// the least of values by instant, as a segment tree
+ /** The values of the instants 0 , ... , n - 1, +INF until set(): min()
+  * gives the least value in [ a , b ] and the first instant that has it,
+  * below() calls f( k ) for each k in [ a , b ] whose value is not above
+  * \p thr, by increasing k; set() costs \f$ O( \log n ) \f$, min()
+  * \f$ O( \log n ) \f$ and below() \f$ O( \log n ) \f$ per instant
+  * reported. They give the distances of build_bounds() and of lag_dist()
+  * in \f$ O( T \log T ) \f$ [see the class comment]. */
+ class MinTree {
+  public:
+  void reset( Index n ) {
+   f_n = 1;
+   while( f_n < n )
+    f_n <<= 1;
+   f_v.assign( 2 * f_n , TUDPINF );
+   }
+  void set( Index i , double x ) {
+   std::size_t p = std::size_t( i ) + f_n;
+   f_v[ p ] = x;
+   for( p >>= 1 ; p ; p >>= 1 )
+    f_v[ p ] = std::min( f_v[ 2 * p ] , f_v[ 2 * p + 1 ] );
+   }
+  [[nodiscard]] std::pair< double , Index > min( Index a , Index b ) const {
+   return( rmin( 1 , 0 , f_n - 1 , a , b ) );
+   }
+  template< class F >
+  void below( Index a , Index b , double thr , F && f ) const {
+   rbelow( 1 , 0 , f_n - 1 , a , b , thr , f );
+   }
+
+  private:
+  std::pair< double , Index > rmin( std::size_t p , std::size_t l ,
+                                    std::size_t r , std::size_t a ,
+                                    std::size_t b ) const {
+   if( ( b < l ) || ( r < a ) )
+    return( std::pair< double , Index >( TUDPINF , 0 ) );
+   if( ( a <= l ) && ( r <= b ) ) {  // the first leaf with the minimum
+    const double m = f_v[ p ];
+    while( p < f_n )
+     p = ( f_v[ 2 * p ] <= m ) ? 2 * p : 2 * p + 1;
+    return( std::pair< double , Index >( m , Index( p - f_n ) ) );
+    }
+   const std::size_t c = ( l + r ) / 2;
+   const auto L = rmin( 2 * p , l , c , a , b );
+   const auto R = rmin( 2 * p + 1 , c + 1 , r , a , b );
+   return( R.first < L.first ? R : L );
+   }
+  template< class F >
+  void rbelow( std::size_t p , std::size_t l , std::size_t r ,
+               std::size_t a , std::size_t b , double thr , F & f ) const {
+   if( ( b < l ) || ( r < a ) || ( ! ( f_v[ p ] <= thr ) ) )
+    return;
+   if( l == r ) {
+    f( Index( l ) );
+    return;
+    }
+   const std::size_t c = ( l + r ) / 2;
+   rbelow( 2 * p , l , c , a , b , thr , f );
+   rbelow( 2 * p + 1 , c + 1 , r , a , b , thr , f );
+   }
+  std::size_t f_n{ 1 };
+  std::vector< double > f_v;
+  };
+
+ /// the trees of the distances of the arcs out of the on nodes, by the
+ /// instant of their off head, and of those out of the off nodes, by the
+ /// instant of their on head [see dist_on() and dist_off()]
+ MinTree f_ton , f_toff;
  double f_hs{ 0 };
  double f_bscale{ 0 };  ///< the sigma of the class comment
  double f_m0{ -1 };     ///< M of the bounds without the runs kept, or -1

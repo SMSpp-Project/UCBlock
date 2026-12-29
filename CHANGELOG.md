@@ -659,6 +659,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   graph as the oracle: the arithmetic, the multipliers and the counters
   are those of before
 
+- `ThermalUnitDPSolver` computes the distances h( v ) of its search by
+  bounds, and those of the ascent of `intBoundLag`, in O( T log T ) on a
+  unit with no labels, by two segment trees on the instants
+  (`ThermalUnitDPSolver::MinTree`, `dist_on()`, `dist_off()`), instead of
+  the scan of the O( T^2 ) arcs: the bound of an arc of an on node is a
+  term of its head minus one of its tail, the start-up of an arc of an off
+  node with the last tier a term of its head alone, and the arcs whose
+  term is within the bound on the rounding of the least one are those
+  priced as in the scan, hence h is the same bit for bit; the bounds of
+  `intReuse` and of bit 0 of `intBoundLag`, and the units with labels,
+  still scan the arcs
+
+- the recovery of the schedule of `ThermalUnitDPSolver` sweeps each on-run
+  of the optimal path once rather than twice: after `EDSolver::set_last()`
+  the sweep of `compute_costs()` keeps the value functions of its instants
+  (the states with labels), which `compute_power_variables()` reads
+
 - the greedy reserves of `reserve_alloc_band()` are those of the static
   `ThermalUnitDPSolverBase::greedy_reserves()`, with the costs given, which
   the drift of the prices also takes
