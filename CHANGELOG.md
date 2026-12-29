@@ -1406,6 +1406,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ThermalUnitDPSolver` and `ThermalUnitExtDPSolver` refuse with
+  std::logic_error, as they did for an arc of the DP formulation, a fixed
+  arc of the restricted one (`DPRestr`), whose dynamic Variable they
+  ignored, so solving a problem other than that of the formulation; the
+  fixing that removes the arcs incompatible with a commitment is that of
+  u_t, which they read. The unit test compares, under random fixings of
+  u_t, the :MILPSolver on the DP formulation with the DP Solvers, and its
+  continuous relaxation with that of the arcs incompatible with the
+  fixings fixed to 0
+
 - `BatteryUnitBlock::get_kappa_linearization()` with reserves, and with the
   binary variables of intake and outtake, which it reads only if fixed
 

@@ -1159,19 +1159,22 @@ bool ThermalUnitDPSolverBase::reads_group( const std::string & name ) const
 
 std::string ThermalUnitDPSolverBase::fixed_extended_variable( void ) const
 {
- for( const auto & g : f_Block->get_static_variable_groups() ) {
-  if( ( ! g ) || reads_group( g->get_name() ) )
-   continue;
+ // the dynamic groups too: the arcs of the restricted DP formulation are
+ // dynamic Variable [see ThermalUnitBlock::DPRestr]
+ std::string name;
+ f_Block->for_each_variable_group( [ & ]( const auto & g ) {
+  if( ( ! name.empty() ) || reads_group( g.get_name() ) )
+   return;
   bool fixed = false;
-  g->for_each( [ & fixed ]( Variable & v ) {
+  g.for_each( [ & fixed ]( Variable & v ) {
    if( v.is_fixed() )
     fixed = true;
    } );
   if( fixed )
-   return( g->get_name() );
-  }
+   name = g.get_name();
+  } );
 
- return( "" );
+ return( name );
 
  }  // end( ThermalUnitDPSolverBase::fixed_extended_variable )
 

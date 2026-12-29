@@ -12505,7 +12505,8 @@ static void test_thermal_DP_cost_change( void )
  * honour, is refused by them with std::logic_error, also for a nuclear
  * unit, while the same unit with no such fixing is solved; the MILP takes
  * the fixing, here an arc of the DP formulation fixed to 0, which leaves
- * the optimum as it is. */
+ * the optimum as it is. The same for an arc of the restricted DP
+ * formulation, a dynamic Variable [see ThermalUnitBlock::DPRestr]. */
 
 static void test_thermal_DP_extended_fixing( void )
 {
@@ -12558,6 +12559,61 @@ static void test_thermal_DP_extended_fixing( void )
    }
   delete tub;
   }
+
+ // an arc of the restricted DP formulation
+ TUData d;
+ d.T = 3;
+ d.maxP = d.su = d.sd = d.ru = d.rd = 5;
+ d.initUD = -10;
+ d.lin = { -10 , -10 , -10 };
+ const std::string what = "DP extended fixing, restricted";
+ auto tub = new_TU( d );
+ if( ! generate_from_file( tub , "TUBCfg-DPRestr.txt" ) ) {
+  check( false , what + ": cannot read the BlockConfig" );
+  delete tub;
+  return;
+  }
+ check( tub->is_dp_restricted() && ( ! tub->get_Y_plus().empty() ) ,
+        what + ": the formulation is not restricted, or has no on-arc" );
+ if( tub->get_Y_plus().empty() ) {
+  delete tub;
+  return;
+  }
+ // not fixed: the optimum, always on at 5, the Variable left as they are
+ for( const auto & s : THERMAL_DP ) {
+  auto slv = new_DP( s );
+  tub->register_Solver( slv );
+  int status = Solver::kError;
+  try {
+   status = slv->compute();
+   }
+  catch( std::exception & e ) {
+   check( false , what + ", " + s + ", not fixed: compute() throws " +
+          e.what() );
+   }
+  check( ( status == Solver::kOK ) && close( slv->get_ub() , -150 ) ,
+         what + ", " + s + ", not fixed: status " + std::to_string( status ) +
+         ", value " + str( slv->get_ub() ) + " instead of -150" );
+  tub->unregister_Solver( slv , true );
+  }
+
+ auto y = tub->get_dp_y( tub->get_Y_plus().size() - 1 );
+ y->set_value( 0 );
+ y->is_fixed( true );
+ for( const auto & s : THERMAL_DP ) {
+  auto slv = new_DP( s );
+  tub->register_Solver( slv );
+  bool refused = false;
+  try {
+   slv->compute();
+   }
+  catch( std::logic_error & ) {
+   refused = true;
+   }
+  check( refused , what + ", " + s + ": the fixing is not refused" );
+  tub->unregister_Solver( slv , true );
+  }
+ delete tub;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -14967,6 +15023,115 @@ static void test_thermal_DP_restricted( void )
   }
  delete full;
  delete tub;
+ }
+
+/*--------------------------------------------------------------------------*/
+/* Fixings of the commitment on the DP formulation, on random units with
+ * linear costs: on every other unit some instants fixed at random, on the
+ * others u_t = 1 and then u_s = 0 at a later s, as a node of a branching
+ * below another one fixes them. The :MILPSolver on the formulation with
+ * the fixings, the DP Solvers and the brute force give the same optimum.
+ * The continuous relaxation with the fixings is that of the same unit with
+ * the commitment free and the arcs incompatible with the fixings fixed to
+ * 0 (the on-arcs ( h , k ) with h <= t + 1 <= k at an instant t fixed off,
+ * the off-arcs ( k , h ) with k <= t <= h - 2 at one fixed on), since each
+ * path covers each instant by exactly one arc; and it is the optimum, since
+ * the relaxation is the convex hull of the schedules, of which those with
+ * u_t fixed are a face. */
+
+static void test_DP_fixed_formulation( void )
+{
+ const auto sname = milp_solver();
+ const bool lp = relaxation_in_build();
+ if( sname.empty() )
+  skipped( "the MILP of the DP formulation with fixings" );
+ if( ! lp )
+  skipped( "the relaxation of the DP formulation with fixings" );
+
+ for( int i = 0 ; i < 40 ; ++i ) {
+  auto r = random_TU( false );
+  const std::string what = "DP formulation fixed " + std::to_string( i ) +
+                           " (" + describe( r ) + ")";
+  auto tub = new_TU( r );
+  auto ref = new_TU( r );
+  if( ( ! generate_from_file( tub , "TUBCfg-DP.txt" ) ) ||
+      ( ! generate_from_file( ref , "TUBCfg-DP.txt" ) ) ) {
+   check( false , what + ": cannot read the BlockConfig" );
+   delete tub;
+   delete ref;
+   continue;
+   }
+
+  // the fixings, -1 free, 0 OFF, 1 ON, those of the initial state included
+  auto u = tub->get_commitment( 0 );
+  std::vector< int > fix( r.T , -1 );
+  for( Index t = 0 ; t < r.T ; ++t )
+   if( u[ t ].is_fixed() )
+    fix[ t ] = u[ t ].get_value() >= 0.5;
+  auto set = [ & ]( Index t , int val ) {
+   if( fix[ t ] >= 0 )
+    return;
+   fix[ t ] = val;
+   u[ t ].set_value( val );
+   u[ t ].is_fixed( true );
+   };
+  if( ( i % 2 ) && ( r.T > 1 ) ) {
+   const Index t = rnd( 0 , int( r.T ) - 2 );
+   set( t , 1 );
+   set( rnd( int( t ) + 1 , int( r.T ) - 1 ) , 0 );
+   }
+  else
+   for( Index t = 0 ; t < r.T ; ++t )
+    if( rnd( 0 , 2 ) == 0 )
+     set( t , rnd( 0 , 1 ) );
+
+  const auto bf = brute_force( r , fix );
+  check_all_DP( tub , bf , what );
+  if( ! sname.empty() ) {
+   const auto v = milp_value( tub , sname );
+   check( close( v , bf ) , what + ": " + sname + " gives " + str( v ) +
+          " instead of " + str( bf ) );
+   }
+
+  // the arcs incompatible with the fixings fixed to 0 in ref
+  auto zero = []( ColVariable * y ) {
+   y->set_value( 0 );
+   y->is_fixed( true );
+   };
+  const auto & Y = ref->get_Y_plus();
+  for( Index a = 0 ; a < Y.size() ; ++a )
+   for( Index t = 0 ; t < r.T ; ++t )
+    if( ( fix[ t ] == 0 ) && ( Y[ a ].first <= t + 1 ) &&
+        ( t + 1 <= Y[ a ].second ) ) {
+     zero( ref->get_dp_y( a ) );
+     break;
+     }
+  const auto & Ym = ref->get_Y_minus();
+  for( Index a = 0 ; a < Ym.size() ; ++a )
+   for( Index t = 0 ; t < r.T ; ++t )
+    if( ( fix[ t ] == 1 ) && ( Ym[ a ].first <= t ) &&
+        ( t + 2 <= Ym[ a ].second ) ) {
+     zero( ref->get_dp_ym( a ) );
+     break;
+     }
+
+  if( lp ) {
+   const auto rv = relaxation_value( tub );
+   const auto rr = relaxation_value( ref );
+   check( close( rv , rr ) , what + ": the continuous relaxation with u_t "
+          "fixed is " + str( rv ) + ", with the arcs fixed " + str( rr ) );
+   check( close( rv , bf ) , what + ": the continuous relaxation with u_t "
+          "fixed is " + str( rv ) + ", not the optimum " + str( bf ) );
+   }
+  if( ! sname.empty() ) {
+   const auto v = milp_value( ref , sname );
+   check( close( v , bf ) , what + ": " + sname + " with the arcs fixed "
+          "gives " + str( v ) + " instead of " + str( bf ) );
+   }
+
+  delete tub;
+  delete ref;
+  }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -27025,6 +27190,7 @@ int main( int argc , char ** argv )
   test_thermal_data_checks();
   test_thermal_DP_one_instant_run();
   test_thermal_DP_restricted();
+  test_DP_fixed_formulation();
   test_thermal_initial_power_change();
   test_nuclear_band_horizon();
   test_nuclear_band_tolerance();

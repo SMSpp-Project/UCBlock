@@ -24,7 +24,12 @@ to cost what the solver says. The design variable of a `ThermalUnitBlock`
 with an `InvestmentCost`, on random units of 6 to 24 instants (reserves priced
 and quadratic costs included), is checked against the optimum of the same
 unit without it, by every variant of the two solvers that `TUDPBSCfg.txt`
-attaches and by a `:MILPSolver` when the build has one. The two dynamic
+attaches and by a `:MILPSolver` when the build has one. Under random fixings
+of the commitment, u_t = 1 and then u_s = 0 at a later s among them, the
+`:MILPSolver` on the DP formulation gives the optimum of the solvers, and its
+continuous relaxation is that of the same unit with the arcs incompatible with
+the fixings fixed to 0; a fixed arc, of the DP formulation or of the
+restricted one, has to be refused by the solvers. The two dynamic
 programming solvers of a `ConversionUnitBlock`, `ConversionUnitDPSolver` and
 `ConversionUnitExtDPSolver`, with each search and pool of `CUDPBSCfg.txt`, are
 compared with the `:MILPSolver` on random units with integer data (several

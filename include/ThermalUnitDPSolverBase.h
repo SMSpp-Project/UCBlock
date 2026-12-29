@@ -964,14 +964,20 @@ class ThermalUnitDPSolverBase : public Solver
  void force_on_fixed_to_maximum( void );
 
  /// the name of a group of Variable of an extended formulation with a fixing
- /** Returns the name of the first group of static Variable of the
-  * ThermalUnitBlock that the solver does not read [see reads_group()] and
-  * that has a fixed element, or the empty string if there is none;
-  * ThermalUnitBlock fixes none of them, and the solvers cannot honour such
-  * a fixing, which each load_fixings() therefore refuses. */
+ /** Returns the name of the first group of Variable of the
+  * ThermalUnitBlock, static or dynamic, that the solver does not read [see
+  * reads_group()] and that has a fixed element, or the empty string if
+  * there is none. The dynamic groups are those of the arcs of the
+  * restricted DP formulation [see ThermalUnitBlock::DPRestr], so that a
+  * fixed arc there is refused as one of the DP formulation is, and the
+  * solvers never solve a problem other than that of the formulation.
+  * ThermalUnitBlock fixes none of them, and
+  * the solvers cannot honour such a fixing, which each load_fixings()
+  * therefore refuses: a fixing of the commitment \f$ u_t \f$, which they
+  * read, is the one that removes the arcs incompatible with it. */
  std::string fixed_extended_variable( void ) const;
 
- /// whether load_fixings() reads the group of static Variable \p name
+ /// whether load_fixings() reads the group of Variable \p name
  /** True for the groups of the commitment, the design, the active and
   * reactive power, the reserves, the start-up and the shut-down; a solver
   * of a derived unit adds the groups whose fixings it reads itself. */
