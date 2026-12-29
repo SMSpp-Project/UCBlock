@@ -2262,10 +2262,10 @@ class UCBlock : public Block
   * copy, may be below the coefficients that the Solver keeps (HiGHS zeroes
   * those below 1e-9), and its reduced costs within the optimality tolerance
   * of the Solver. So the minimum is taken also when 0 < |w| <
-  * kMinReadCopies, if the extra part of the BlockConfig is a
-  * BlockSolverConfig with a Solver; otherwise the sum is read. Of course,
-  * a copy that the mirror relaxes may then give a cut above the value
-  * between 0 and w, by at most w times the gap between the two minima.
+  * kMinReadCopies, and the method throws as with 0 copies if there is no
+  * Solver for it. Of course, a copy that the mirror relaxes may then give a
+  * cut above the value between 0 and w, by at most w times the gap between
+  * the two minima.
   *
   * The mirror is one copy of the unit as it is, the weights of the mirror
   * being set to 1 in place of those of the unit: the unit is not changed.
@@ -2870,8 +2870,7 @@ class UCBlock : public Block
 /*--------------------------------------------------------------------------*/
  /// the copies below which the derivative is not read off the solution
  /** With fewer copies of a unit than this, get_replicate_linearization()
-  * takes the minimum over one copy, as with 0 copies, if the BlockConfig
-  * gives a Solver for the copy [see get_replicate_linearization()]. */
+  * takes the minimum over one copy, as with 0 copies. */
 
  static constexpr double kMinReadCopies = 1e-6;
 
