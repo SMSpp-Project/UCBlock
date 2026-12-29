@@ -297,20 +297,18 @@ void ThermalUnitDPSolverBase::unit_penalties( double zs , double & d0 ,
 
 /*--------------------------------------------------------------------------*/
 
-void ThermalUnitDPSolverBase::design_penalties( double zs , double & p0 ,
-					       double & p1 ) const
+bool ThermalUnitDPSolverBase::write_reduced_cost( ColVariable & x ,
+						  double rc )
 {
- if( f_must_build ) {
-  p0 = TUEDPINF;
-  p1 = 0;
-  return;
-  }
- const double W = zs + reactive_value() + design_cost;
- const double phi = std::min( 0.0 , W );
- p0 = - phi;
- p1 = W - phi;
+ for( Index i = 0 ; i < x.get_num_active() ; ++i )
+  if( auto c = dynamic_cast< OneVarConstraint * >( x.get_active( i ) ) )
+   if( ( c->get_lhs() <= 0 ) && ( c->get_rhs() >= 1 ) ) {
+    c->set_dual( - rc );
+    return( true );
+    }
+ return( false );
 
- }  // end( ThermalUnitDPSolverBase::design_penalties )
+ }  // end( ThermalUnitDPSolverBase::write_reduced_cost )
 
 /*--------------------------------------------------------------------------*/
 
@@ -3947,8 +3945,11 @@ void ThermalUnitDPSolverBase::get_var_solution( Configuration * solc )
    ( pow_it++ )->set_value( p[ i ] );
 
  if( auto com_it = b->get_commitment( 0 ) )
-  for( Index i = 0 ; i < time_horizon ; ++i )
-   ( com_it++ )->set_value( u[ i ] );
+  for( Index i = 0 ; i < time_horizon ; ++i ) {
+   com_it->set_value( u[ i ] );
+   // no reduced cost known here [see ThermalUnitDPSolver]
+   write_reduced_cost( *( com_it++ ) , 0 );
+   }
 
  if( auto pr_it = b->get_primary_spinning_reserve( 0 ) )
   for( Index i = 0 ; i < time_horizon ; ++i )

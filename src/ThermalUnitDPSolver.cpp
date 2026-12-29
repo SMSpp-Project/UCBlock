@@ -1779,27 +1779,11 @@ void ThermalUnitDPSolver::build_bounds( void )
  bool use_lag = false;
  auto arc_lb = [ & ]( const node & nd , Index h , const node & w ,
                      double cost1 , std::size_t ai ) {
-  if( ! nd.on )
+  if( ( ! nd.on ) || ( h_of_node( &w ) <= h ) )
    return( cost1 );
-  const Index k = h_of_node( &w );
-  if( k <= h )  // the empty run of the arc ( s , 0 )
-   return( cost1 );
-  if( f_ninf[ k ] > f_ninf[ h ] )
-   return( TUDPINF );
-  // with labels the fixed costs of the run are in the economic dispatch,
-  // not in cost1 [see on_heads()]
-  const double c1 = f_labelled ? cost1 + f_cf[ k ] - f_cf[ h ] : cost1;
-  double l = c1 + f_lbp[ k ] - f_lbp[ h ];
-  // the Lagrangian bound of the run, lowered by its rounding [see
-  // intBoundLag]
-  if( use_lag ) {
-   const double r = lag_run( f_lag , h , k , &nd == &f_start ,
-                             &w != &f_end );
-   if( ! ( r < TUDPINF ) )
-    return( TUDPINF );
-   l = std::max( l , c1 + r - 3 * f_lag.eta * double( k - h + 1 ) );
-   }
-  if( f_labelled || ( ai == noarc ) || ( ! use_arch ) )
+  const double l = run_lb( nd , h , w , cost1 , use_lag );
+  if( ( ! ( l < TUDPINF ) ) || f_labelled || ( ai == noarc ) ||
+      ( ! use_arch ) )
    return( l );
   return( archive_lb( nd , w , ai , cost1 , l ) );
   };
@@ -2024,6 +2008,7 @@ void ThermalUnitDPSolver::build_bounds( void )
   use_lag = lag_h;
   wm = lag_w;
   }
+ f_run_lag = use_lag;
  pass();
 
  // the bound of the rest of a run that is on at k: shut down at some
@@ -2654,6 +2639,36 @@ void ThermalUnitDPSolver::make_archive( void )
 
 /*--------------------------------------------------------------------------*/
 
+double ThermalUnitDPSolver::run_lb( const node & nd , Index h ,
+				    const node & w , double cost1 ,
+				    bool lag ) const
+{
+ if( ! nd.on )
+  return( cost1 );
+ const Index k = h_of_node( &w );
+ if( k <= h )  // the empty run of the arc ( s , 0 )
+  return( cost1 );
+ if( f_ninf[ k ] > f_ninf[ h ] )
+  return( TUDPINF );
+ // with labels the fixed costs of the run are in the economic dispatch,
+ // not in cost1 [see on_heads()]
+ const double c1 = f_labelled ? cost1 + f_cf[ k ] - f_cf[ h ] : cost1;
+ double l = c1 + f_lbp[ k ] - f_lbp[ h ];
+ // the Lagrangian bound of the run, lowered by its rounding [see
+ // intBoundLag]
+ if( lag ) {
+  const double r = lag_run( f_lag , h , k , &nd == &f_start ,
+			    &w != &f_end );
+  if( ! ( r < TUDPINF ) )
+   return( TUDPINF );
+  l = std::max( l , c1 + r - 3 * f_lag.eta * double( k - h + 1 ) );
+  }
+ return( l );
+
+ }  // end( ThermalUnitDPSolver::run_lb )
+
+/*--------------------------------------------------------------------------*/
+
 double ThermalUnitDPSolver::archive_lb( const node & nd , const node & w ,
                                         std::size_t i , double cost1 ,
                                         double lb ) const
@@ -2999,14 +3014,9 @@ void ThermalUnitDPSolver::pool_build( void )
 
 /*--------------------------------------------------------------------------*/
 
-bool ThermalUnitDPSolver::get_fixing_penalties(
- std::vector< std::tuple< ColVariable * , double , double > > & pen ,
- bool & exact ) const
+bool ThermalUnitDPSolver::commitment_reduced_costs(
+					     std::vector< double > & rc ) const
 {
- // the mutex of the Solver, which compute() takes, is not mutable
- std::lock_guard< Solver > guard( const_cast< ThermalUnitDPSolver & >(
-							       *this ) );
-
  const std::size_t NT = v_topo.size();
  const Index T = time_horizon;
  if( ( ! f_path_ok ) || f_lazy || f_labelled || f_cut_off || ( NT < 2 ) ||
@@ -3016,26 +3026,36 @@ bool ThermalUnitDPSolver::get_fixing_penalties(
  if( bnd && ( ( f_rbud.size() != NT ) || ( f_lbp.size() != T + 1 ) ||
               ( f_ninf.size() != T + 1 ) ) )
   return( false );
- auto b = static_cast< ThermalUnitBlock * >( f_Block );
- ColVariable * u = b->get_commitment( 0 );
- if( ! u )
-  return( false );
+ // h( v ) of the search by bounds
+ auto hof = [ & ]( const node & n ) -> double {
+  if( &n == &f_end )
+   return( 0 );
+  if( &n == &f_start )
+   return( f_hs );
+  return( n.on ? f_hon[ n.id ] : f_hoff[ n.id ] );
+  };
 
  // the cost of an arc: exact after a full pass; after a search by bounds,
  // exact if the economic dispatch of its on node has given it [see
- // make_archive()], otherwise its bound [see build_bounds()]
+ // make_archive()], otherwise the bound of its run [see run_lb()], or
+ // h( v ) - h( w ) of the search, h being consistent, if larger
+ constexpr double eps = std::numeric_limits< double >::epsilon();
  auto cost = [ & ]( const node & nd , const arc & a ) -> double {
   if( ( ! bnd ) || ( ! nd.on ) )
    return( a.cost1 + a.cost2 );
-  const Index k = h_of_node( a.tail );
-  if( k <= nd.h )  // the empty run of the arc ( s , 0 )
+  if( h_of_node( a.tail ) <= nd.h )  // the empty run of the arc ( s , 0 )
    return( a.cost1 );
   const double bk = f_rbud[ nd.topo ];
   if( ( bk > - TUDPINF ) && ( ( a.cost2 < TUDPINF ) || ( bk == TUDPINF ) ) )
    return( a.cost1 + a.cost2 );
-  if( f_ninf[ k ] > f_ninf[ nd.h ] )
-   return( TUDPINF );
-  return( a.cost1 + f_lbp[ k ] - f_lbp[ nd.h ] );
+  double l = run_lb( nd , nd.h , *a.tail , a.cost1 , f_run_lag );
+  if( ! ( l < TUDPINF ) )
+   return( l );
+  const double hv = hof( nd ) , hw = hof( *a.tail );
+  if( ( hv < TUDPINF ) && ( hw < TUDPINF ) && ( hv > - TUDPINF ) )
+   l = std::max( l , hv - hw - 8 * eps * ( std::abs( hv ) +
+                                           std::abs( hw ) ) );
+  return( l );
   };
 
  // the least costs to d, raised to h( v ) of the search by bounds, and from
@@ -3104,26 +3124,54 @@ bool ThermalUnitDPSolver::get_fixing_penalties(
    }
   }
 
- pen.clear();
+ rc.resize( T );
  for( Index t = 0 ; t < T ; ++t ) {
-  if( f_fix_u[ t ] >= 0 )
+  if( f_fix_u[ t ] >= 0 ) {
+   rc[ t ] = std::numeric_limits< double >::quiet_NaN();
    continue;
+   }
   double d0 = best[ 0 ][ t ] < TUDPINF ?
               std::max( best[ 0 ][ t ] - zs , 0.0 ) : TUDPINF;
   double d1 = best[ 1 ][ t ] < TUDPINF ?
               std::max( best[ 1 ][ t ] - zs , 0.0 ) : TUDPINF;
   unit_penalties( zs , d0 , d1 );
-  pen.emplace_back( u + t , d0 , d1 );
+  // one of the two is 0, the other one may be +INF
+  rc[ t ] = d0 < TUDPINF ? d1 - d0 : - TUDPINF;
   }
- if( has_design && ( f_fix_design < 0 ) ) {
-  double p0 , p1;
-  design_penalties( zs , p0 , p1 );
-  pen.emplace_back( & b->get_design() , p0 , p1 );
-  }
- exact = ! bnd;
  return( true );
 
- }  // end( ThermalUnitDPSolver::get_fixing_penalties )
+ }  // end( ThermalUnitDPSolver::commitment_reduced_costs )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolver::get_var_solution( Configuration * solc )
+{
+ bool owned = f_Block->is_owned_by( f_id );
+ if( ( ! owned ) && ( ! f_Block->lock( f_id ) ) )
+  throw( std::runtime_error(
+   classname() + "::get_var_solution: unable to lock the Block." ) );
+
+ // the lock is released however the method ends, a throw included
+ WriteUnlock unlock{ owned ? nullptr : f_Block , f_id };
+
+ // the schedule, and 0 in the place of each reduced cost
+ ThermalUnitDPSolverBase::get_var_solution( solc );
+
+ auto u = static_cast< ThermalUnitBlock * >( f_Block )->get_commitment( 0 );
+ if( ( ! u ) || ( time_horizon == 0 ) )
+  return;
+ // whether some u_t has a place, which already holds 0
+ bool place = false;
+ for( Index t = 0 ; ( ! place ) && ( t < time_horizon ) ; ++t )
+  place = write_reduced_cost( u[ t ] , 0 );
+ std::vector< double > rc;
+ if( ( ! place ) || ( ! commitment_reduced_costs( rc ) ) )
+  return;
+ for( Index t = 0 ; t < time_horizon ; ++t )
+  if( ! std::isnan( rc[ t ] ) )
+   write_reduced_cost( u[ t ] , rc[ t ] );
+
+ }  // end( ThermalUnitDPSolver::get_var_solution )
 
 /*--------------------------------------------------------------------------*/
 

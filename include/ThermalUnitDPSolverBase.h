@@ -216,7 +216,26 @@ class ThermalUnitDPSolverBase : public Solver
  void set_Block( Block * block ) override;
 
  /// writes the current solution in the Block
+ /** Writes the schedule in the Variable of the ThermalUnitBlock, and 0 as
+  * the reduced cost of each commitment \f$ u_t \f$ that has a place for
+  * it [see write_reduced_cost()]; ThermalUnitDPSolver then writes there
+  * the reduced costs of the free \f$ u_t \f$ that it knows [see
+  * ThermalUnitDPSolver::get_var_solution()]. */
  void get_var_solution( Configuration * solc ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// writes \p rc as the reduced cost of the binary ColVariable \p x
+ /** The one place where the dynamic programs of the module store the
+  * reduced cost of a binary ColVariable: the dual of the first
+  * OneVarConstraint active on \p x whose interval contains \f$ [ 0 , 1 ]
+  * \f$ (the ZOConstraint "Commitment_bound_Thermal" of a ThermalUnitBlock
+  * whose BlockConfig asks for them, the BoxConstraint
+  * "Commitment_Bound_Conversion" of a ConversionUnitBlock of one module)
+  * becomes \f$ -rc \f$, as in the rule of RowConstraint for a
+  * minimization, in which the dual of a lower bound that is active is not
+  * positive. Returns false, writing nothing, if there is no such
+  * OneVarConstraint. The Block must be lock()-ed by the caller. */
+ static bool write_reduced_cost( ColVariable & x , double rc );
 
 /*--------------------------------------------------------------------------*/
  /// returns the schedule the DP has found as a ThermalUnitBlockSolution
@@ -658,12 +677,6 @@ class ThermalUnitDPSolverBase : public Solver
   * on \f$ \delta^s \f$ gives one on \f$ p^s \f$, both being
   * nondecreasing in it. */
  void unit_penalties( double zs , double & d0 , double & d1 ) const;
-
- /// the penalties of fixing the design variable to 0 and 1
- /** With the notation of unit_penalties(), \f$ -\phi \f$ and
-  * \f$ W - \phi \f$ if no fixing decides the design, \f$ +\infty \f$
-  * and 0 if one forces the unit built. */
- void design_penalties( double zs , double & p0 , double & p1 ) const;
 
  /// the estimate of set_value_estimate() for this compute(), which it
  /// forgets: +INF if none

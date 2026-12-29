@@ -195,7 +195,6 @@
 
 #include <array>
 #include <map>
-#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -302,23 +301,6 @@ class ConversionUnitDPSolver : public Solver
   * value get_ub() and get_var_value() then give; false otherwise. */
 
  bool new_var_solution( void ) override;
-
- /// the penalties of the single fixings of the problem of the last compute()
- /** For a unit of one module without a design and with no run of one
-  * instant left to the branching (\f$ \delta_t \leq 0 \f$ at every
-  * \f$ t \f$), whose schedules cost what they cost in the
-  * ThermalUnitBlock of the inner Solver plus a constant, the penalties of
-  * the commitment \f$ u_t \f$ of the unit are those of the inner Solver
-  * [see ThermalUnitDPSolver::get_fixing_penalties()], one entry for each
-  * \f$ u_t \f$ not fixed in the unit: those whose commitment the Solver
-  * fixes in the inner Block (an empty inside region, or the initial state)
-  * get 0 for that value and \f$ +\infty \f$ for the other one. Returns
-  * false, with \p pen untouched, otherwise, or if the inner Solver returns
-  * false (it is not a ThermalUnitDPSolver, as in
-  * ConversionUnitExtDPSolver, or it cannot). */
- virtual bool get_fixing_penalties(
-  std::vector< std::tuple< ColVariable * , double , double > > & pen ,
-  bool & exact ) const;
 
 /*--------------------------------------------------------------------------*/
 /*------------------------ PARAMETERS OF THE SOLVER ------------------------*/

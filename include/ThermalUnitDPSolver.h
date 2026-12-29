@@ -580,6 +580,10 @@ namespace SMSpp_di_unipi_it
 class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 {
 
+ // its inner Solver gives the reduced costs of its unit of one module
+ // [see commitment_reduced_costs()]
+ friend class ConversionUnitDPSolver;
+
 /*--------------------------------------------------------------------------*/
 /*----------------------- PUBLIC PART OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -671,26 +675,47 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   * as its recovery. */
  bool new_var_solution( void ) override;
 
- /// the penalties of the single fixings of the problem of the last compute()
- /** For each binary ColVariable \f$ v \f$ of the unit that was not fixed in
-  * the Block at the last compute() (the commitment \f$ u_t \f$ of each
-  * instant, then the design variable if the unit has one), one entry
-  * ( \f$ v \f$ , \f$ p^0 \f$ , \f$ p^1 \f$ ) in \p pen , which is
-  * cleared first: by how much the optimal value of the problem of the last
-  * compute(), with its Objective, i.e., the prices that a LagBFunction has
-  * written there, and its fixings, gets worse with \f$ v \f$ fixed to 0 or
-  * 1, \f$ +\infty \f$ if no schedule has that value; the least of the two
-  * is 0, both with ties. The Modification that arrive after that
-  * compute() change nothing until the next one.
+ /// writes the schedule, and the reduced costs of the commitment
+ /** Writes the schedule as ThermalUnitDPSolverBase::get_var_solution()
+  * does and then, for each commitment \f$ u_t \f$ that has a place for it
+  * [see ThermalUnitDPSolverBase::write_reduced_cost()], i.e., if the
+  * BlockConfig of the ThermalUnitBlock asks for the ZOConstraint
+  * "Commitment_bound_Thermal" (f_static_constraints_Configuration a
+  * SimpleConfiguration< int > with a nonzero value), its reduced cost in
+  * the problem of the last compute(), with its Objective, i.e., the prices
+  * that a LagBFunction has written there, and its fixings. With
+  * \f$ z^* \f$ the optimal value and \f$ p^s_t \geq 0 \f$ by how much the
+  * least cost of a schedule with \f$ u_t = s \f$ exceeds it
+  * (\f$ +\infty \f$ if no schedule has that value), the reduced cost is
+  * \f$ rc_t = p^1_t - p^0_t \f$, one of the two being 0, and the dual of
+  * the ZOConstraint is \f$ - rc_t \f$, as MILPSolver writes it; a reader
+  * gets back \f$ p^1_t = \max\{ 0 , rc_t \} \f$ and \f$ p^0_t = \max\{ 0 ,
+  * - rc_t \} \f$, which needs neither \f$ z^* \f$ nor \f$ u^*_t \f$.
+  *
+  * The contract is that \f$ | rc_t | \f$ is always a valid lower bound on
+  * by how much the optimal value of that problem gets worse when \f$ u_t
+  * \f$ alone is fixed to the value it does not have in the optimal
+  * schedule, exact in the cases below; 0 is the weakest such bound, and it
+  * is what is written when nothing is known, so that no indicator of
+  * exactness is needed for the bound to be used. Hence a fixing by the
+  * bound \f$ L( \lambda ) + | rc_t | \f$ is valid with \f$ L( \lambda ) \f$
+  * of the same \f$ \lambda \f$ as the last compute(), i.e., the value of
+  * the Lagrangian function at the point where the unit has been solved
+  * last, not at another one. A \f$ u_t \f$ fixed in the Block gets 0, and
+  * a value that the rules, "FixToMaximum" or the initial state exclude
+  * gets \f$ +\infty \f$; only the \f$ u_t \f$ are written, not the
+  * start-up and shut-down Variable nor the design variable. The
+  * Modification that arrive after the last compute() change nothing until
+  * the next one, and after new_var_solution() the reduced costs are still
+  * those of the optimal schedule.
   *
   * Each arc \f$ ( v , w ) \f$ of the graph covers the instants
   * \f$ [ h( v ) , h( w ) ) \f$ with the unit on if \f$ v \f$ is an on
   * node (or the source of a unit on before the horizon) and off otherwise,
-  * \f$ h( s ) = 0 \f$, \f$ h( d ) = T \f$, and the arcs of each path
-  * cover every instant exactly once. Hence the schedules with
-  * \f$ u_t = s \f$ are the paths through one of the arcs of state
-  * \f$ s \f$ covering \f$ t \f$, and with \f$ \lambda \f$ the
-  * least cost from the source, \f$ \beta \f$ that to the destination and
+  * and the arcs of each path cover every instant exactly once. Hence the
+  * schedules with \f$ u_t = s \f$ are the paths through one of the arcs of
+  * state \f$ s \f$ covering \f$ t \f$, and with \f$ \lambda \f$ the least
+  * cost from the source, \f$ \beta \f$ that to the destination and
   * \f$ z^* = \beta( s ) \f$,
   * \f[
   *   p^s_t = \min\bigl\{ \, \lambda( v ) + c_{vw} + \beta( w ) \, :
@@ -698,31 +723,40 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   *     \, \bigr\} - z^* \, ,
   * \f]
   * the reduced cost of new_var_solution() minimized over the arcs that
-  * cover \f$ t \f$; one backward pass on the arcs and a sweep of
-  * \f$ O( T ) \f$ for each node, i.e., \f$ O( T^2 ) \f$ without any
-  * economic dispatch. The design variable, if any, is then taken into
-  * account as in ThermalUnitDPSolverBase::unit_penalties(), whose
-  * ThermalUnitDPSolverBase::design_penalties() gives the entry of the
-  * design variable, since \f$ \beta( s ) \f$ is the least cost of a
-  * schedule.
+  * cover \f$ t \f$: one backward pass on the arcs and a sweep of
+  * \f$ O( T ) \f$ for each node, i.e., \f$ O( T^2 ) \f$ with no economic
+  * dispatch, done only if some \f$ u_t \f$ has a place. The design
+  * variable, if any, enters as the choice between the unit built and not
+  * built [see ThermalUnitDPSolverBase::unit_penalties()].
   *
-  * After a compute() with intBoundPrune 0 \p exact is true and the
-  * penalties are exact. After a search by bounds the economic dispatches
-  * of some on nodes have not been solved, or have been stopped [see
-  * EDSolver::set_bound()]: the cost of such an arc is replaced by its bound
-  * of the class comment, its fixed part plus \f$ \sum_t \underline{c}_t
-  * \f$ over its on-run, \f$ \lambda \f$ and \f$ \beta \f$ are the
-  * least costs with these costs, \f$ \beta( v ) \f$ raised to \f$ h( v )
-  * \f$ of the search, and \f$ z^* \f$ is the optimal value that the
-  * search gives: then \p exact is false and the penalties are lower
-  * bounds, at least 0. Returns false, with \p pen untouched, if there is
-  * nothing of the last compute() (none yet, or one that threw), if the
-  * problem had no schedule, if the run stopped at the cutoff [see
-  * intUseCutOff], whose optimal value is not known, and for a unit with
-  * labels, whose arcs are not stored. */
- virtual bool get_fixing_penalties(
-  std::vector< std::tuple< ColVariable * , double , double > > & pen ,
-  bool & exact ) const;
+  * What is written, Solver by Solver:
+  * - ThermalUnitDPSolver after a compute() with intBoundPrune 0: the exact
+  *   values;
+  * - ThermalUnitDPSolver after a search by bounds (intBoundPrune 1 or 2,
+  *   also with intIncumbent, intUseEstimate, intReuse, intBoundLag and any
+  *   intWCtgIntervals): lower bounds, as the economic dispatches of some on
+  *   nodes have not been solved, or have been stopped [see
+  *   EDSolver::set_bound()]; the cost of such an arc is replaced by the
+  *   largest of its bound of the class comment (its fixed part plus
+  *   \f$ \sum_t \underline{c}_t \f$ over its on-run), of the bound
+  *   \f$ \ell_\mu \f$ of the run if bit 0 of intBoundLag has acted, and of
+  *   \f$ h( v ) - h( w ) \f$ of the search, \f$ h \f$ being consistent,
+  *   which carries the bounds of the runs kept by intReuse;
+  *   \f$ \beta( v ) \f$ is raised to \f$ h( v ) \f$ and \f$ z^* \f$ is the
+  *   optimal value of the search, hence each \f$ p^s_t \f$ is not above
+  *   the true one;
+  * - ThermalUnitDPSolver after a run stopped at the cutoff [see
+  *   intUseCutOff], whose optimal value is not known, on a unit with labels
+  *   (e.g., NuclearUnitDPSolver), whose arcs are not stored, and after a
+  *   lazy path: 0;
+  * - ThermalUnitExtDPSolver: 0 [see ThermalUnitDPSolverBase];
+  * - BatteryUnitDPSolver: nothing, the units it accepts having no free
+  *   binary Variable;
+  * - ConversionUnitDPSolver: on a unit of one module with no design and no
+  *   run of one instant left to the branching, those of its inner
+  *   ThermalUnitDPSolver, exact or bounds as there, in the BoxConstraint
+  *   "Commitment_Bound_Conversion"; nothing otherwise. */
+ void get_var_solution( Configuration * solc = nullptr ) override;
 
 /*--------------------------------------------------------------------------*/
 
@@ -1198,6 +1232,18 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 /*--------------------------------------------------------------------------*/
 
  protected:
+
+ /// the reduced costs of the commitment of the last compute()
+ /** Fills \p rc , of size the time horizon, with the reduced cost
+  * \f$ rc_t = p^1_t - p^0_t \f$ of each \f$ u_t \f$ not fixed in the Block
+  * at the last compute(), and NaN where \f$ u_t \f$ is fixed there [see
+  * get_var_solution(), whose cases say when the values are exact and when
+  * lower bounds]. Returns false, with \p rc untouched, if there is nothing
+  * of the last compute() (none yet, or one that threw), if the problem had
+  * no schedule, if the run stopped at the cutoff, for a unit with labels and
+  * after a lazy path. The mutex of the Solver is not taken, as in
+  * get_var_solution(). */
+ bool commitment_reduced_costs( std::vector< double > & rc ) const;
 
  /// one pass backward on the arcs of the graph, with their costs
  /** Computes, backward in the topological order, the least cost from each
@@ -2105,6 +2151,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  bool f_lazy{ false };             ///< whether the last path is lazy_path()
  bool f_run_bounded{ false };      ///< whether the last search was one by
                                    ///< bounds [see intBoundPrune]
+ bool f_run_lag{ false };          ///< whether the bit 0 of intBoundLag
+                                   ///< acted in the last search
  /// whether the labels of the nodes and the costs of the arcs are those of
  /// the last compute(), which ended: true at its end, false from the start
  /// of the next one and after set_Block(), whatever invalidate() says in
@@ -2336,6 +2384,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// fixed part \p cost1 , above \p lb , the bound without them
  double archive_lb( const node & nd , const node & w , std::size_t i ,
                     double cost1 , double lb ) const;
+
+ /// the bound of the class comment on the cost of the arc from \p nd ,
+ /// starting at \p h , to \p w , with the fixed part \p cost1 : the
+ /// fixed part, plus the least terms of the instants of its on-run if \p nd
+ /// is on, with the bound \f$ \ell_\mu \f$ of the run if \p lag [see
+ /// intBoundLag]; +INF if an instant of the run cannot be on
+ double run_lb( const node & nd , Index h , const node & w , double cost1 ,
+                bool lag ) const;
 
  /// the cost of the best path on the costs of the last Archive, where
  /// exact, raised by the largest drift [see intIncumbent]

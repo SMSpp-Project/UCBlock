@@ -1244,19 +1244,37 @@ static TUData design_TU( bool reserves , bool quadratic )
  }
 
 /*--------------------------------------------------------------------------*/
-/// the penalties of the single fixings of ThermalUnitDPSolver [see
-/// get_fixing_penalties()], exact after a full pass and lower bounds after
-/// the searches by bounds of TUDPCfg-b1.txt and TUDPCfg-b2.txt, against the
-/// optimum of ThermalUnitExtDPSolver with each free binary Variable fixed to
-/// 0 and to 1 in turn, on random units with and without the design
-/// variable, the start-up tiers and the reserves, some of whose commitments
-/// are fixed
+/// the reduced cost of the binary ColVariable \p x as a reader finds it:
+/// minus the dual of the first OneVarConstraint active on \p x whose
+/// interval contains [ 0 , 1 ], NaN if there is none
+
+static double reduced_cost( ColVariable & x )
+{
+ for( Block::Index i = 0 ; i < x.get_num_active() ; ++i )
+  if( auto c = dynamic_cast< OneVarConstraint * >( x.get_active( i ) ) )
+   if( ( c->get_lhs() <= 0 ) && ( c->get_rhs() >= 1 ) )
+    return( - c->get_dual() );
+ return( std::numeric_limits< double >::quiet_NaN() );
+ }
+
+/*--------------------------------------------------------------------------*/
+/// the reduced costs of the commitment that ThermalUnitDPSolver writes in
+/// the ZOConstraint of TUBCfg-ZO.txt [see get_var_solution()], exact after a
+/// full pass and lower bounds after the searches by bounds of TUDPCfg-b1.txt
+/// and TUDPCfg-b2.txt, against the optimum of ThermalUnitExtDPSolver with
+/// each free commitment fixed to 0 and to 1 in turn, on random units with
+/// and without the design variable, the start-up tiers and the reserves,
+/// some of whose commitments are fixed, which must get 0
 
 static void test_DP_penalties( void )
 {
- using Pen = std::vector< std::tuple< ColVariable * , double , double > >;
  const std::vector< std::string > cfgs = { "" , "TUDPCfg-b1.txt" ,
                                            "TUDPCfg-b2.txt" };
+ std::unique_ptr< BlockConfig > zo( dynamic_cast< BlockConfig * >(
+                                     read_test_cfg( "TUBCfg-ZO.txt" ) ) );
+ check( zo != nullptr , "penalties: TUBCfg-ZO.txt is not a BlockConfig" );
+ if( ! zo )
+  return;
  int compared = 0;
  for( int i = 0 ; i < 160 ; ++i ) {
   const bool design = ( i % 4 ) == 3;
@@ -1269,6 +1287,7 @@ static void test_DP_penalties( void )
    d.tierK = { 2 , 5 };
    }
   auto tub = new_TU( d );
+  zo->apply( tub );
   generate_all( tub );
   const auto what = "penalties " + std::to_string( i ) + " (" +
                     describe( d ) + ( design ? ", design" : "" ) + ")";
@@ -1304,67 +1323,57 @@ static void test_DP_penalties( void )
    }
   const double zs = ref->get_var_value();
 
-  // the penalties of each, before anything changes
-  std::vector< Pen > pen( dps.size() );
-  std::vector< bool > exact( dps.size() , false );
+  // the reduced costs of each, before anything changes
+  std::vector< std::vector< double > > rc( dps.size() ,
+                                           std::vector< double >( d.T ) );
   for( std::size_t k = 0 ; k < dps.size() ; ++k ) {
    check( dps[ k ]->compute() == Solver::kOK ,
           what + ", " + std::to_string( k ) + ": not solved" );
-   bool ex = false;
-   check( dps[ k ]->get_fixing_penalties( pen[ k ] , ex ) ,
-          what + ", " + std::to_string( k ) + ": no penalties" );
-   check( ex == ( k == 0 ) , what + ", " + std::to_string( k ) +
-          ": exact " + std::to_string( ex ) );
-   exact[ k ] = ex;
+   dps[ k ]->get_var_solution();
+   for( Index t = 0 ; t < d.T ; ++t )
+    rc[ k ][ t ] = reduced_cost( u[ t ] );
    }
 
-  // the binary Variable free, and the optimum with each of them fixed
-  std::vector< ColVariable * > vars;
+  // the optimum with each free commitment fixed
+  std::vector< Index > unfixed;
   for( Index t = 0 ; t < d.T ; ++t )
    if( ! u[ t ].is_fixed() )
-    vars.push_back( u + t );
-  if( design && ( ! tub->get_design().is_fixed() ) )
-   vars.push_back( & tub->get_design() );
-  std::map< ColVariable * , std::array< double , 2 > > z;
-  for( auto v : vars )
+    unfixed.push_back( t );
+  std::map< Index , std::array< double , 2 > > z;
+  for( auto t : unfixed )
    for( int x = 0 ; x < 2 ; ++x ) {
-    v->set_value( x );
-    v->is_fixed( true );
+    u[ t ].set_value( x );
+    u[ t ].is_fixed( true );
     const int st = ref->compute();
-    z[ v ][ x ] = st == Solver::kOK ? double( ref->get_var_value() ) : INF;
-    v->is_fixed( false );
+    z[ t ][ x ] = st == Solver::kOK ? double( ref->get_var_value() ) : INF;
+    u[ t ].is_fixed( false );
     }
 
   for( std::size_t k = 0 ; k < dps.size() ; ++k ) {
    const auto who = what + ", " + ( cfgs[ k ].empty() ? "full pass"
                                                       : cfgs[ k ] );
-   check( pen[ k ].size() == vars.size() , who + ": " +
-          std::to_string( pen[ k ].size() ) + " entries for " +
-          std::to_string( vars.size() ) + " free Variable" );
-   for( const auto & [ v , p0 , p1 ] : pen[ k ] ) {
-    const auto it = z.find( v );
-    check( it != z.end() , who + ": an entry of a fixed Variable" );
-    if( it == z.end() )
+   for( Index t = 0 ; t < d.T ; ++t ) {
+    const double r = rc[ k ][ t ];
+    const auto at = who + ", u[ " + std::to_string( t ) + " ]";
+    check( ! std::isnan( r ) , at + ": no ZOConstraint" );
+    const auto it = z.find( t );
+    if( it == z.end() ) {  // fixed: 0
+     check( r == 0 , at + ", fixed: " + str( r ) );
      continue;
-    const double p[ 2 ] = { p0 , p1 };
+     }
+    const double p[ 2 ] = { std::max( 0.0 , - r ) , std::max( 0.0 , r ) };
     for( int x = 0 ; x < 2 ; ++x ) {
      const double want = it->second[ x ] < INF ? it->second[ x ] - zs : INF;
-     const auto at = who + ", " + ( v == & tub->get_design() ? "design"
-                     : "u[ " + std::to_string( v - u ) + " ]" ) + " = " +
-                     std::to_string( x ) + ": " + str( p[ x ] ) + " vs " +
-                     str( want );
+     const auto atx = at + " = " + std::to_string( x ) + ": " +
+                      str( p[ x ] ) + " vs " + str( want );
      ++compared;
-     if( exact[ k ] )
-      check( close( p[ x ] , want , 1e-7 ) , at );
+     if( k == 0 )  // exact after a full pass
+      check( close( p[ x ] , want , 1e-7 ) , atx );
      else
-      check( ( p[ x ] >= 0 ) && ( ( want == INF ) ||
-                                  ( p[ x ] <= want + 1e-7 *
-                                    std::max( 1.0 , std::abs( zs ) ) ) ) ,
-             at );
+      check( ( want == INF ) ||
+             ( p[ x ] <= want + 1e-7 * std::max( 1.0 , std::abs( zs ) ) ) ,
+             atx );
      }
-    if( exact[ k ] )
-     check( std::min( p0 , p1 ) <= 1e-7 * std::max( 1.0 , std::abs( zs ) ) ,
-            who + ": no penalty is 0" );
     }
    }
   tub->unregister_Solvers( true );

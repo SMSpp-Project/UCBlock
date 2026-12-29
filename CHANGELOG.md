@@ -64,23 +64,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `"UCBlock::get_replicate_feasibility_cut"` of the methods factory: the
   coefficient of the copies of a unit in a feasibility cut
 
-- `ThermalUnitDPSolver::get_fixing_penalties()`: for each binary variable
-  of the unit not fixed in the Block (the commitment of each instant, then
-  the design variable), by how much the optimal value of the problem of
-  the last `compute()` gets worse with it fixed to 0 or to 1, out of one
-  backward pass on the arcs and a sweep of O(T^2), with no economic
-  dispatch: exact after a full pass (`intBoundPrune` 0), lower bounds after
-  a search by bounds, whose arcs not priced take their bound; false with
-  labels and after a run stopped at the cutoff. The design variable enters
-  as the choice between the unit built and not built
-  (`ThermalUnitDPSolverBase::unit_penalties()` and `design_penalties()`)
-
-- `get_fixing_penalties()` of `BatteryUnitDPSolver`, true with no entry,
-  the units it accepts having no binary variable, and of
-  `ConversionUnitDPSolver`, those of its inner `ThermalUnitDPSolver` on a
-  unit of one module with no design and no run of one instant left to the
-  branching, the instants that it fixes in the inner Block getting 0 and
-  +INF
+- `ThermalUnitDPSolver::get_var_solution()` also writes the reduced cost
+  rc_t = p^1_t - p^0_t of each commitment u_t free in the Block, p^s_t
+  being by how much the optimal value of the problem of the last
+  `compute()` gets worse with u_t fixed to s, as the dual -rc_t of the
+  ZOConstraint "Commitment_bound_Thermal", if the BlockConfig of the unit
+  asks for them (`static_constraints` 1), out of one backward pass on the
+  arcs and a sweep of O(T^2), with no economic dispatch: |rc_t| is always
+  a lower bound on the penalty of the single fixing, exact after a full
+  pass (`intBoundPrune` 0), and 0 where nothing is known (a cutoff, labels,
+  a lazy path) and for a u_t fixed in the Block; a value that the rules
+  exclude gets +INF. After a search by bounds an arc not priced takes the
+  largest of the bound of its run, its bound of `intBoundLag` and
+  h( v ) - h( w ) of the search. The design variable enters as the choice
+  between the unit built and not built
+  (`ThermalUnitDPSolverBase::unit_penalties()`); every
+  `ThermalUnitDPSolverBase` writes 0 there, and `ConversionUnitDPSolver`
+  writes those of its inner `ThermalUnitDPSolver` in the BoxConstraint
+  "Commitment_Bound_Conversion" of a unit of one module with no design and
+  no run of one instant left to the branching, all through
+  `ThermalUnitDPSolverBase::write_reduced_cost()`, the one place where
+  they are stored
 
 - `ThermalUnitDPSolver` may start its search by bounds (`intBoundPrune`
   1 or 2) with an upper bound on the cost of the optimal path, the least

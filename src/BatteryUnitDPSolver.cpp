@@ -1625,21 +1625,6 @@ int BatteryUnitDPSolver::compute( bool changedvars )
 
 /*--------------------------------------------------------------------------*/
 
-bool BatteryUnitDPSolver::get_fixing_penalties(
- std::vector< std::tuple< ColVariable * , double , double > > & pen ,
- bool & exact ) const
-{
- std::lock_guard< Solver > guard( const_cast< BatteryUnitDPSolver & >(
-							       *this ) );
- if( ! f_has_sol )
-  return( false );
- pen.clear();
- exact = true;
- return( true );
- }
-
-/*--------------------------------------------------------------------------*/
-
 bool BatteryUnitDPSolver::new_var_solution( void )
 {
  if( ( ! f_has_sol ) || f_served )
