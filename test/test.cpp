@@ -4315,11 +4315,10 @@ static void test_zero_copy_lower_bound( void )
 
 /*--------------------------------------------------------------------------*/
 /* With fewer copies than UCBlock::kMinReadCopies, but more than 0, the
- * derivative is the minimum over one copy as with 0 copies, if the
- * BlockConfig gives a Solver for the copy, and the sum read off the
- * solution otherwise, without throwing: a Solver may have zeroed the terms
- * of the unit, and with them the subgradient (the first trial point of a
- * Bundle at 1e-10 copies of a unit gave 0). */
+ * derivative is the minimum over one copy as with 0 copies, and as there it
+ * throws if the BlockConfig gives no Solver for the copy: a Solver may have
+ * zeroed the terms of the unit, and with them the subgradient (the first
+ * trial point of a Bundle at 1e-10 copies of a unit gave 0). */
 
 static void test_few_copies_minimum( void )
 {
@@ -4335,19 +4334,21 @@ static void test_few_copies_minimum( void )
   }
  generate_all( b );
 
- double lin = 0;
+ bool thrown = false;
  try {
-  lin = replicate_linearization( b );
+  replicate_linearization( b );
   }
- catch( std::exception & e ) {
-  check( false , std::string( "UCBlock, 1e-10 copies: with no Solver for "
-			      "the copy the derivative throws " ) + e.what() );
+ catch( std::logic_error & ) {
+  thrown = true;
   }
+ check( thrown , "UCBlock, 1e-10 copies: with no Solver for the copy the "
+		"derivative does not throw" );
 
  bc->apply( b );
  delete bc;
  BoundSolver::f_value = 5;
  BoundSolver::f_lb = 3;
+ double lin = 0;
  try {
   lin = replicate_linearization( b );
   }
