@@ -150,10 +150,15 @@ static unsigned int n_groups = 0;  // groups written so far
 
 static std::mt19937 rg( 20260926 );  // fixed seed
 
+// the DP Solvers of a ThermalUnitBlock, named as those of NUCLEAR_DP below:
+// TUDPCfg-sdom.txt has the domination of the sweeps of different on nodes
+// by A*, TUDPCfg-sdom-b1.txt by the search in topological order
 static const std::vector< std::string > THERMAL_DP = {
  "ThermalUnitDPSolver" , "ThermalUnitExtDPSolver" ,
  "ThermalUnitExtDPSolver TUEDPCfg-w0.txt" ,
- "ThermalUnitExtDPSolver TUEDPCfg-trim.txt" };
+ "ThermalUnitExtDPSolver TUEDPCfg-trim.txt" ,
+ "ThermalUnitDPSolver TUDPCfg-sdom.txt" ,
+ "ThermalUnitDPSolver TUDPCfg-sdom-b1.txt" };
 
 // the DP Solvers of a NuclearUnitBlock, each as the name of the Solver
 // followed, after a space, by the file of its ComputeConfig, if any [see
@@ -1119,6 +1124,20 @@ static void test_DP_fixed( void )
  d.sd = 2;
  d.rd = 1;
  run( { 0 , -1 , -1 } , INF , "fixed OFF, infeasible" );
+
+ // on before the horizon and fixed OFF at 0: the sweep of the source must
+ // not go past 0, or its states at 1, of runs that do not exist, dominate
+ // the start-up at 1 and hide the optimum (0,1,1) [see intSweepDom]
+ d = TUData();
+ d.T = 3;
+ d.minUp = 3;
+ d.initUD = 3;
+ d.initP = 2;
+ d.maxP = d.su = d.sd = d.ru = d.rd = 2;
+ d.lin = { -5 , -5 , -5 };
+ d.suc = { 1 , 1 , 1 };
+ d.sdc = { 1 , 1 , 1 };
+ run( { 0 , -1 , -1 } , -18 , "fixed OFF at 0, the sweep of the source" );
 
  // random fixings against the brute force
  for( int i = 0 ; i < 60 ; ++i ) {
@@ -21116,7 +21135,8 @@ static void test_nuclear_base_DP( void )
           "base DP: intParMinN and intMaxThread are not read back" );
    // the bounds of the search: names, defaults 0, read back
    for( const std::string name : { "intUseCutOff" , "intUseEstimate" ,
-                                   "intIncumbent" , "intReuse" } ) {
+                                   "intIncumbent" , "intReuse" ,
+                                   "intSweepDom" } ) {
     const auto k = slv->int_par_str2idx( name );
     check( ( k != Inf< Solver::idx_type >() ) &&
            ( slv->int_par_idx2str( k ) == name ) ,

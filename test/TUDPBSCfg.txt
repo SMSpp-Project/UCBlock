@@ -8,12 +8,15 @@
 # search of its graph by the bounds, with the batch A* whose cost-to-go W
 # has 64 intervals of the band of the reserves or the fixed tent at every
 # horizon, and with the batch A* with the multipliers of the rows of the
-# band and of the ramps in its bounds, also with the 64 intervals, and
-# with no W, also with the multipliers [see TUDPCfg-*.txt]; then the
-# run-length one with 64 intervals of the band in its W, with the
-# intervals by the rule of the base one, with the multipliers in the bound
-# of its states, also with no W, and with the bound of the completion by
-# the roles of the instants [see TUEDPCfg-*.txt]
+# band and of the ramps in its bounds, also with the 64 intervals, with
+# no W, also with the multipliers, and with the domination of the sweeps
+# of different on nodes by A*, also with the schedule of the last run as
+# incumbent, in topological order and by the batch A* on 4 threads, where
+# it does not act [see TUDPCfg-*.txt]; then the run-length one with 64
+# intervals of the band in its W, with the intervals by the rule of the
+# base one, with the multipliers in the bound of its states, also with no
+# W, and with the bound of the completion by the roles of the instants
+# [see TUEDPCfg-*.txt]
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -22,7 +25,7 @@ BlockSolverConfig     # exact type of the Configuration object
 
 1  # the BlockSolverConfig is a "differential" one
 
-20  # number of (the names of) Solver in this BlockSolverConfig
+24  # number of (the names of) Solver in this BlockSolverConfig
 
 # now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
 ThermalUnitDPSolver    # name of 1st Solver
@@ -40,13 +43,17 @@ ThermalUnitDPSolver    # name of 12th Solver
 ThermalUnitDPSolver    # name of 13th Solver
 ThermalUnitDPSolver    # name of 14th Solver
 ThermalUnitDPSolver    # name of 15th Solver
-ThermalUnitExtDPSolver # name of 16th Solver
-ThermalUnitExtDPSolver # name of 17th Solver
-ThermalUnitExtDPSolver # name of 18th Solver
-ThermalUnitExtDPSolver # name of 19th Solver
+ThermalUnitDPSolver    # name of 16th Solver
+ThermalUnitDPSolver    # name of 17th Solver
+ThermalUnitDPSolver    # name of 18th Solver
+ThermalUnitDPSolver    # name of 19th Solver
 ThermalUnitExtDPSolver # name of 20th Solver
+ThermalUnitExtDPSolver # name of 21st Solver
+ThermalUnitExtDPSolver # name of 22nd Solver
+ThermalUnitExtDPSolver # name of 23rd Solver
+ThermalUnitExtDPSolver # name of 24th Solver
 
-20  # number of ComputeConfig in this BlockSolverConfig
+24  # number of ComputeConfig in this BlockSolverConfig
 
 # now all the ComputeConfig
 # 1st ComputeConfig, none: the defaults, the full pass - - - - - - - - - - -
@@ -95,22 +102,35 @@ ThermalUnitExtDPSolver # name of 20th Solver
 # 15th ComputeConfig, the same with the multipliers in its bounds - - - - -
 *TUDPCfg-lag-nowctg.txt
 
-# 16th ComputeConfig, the run-length one with 64 intervals of the band in
+# 16th ComputeConfig, A* with the domination of the sweeps - - - - - - - - -
+*TUDPCfg-sdom.txt
+
+# 17th ComputeConfig, the same with the schedule of the last run - - - - - -
+*TUDPCfg-sdom-inc.txt
+
+# 18th ComputeConfig, the search in topological order with the domination of
+# the sweeps - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+*TUDPCfg-sdom-b1.txt
+
+# 19th ComputeConfig, the batch A* with intSweepDom, which does not act - -
+*TUDPCfg-sdom-b2.txt
+
+# 20th ComputeConfig, the run-length one with 64 intervals of the band in
 # W - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 *TUEDPCfg-wctg64.txt
 
-# 17th ComputeConfig, the same with the intervals by the rule of the base
+# 21st ComputeConfig, the same with the intervals by the rule of the base
 # one - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 *TUEDPCfg-wctg0rule.txt
 
-# 18th ComputeConfig, the run-length one with the multipliers in its
+# 22nd ComputeConfig, the run-length one with the multipliers in its
 # bound - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 *TUEDPCfg-lag.txt
 
-# 19th ComputeConfig, the same with no W - - - - - - - - - - - - - - - - - -
+# 23rd ComputeConfig, the same with no W - - - - - - - - - - - - - - - - - -
 *TUEDPCfg-lag-nowctg.txt
 
-# 20th ComputeConfig, the run-length one with the bound by the roles - - - -
+# 24th ComputeConfig, the run-length one with the bound by the roles - - - -
 *TUEDPCfg-roles.txt
 
 # end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -

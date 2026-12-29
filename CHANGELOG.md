@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitDPSolver::intSweepDom` (0 by default): with `intBoundPrune`
+  1 or 2, on a unit with no labels and with one node expanded at a time,
+  the sweep of an on node stops at an instant where the state of another
+  sweep of the same search, label included, is below its own on its
+  whole domain by more than the rounding of the search, the shut-downs
+  that follow being allowed to both; the states are taken only before the
+  first instant fixed off, the arcs that the domination leaves unknown
+  are not taken as infeasible by `intReuse`, and a sweep stopped is made
+  again when its label decreases. With `dblDomEps` 0 the value and the
+  schedule are those of the search without it, otherwise `get_lb()`
+  subtracts the error; the line of the log ends with the sweeps stopped
+
 - `ThermalUnitExtDPSolver::intWCtgIntervals` (-1 by default, the fixed
   tent of the cost-to-go W of today): the intervals of the band of the
   reserves in W and in the W per label, with the values of

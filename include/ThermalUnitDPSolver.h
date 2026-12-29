@@ -618,13 +618,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
  /// returns a valid lower bound on the optimal objective function value
  /** The value of the path, less the error that the domination within
-  * dblDomEps of the economic dispatches with labels may have made: the
-  * sum over the instants of the largest excess, at most \f$ \varepsilon /
-  * T \f$, over a state of the one that has removed it within the slack
-  * there in the last run, which solves them all again, the runs of a path
-  * being disjoint [see ThermalUnitDPSolverBase::dblDomEps]; the value
-  * itself if no state has been so removed. dblUpCutOff, less the same
-  * error, if the run has stopped there [see intUseCutOff]. */
+  * dblDomEps of the economic dispatches with labels, or of the sweeps of
+  * intSweepDom, may have made: the sum over the instants of the largest
+  * excess, at most \f$ \varepsilon / T \f$, over a state of the one that
+  * has removed it within the slack there in the last run, which solves
+  * them all again, the runs of a path being disjoint [see
+  * ThermalUnitDPSolverBase::dblDomEps]; the value itself if no state has
+  * been so removed. dblUpCutOff, less the same error, if the run has
+  * stopped there [see intUseCutOff]. */
  OFValue get_lb( void ) override;
 
  /// returns the value of the schedule that get_var_solution() writes
@@ -839,6 +840,77 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * before; 10 by default, with \f$ m = 0 \f$ the multipliers stay those
    * of the last run that has moved them (0 at first). A change of the
    * value does not ask for the run again. */
+  intSweepDom ,    ///< the domination of the sweeps of different on nodes
+  /**< 0 (default) none; 1, with intBoundPrune nonzero on a unit with no
+   * labels, the sweep of an expanded on node \f$ i \f$ is also stopped
+   * after the first \f$ k \f$ at which the state of another sweep at
+   * \f$ k \f$ dominates its own, as ThermalUnitExtDPSolver removes its
+   * states [see ThermalUnitDPSolverBase::prune_states()]. The state of
+   * the sweep of \f$ i \f$ at \f$ k \f$ is \f$ g_{i,k}( p ) = \Lambda( i
+   * ) - f_i + z_{i,k}( p ) \f$, with \f$ f_i = \sum_{ t < i } c_t \f$,
+   * so that \f$ g_{i,k}( p ) + \sum_{ t \leq k } c_t \f$ is the cost of
+   * the path to \f$ ( i , 1 ) \f$ and of the run on up to \f$ k \f$ with
+   * the power \f$ p \f$ there; the sweep stops, after it has read
+   * \f$ \mathrm{ED}( i , k ) \f$, if a state \f$ g_{w,k} \f$ registered
+   * by the sweep of another on node \f$ w \f$ of the same search has
+   * \f$ \mathrm{dom}\, g_{i,k} \subseteq \mathrm{dom}\, g_{w,k} \f$ and
+   * \f[
+   *   g_{w,k}( p ) \leq g_{i,k}( p ) - \delta + \varepsilon / T
+   *   \quad \forall p \in \mathrm{dom}\, g_{i,k} \, ,
+   * \f]
+   * and if every shut-down that the run of \f$ i \f$ may make after
+   * \f$ k \f$ is one that the run of \f$ w \f$ may make, i.e., \f$ w
+   * \leq i \f$, or \f$ k + 1 \geq w + \tau^+ \f$ (the run of \f$ w \f$ is
+   * \f$ \tau^+ \f$ long at \f$ k \f$), the source of a unit on before
+   * the horizon counting as an on node whose first shut-down is the
+   * first instant at which it may be off; the arcs of the runs of
+   * \f$ i \f$ that end after \f$ k \f$ get an infinite cost, which is not
+   * taken as a proof of infeasibility by the costs kept of intReuse. Here
+   * \f$ \varepsilon \f$ is dblDomEps [see ThermalUnitDPSolverBase] and
+   * \f$ \delta = 2 \cdot 10^{-9} ( 1 + \sigma + M T ) \f$, \f$ \sigma \f$
+   * the scale of the class comment and \f$ M \f$ that of the search of
+   * strAStarScheme (0 with intBoundPrune 1), at least the gap within
+   * which the search takes two costs as equal. In fact, every
+   * continuation of the run of \f$ i \f$ from \f$ ( k , p ) \f$ (on with
+   * the ramps from \f$ p \f$, then off at some \f$ j > k \f$ with the
+   * shut-down limit, then any path from \f$ ( j , 0 ) \f$) depends only
+   * on \f$ k \f$, on \f$ p \f$ and on the shut-downs that the minimum up
+   * time allows, the reserve of an instant depending only on the power
+   * there and at the instant before; a state is registered at \f$ k \f$
+   * only before the first instant fixed off after the start of its run,
+   * where the sweep then stops, so that the arcs of \f$ i \f$ and
+   * \f$ w \f$ after \f$ k \f$ go into the same off nodes; hence the same
+   * continuation of \f$ w \f$ costs at least \f$ \delta - \varepsilon / T
+   * \f$ less. If the sweep of \f$ w \f$ has stopped at some \f$ k' > k
+   * \f$, by the budget or by \f$ W \f$, every continuation of \f$ w \f$
+   * beyond \f$ k' \f$ costs more than \f$ U + \epsilon \f$, and so does
+   * every one of \f$ i \f$, \f$ U \f$ not growing within a search; if it
+   * has stopped by the domination of a third sweep, the instants of the
+   * stops grow along the chain, which ends. Each sweep registers its
+   * state at each instant before its stop, and the states are emptied at
+   * every search (also at those made again without an incumbent [see
+   * the class comment]), each being the cost of a path of the graph;
+   * the label \f$ \Lambda( i ) \f$ of a node expanded by the best-first
+   * search is the least cost of the paths into it that the expansions so
+   * far have generated. A sweep stopped by the domination is made again
+   * when the node is expanded again with a smaller \f$ \Lambda( i ) \f$,
+   * whatever its budget, and the arcs that a sweep made again finds
+   * infinite keep the cost that an earlier sweep of the same search has
+   * found. Therefore, with \f$ \varepsilon = 0 \f$, no path that is
+   * optimal, nor one whose cost is within \f$ \delta \f$ of the optimum,
+   * loses an arc, and the value and the schedule are those of
+   * intBoundPrune 0; with \f$ \varepsilon > 0 \f$ the value is within
+   * \f$ \varepsilon \f$ of it, and get_lb() subtracts the error as with
+   * labels. It acts only when the search expands one node at a time
+   * (intBoundPrune 1, or strAStarScheme "astar", which the others are with
+   * one worker), so that the result is the same whatever the threads,
+   * and neither in the full pass of intBoundPrune 0, which the pool of
+   * new_var_solution() and the penalties of the fixings need whole, nor
+   * in the recovery of the schedule. The states cost a PQFun per instant
+   * of each sweep, about 1.5 MB for 1000 instants of 30 pieces; the line
+   * of the log of a search by bounds then ends with the sweeps stopped by
+   * the domination. A change of the value does not ask for the run
+   * again. */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 
@@ -884,7 +956,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// honored parameters: intMaxThread (workers), intParMinN (threshold),
  /// intBoundPrune (the search by bounds), intUseCutOff, intUseEstimate,
  /// intIncumbent, intReuse, intWCtgIntervals, intBoundLag,
- /// intBoundLagSteps and intMaxSol [see new_var_solution()]
+ /// intBoundLagSteps, intSweepDom and intMaxSol [see new_var_solution()]
  void set_par( idx_type par , int value ) override {
   switch( par ) {
    case( intUseCutOff ):
@@ -905,6 +977,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    case( intWCtgIntervals ): f_wctg_intervals = value; return;
    case( intBoundLag ): f_bound_lag = value; return;
    case( intBoundLagSteps ): f_lag_steps = std::max( value , 0 ); return;
+   case( intSweepDom ): f_sweep_dom = value; return;
    }
   if( par == intMaxThread ) {
    f_max_thread = value;
@@ -934,6 +1007,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    case( intWCtgIntervals ): return( f_wctg_intervals );
    case( intBoundLag ): return( f_bound_lag );
    case( intBoundLagSteps ): return( f_lag_steps );
+   case( intSweepDom ): return( f_sweep_dom );
    }
   if( par == intMaxThread )
    return( f_max_thread );
@@ -954,7 +1028,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   if( ( par == intBoundPrune ) || ( par == intUseCutOff ) ||
       ( par == intUseEstimate ) || ( par == intIncumbent ) ||
       ( par == intReuse ) || ( par == intWCtgIntervals ) ||
-      ( par == intBoundLag ) )
+      ( par == intBoundLag ) || ( par == intSweepDom ) )
    return( 0 );
   if( par == intBoundLagSteps )
    return( 10 );
@@ -980,6 +1054,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return( intBoundLag );
   if( name == "intBoundLagSteps" )
    return( intBoundLagSteps );
+  if( name == "intSweepDom" )
+   return( intSweepDom );
   return( name == "intParMinN" ? intParMinN
                                : Solver::int_par_str2idx( name ) );
   }
@@ -991,7 +1067,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   static const std::string names[] = { "intUseCutOff" , "intUseEstimate" ,
                                        "intIncumbent" , "intReuse" ,
                                        "intWCtgIntervals" , "intBoundLag" ,
-                                       "intBoundLagSteps" };
+                                       "intBoundLagSteps" , "intSweepDom" };
   if( idx == intBoundPrune )
    return( bname );
   if( ( idx >= intUseCutOff ) && ( idx < intLastAlgParTUDPS ) )
@@ -1138,6 +1214,35 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  };
 
 /*--------------------------------------------------------------------------*/
+ /// a state of a sweep in the domination of intSweepDom
+ /** \f$ g_{i,k} = z_{i,k} + \f$ off of the class comment, with the
+  * domain, the minimum of \f$ z_{i,k} \f$, the first instant at which the
+  * run may shut down and the topological index of its on node. */
+
+ struct DomState {
+  PQFun z;
+  double off{ 0 };
+  double lo{ 0 };
+  double hi{ 0 };
+  double zmin{ 0 };
+  Index first{ 0 };
+  Index owner{ 0 };
+  };
+
+ /// the states of the sweeps of a search, by instant [see intSweepDom]
+ /** at[ k ][ j ] for j < n[ k ] are the states registered at k, the
+  * others keeping their storage for the next search; tol is the
+  * tolerance of the comparison, \f$ \varepsilon / T - \delta \f$, and
+  * slack \f$ \varepsilon / T \f$. */
+
+ struct DomArchive {
+  std::vector< std::vector< DomState > > at;
+  std::vector< std::size_t > n;
+  double tol{ 0 };
+  double slack{ 0 };
+  };
+
+/*--------------------------------------------------------------------------*/
 /*-------------------------- CLASS EDSolver --------------------------------*/
 /*--------------------------------------------------------------------------*/
  /// base class for the Economic Dispatch Solver
@@ -1190,6 +1295,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_hi = hi;
    f_last = f_solver->time_horizon ? f_solver->time_horizon - 1 : 0;
    f_keep = false;
+   f_dom_stop = f_solver->time_horizon;
    }
 
   /// the next compute_costs() stops after the instant \p k
@@ -1198,11 +1304,12 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * \p k or before; this is what the recovery of the schedule needs. The
    * next compute_costs() also keeps what compute_power_variables() reads
    * (the value functions of the instants, or the states with labels), so
-   * that the recovery sweeps the run only once. */
+   * that the recovery sweeps the run only once, unless \p keep is false
+   * (the sweeps of intSweepDom, which only stop at \p k). */
 
-  void set_last( Index k ) {
+  void set_last( Index k , bool keep = true ) {
    f_last = k;
-   f_keep = true;
+   f_keep = keep;
    }
 
   /// compute the dispatch costs of all the runs that start at h
@@ -1246,6 +1353,31 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_bnd_budget = budget;
    }
 
+  /// the domination of the next compute_costs() [see intSweepDom]
+  /** If \p a is not nullptr, the next compute_costs() of a run that does
+   * not start at a label (save the one of a thermal unit) tests, after it
+   * has read \f$ \mathrm{ED}( h , k ) \f$ for \f$ k \f$ below the last
+   * instant of the run [see set_last()], whether a state of \p a at
+   * \f$ k \f$ dominates its own, \f$ z_{h,k} + \f$ \p off, as the class
+   * comment says, \p first being the first instant at which its run may
+   * shut down and \p owner the topological index of its on node; if one
+   * does, it stops there and writes \f$ +\infty \f$ in costs[ k' ] for
+   * all \f$ k' > k \f$, otherwise it registers its state in \p a; with
+   * nullptr there is no domination. */
+
+  void set_dom( DomArchive * a , double off = 0 , Index first = 0 ,
+                Index owner = 0 ) {
+   f_dom = a;
+   f_dom_off = off;
+   f_dom_first = first;
+   f_dom_owner = owner;
+   }
+
+  /// the instant at which the last compute_costs() has stopped by the
+  /// domination of set_dom(), \f$ T \f$ if it has not
+
+  [[nodiscard]] Index dom_stop( void ) const { return( f_dom_stop ); }
+
   /// the number of instants that the last compute_costs() went through
 
   [[nodiscard]] Index steps( void ) const { return( f_steps ); }
@@ -1273,8 +1405,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   /// the error the domination within dblDomEps may have made at each
   /// instant: \p s[ k ] becomes the larger of itself and the largest
   /// excess, within the slack, with which a state at \f$ k \f$ has been
-  /// removed by the sweeps since clear_slack() (only LabelledEDSolver
-  /// removes any)
+  /// removed by the sweeps since clear_slack() (by the labels of
+  /// LabelledEDSolver, or by the domination of set_dom())
 
   void add_slack( std::vector< double > & s ) const {
    for( Index k = 0 ; k < f_slack.size() ; ++k )
@@ -1312,6 +1444,18 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   unsigned long f_peak{ 0 };
   std::vector< Index > f_fin;         ///< the entries of finite()
   std::vector< double > f_slack;      ///< [see add_slack()]
+
+  DomArchive * f_dom{ nullptr };      ///< the states of set_dom()
+  double f_dom_off{ 0 };              ///< the offset of set_dom()
+  Index f_dom_first{ 0 };             ///< the first shut-down of set_dom()
+  Index f_dom_owner{ 0 };             ///< the on node of set_dom()
+  Index f_dom_stop{ 0 };              ///< [see dom_stop()]
+  PQFun f_dom_z;                      ///< scratch of dom_step()
+
+  /// the test of set_dom() at the instant \p k on \f$ z_{h,k} = \f$ \p z,
+  /// whose minimum is \p zmin: true if a state dominates it, in which case
+  /// it sets dom_stop(), otherwise it registers it
+  bool dom_step( const PQFun & z , double zmin , Index k );
 
  };  // end( class( EDSolver ) )
 
@@ -1776,11 +1920,12 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   * the sweep are added to the counters of the solve if \p count. */
 
  Index solve_node( EDSolver & ed , node & nd , std::vector< double > & cost ,
-                   bool count = true );
+                   bool count = true , bool keep = false );
 
  /// solve_node() stopped by the budget \p b [see EDSolver::set_bound()]
  Index sweep_node( EDSolver & ed , node & nd , double b ,
-                   std::vector< double > & cost , bool count = true );
+                   std::vector< double > & cost , bool count = true ,
+                   bool keep = false );
 
 /*--------------------------------------------------------------------------*/
 
@@ -1809,8 +1954,10 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
 /*--------------------------------------------------------------------------*/
 
- /// writes the economic dispatches \p cost in the arcs of the on node \p nd
- void set_arc_costs( node & nd , const std::vector< double > & cost );
+ /// writes the economic dispatches \p cost in the arcs of the on node \p nd;
+ /// with \p keep, an infinite one does not replace the cost of the arc
+ void set_arc_costs( node & nd , const std::vector< double > & cost ,
+                     bool keep = false );
 
 /*--------------------------------------------------------------------------*/
 
@@ -2092,6 +2239,32 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// the Archive of the last search, at the current prices [see intReuse]
  void make_archive( void );
 
+ int f_sweep_dom{ 0 };  ///< intSweepDom
+ /// the states of the sweeps of the current search [see intSweepDom]
+ DomArchive f_darch;
+ /// whether the sweeps of this search are dominated [see intSweepDom]
+ bool f_dom_on{ false };
+ /// for each node by topological index, the last instant whose arcs the
+ /// sweeps of the last search with no budget have computed, the others
+ /// having been stopped by the domination (-1 if no such sweep, T if one
+ /// has not been stopped) [see make_archive()]
+ std::vector< long > f_rdom;
+
+ /// whether intSweepDom acts in this run, save the threads [see
+ /// intSweepDom]
+ [[nodiscard]] bool sweep_dominating( void ) const {
+  return( ( f_sweep_dom != 0 ) && f_bound_prune && ( ! f_labelled ) );
+  }
+
+ /// the sweep of the on node \p nd by \p ed, stopped by the budget \p b
+ /// and dominated by the states of f_darch with the label \p lam [see
+ /// intSweepDom], the arcs that it finds infinite keeping the cost that
+ /// they have if \p keep; it records in f_rdom[ k ] the instant of its
+ /// stop, \p k being the topological index of \p nd, and returns the
+ /// instants that the sweep went through
+ Index dom_sweep( EDSolver & ed , node & nd , double b , double lam ,
+                  bool keep , std::vector< double > & cost );
+
  /// the bound that the Archives give to the cost of the arc of index \p i
  /// in them from \p nd , on node starting at \p h , to \p w , with the
  /// fixed part \p cost1 , above \p lb , the bound without them
@@ -2191,12 +2364,13 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// expanded by the bound, the nodes expanded again, the nodes that the
  /// best-first search took from its queue, the instants that the
  /// economic dispatches went through, the states that they built and
- /// kept, with the most kept at an instant [see EDSolver::states()], and
- /// the on nodes not expanded as dominated [see dominated()]
+ /// kept, with the most kept at an instant [see EDSolver::states()], the
+ /// on nodes not expanded as dominated [see dominated()] and the sweeps
+ /// stopped by the domination of intSweepDom
  unsigned long f_on_exp{ 0 } , f_off_exp{ 0 } , f_bounded{ 0 } ,
    f_reopen{ 0 } , f_selected{ 0 } ,
    f_ed_steps{ 0 } , f_st_built{ 0 } , f_st_kept{ 0 } , f_st_peak{ 0 } ,
-   f_ndom{ 0 };
+   f_ndom{ 0 } , f_sdom{ 0 };
 
  /// the calls to compute() [see get_elapsed_calls()], and the seconds that
  /// the bounds of the last solve took, of which those of the building of W

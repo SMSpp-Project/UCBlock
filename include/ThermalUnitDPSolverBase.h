@@ -295,9 +295,10 @@ class ThermalUnitDPSolverBase : public Solver
    * still returns kOK, the error showing in get_ub() - get_lb() only,
    * which a LagBFunction takes as an inexact value [see
    * LagBFunction::get_lower_estimate()]. A negative value is 0, and a
-   * change of the value asks for the run again. It only acts on the states
-   * that carry labels in ThermalUnitDPSolver, i.e., in its economic
-   * dispatches with labels. */
+   * change of the value asks for the run again. In ThermalUnitDPSolver it
+   * acts on the states that carry labels, i.e., in its economic dispatches
+   * with labels, and on the domination of the sweeps of different on nodes
+   * [see ThermalUnitDPSolver::intSweepDom]. */
   dblDomAcc ,  ///< the share of the accuracy asked that the domination uses
   /**< 0 (default): the error of the domination is dblDomEps. \f$ \theta
    * > 0 \f$: it is the larger of dblDomEps and \f$ \theta \f$ times the

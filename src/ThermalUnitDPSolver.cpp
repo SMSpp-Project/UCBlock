@@ -137,6 +137,7 @@ struct ThermalUnitDPSolver::SearchDomain {
  std::vector< unsigned long > * f_made = nullptr;  // the arcs made by each
                                                    // worker
  double f_m = 0;                       // M, the cost of an instant
+ std::vector< double > * f_lab = nullptr;  // the labels of intSweepDom
 
  [[nodiscard]] Index initial_state( void ) const { return( 0 ); }
 
@@ -195,8 +196,15 @@ struct ThermalUnitDPSolver::SearchDomain {
    if( ( ! ( c < TUDPINF ) ) || ( ( &w != &f_s->f_end ) && ( ! w.fs ) ) )
     return;
    const double hw = heuristic( w.topo );
-   if( hw < TUDPINF )
-    f( w.topo , c + f_m * ( double( w.h ) - double( nd.h ) ) , hw );
+   if( ! ( hw < TUDPINF ) )
+    return;
+   // the least cost of the paths into w generated so far, on the costs of
+   // the graph [see intSweepDom]
+   if( f_lab && ( ( *f_lab )[ k ] < TUDPINF ) ) {
+    double & lw = ( *f_lab )[ w.topo ];
+    lw = std::min( lw , ( *f_lab )[ k ] + c );
+    }
+   f( w.topo , c + f_m * ( double( w.h ) - double( nd.h ) ) , hw );
    };
   if( ! f_s->f_labelled )
    for( const auto & a : nd.v_arcs )
@@ -271,6 +279,9 @@ struct ThermalUnitDPSolver::Search {
  const void * ex = nullptr;        // its executor
  std::vector< double > budget;     // the budget of each node, if solved
  std::vector< double > cost;       // the scratch of the serial one
+ /// the labels of the nodes on the costs of the graph, and those of their
+ /// last sweeps, with the domination of intSweepDom [see SearchDomain]
+ std::vector< double > lab , lamd;
  std::vector< Count > count;       // those of each worker
  std::vector< unsigned long > made;  // the arcs made by each worker
 
@@ -299,6 +310,19 @@ void ThermalUnitDPSolver::expand_node( Index k , std::size_t w , double b ,
   // not stored, by the same sweep again
   if( f_labelled )
    sweep_node( ed , nd , bk , cost , false );
+  // with the domination of intSweepDom, a sweep that it has stopped is
+  // made again if the label has decreased since
+  if( ! ( f_dom_on && ( f_search->lab[ k ] < f_search->lamd[ k ] ) ) )
+   return;
+  }
+ if( f_dom_on ) {
+  // lamd[ k ], the label of a sweep that the domination has stopped, -INF
+  // for one that it has not; the sweep made again keeps the greater budget
+  const bool again = ( bk > - TUDPINF );
+  const double lam = f_search->lab[ k ];
+  bk = std::max( bk , b );
+  c.steps += dom_sweep( ed , nd , bk , lam , again , cost );
+  f_search->lamd[ k ] = ed.dom_stop() < time_horizon ? lam : - TUDPINF;
   return;
   }
  bk = b;
@@ -383,9 +407,10 @@ int ThermalUnitDPSolver::compute( bool changedvars )
    price_arcs();
  const bool bounded = f_bound_prune;
  f_lazy = ( ! bounded ) && f_labelled;
- // the economic dispatches with labels are all solved again by this run,
- // with the error of dblDomEps of now [see get_lb()]
- if( f_labelled && solved ) {
+ // the economic dispatches are all solved again by this run, with the
+ // error of dblDomEps of now, that of the states with labels or of the
+ // domination of intSweepDom [see get_lb()]
+ if( solved ) {
   if( f_ed )
    f_ed->clear_slack();
   for( auto & e : f_wed )
@@ -477,6 +502,10 @@ int ThermalUnitDPSolver::compute( bool changedvars )
    *f_log << " , kept exact " << f_arch_exact << " , archive time "
 	  << f_arch_time;
    }
+  // the sweeps stopped by the domination [see intSweepDom], only if asked
+  // for
+  if( bounded && f_sweep_dom )
+   *f_log << " , sweeps dominated " << f_sdom;
   *f_log << std::endl;
   f_log->precision( prec );
   }
@@ -1400,7 +1429,8 @@ void ThermalUnitDPSolver::compute_EDPs( void )
 /*--------------------------------------------------------------------------*/
 
 void ThermalUnitDPSolver::set_arc_costs( node & nd ,
-					 const std::vector< double > & cost )
+					 const std::vector< double > & cost ,
+					 bool keep )
 {
  // the cost of the arc into the off node ( h , e ) is found in cost[ ( h -
  // 1 ) E + e ], and h > 0 but in the weird case where ( s , 0 ) is present,
@@ -1408,14 +1438,21 @@ void ThermalUnitDPSolver::set_arc_costs( node & nd ,
  // as "nothing happens there". this is how the arc cost is initialized, and
  // it is never changed, so one just need to skip it; that of the arc into d
  // is found in cost[ ( T - 1 ) E ]
+ // with keep, a sweep made again that the domination has stopped earlier
+ // leaves the costs found by the earlier one [see intSweepDom]
  const Index E = f_E;
  for( auto & a : nd.v_arcs ) {
   const node * w = a.tail;
+  double c;
   if( w == &f_end )
-   a.cost2 = cost[ ( time_horizon - 1 ) * E ];
+   c = cost[ ( time_horizon - 1 ) * E ];
   else
    if( w->h )
-    a.cost2 = cost[ ( w->h - 1 ) * E + w->elab ];
+    c = cost[ ( w->h - 1 ) * E + w->elab ];
+   else
+    continue;
+  if( ( ! keep ) || ( c < TUDPINF ) )
+   a.cost2 = c;
   }
 
  }  // end( ThermalUnitDPSolver::set_arc_costs )
@@ -1461,12 +1498,13 @@ void ThermalUnitDPSolver::size_eds( long nw )
 /*--------------------------------------------------------------------------*/
 
 ThermalUnitDPSolver::Index ThermalUnitDPSolver::solve_node(
- EDSolver & ed , node & nd , std::vector< double > & cost , bool count )
+ EDSolver & ed , node & nd , std::vector< double > & cost , bool count ,
+ bool keep )
 {
  ed.set_start( h_of_node( &nd ) , nd.elab , nd.lo , nd.hi );
  ed.compute_costs( cost );  // solve EDPs, retrieve optimal costs
  if( ! f_labelled )
-  set_arc_costs( nd , cost );  // set the variable costs in the arcs
+  set_arc_costs( nd , cost , keep );  // set the variable costs in the arcs
  if( logging() && count ) {   // the states of the labelled economic dispatch
   unsigned long b , k , p;
   ed.states( b , k , p );
@@ -1483,15 +1521,52 @@ ThermalUnitDPSolver::Index ThermalUnitDPSolver::solve_node(
 
 ThermalUnitDPSolver::Index ThermalUnitDPSolver::sweep_node(
  EDSolver & ed , node & nd , double b , std::vector< double > & cost ,
- bool count )
+ bool count , bool keep )
 {
  ed.set_bound( b < TUDPINF ? f_gb.data() : nullptr ,
                b + f_cf[ h_of_node( &nd ) ] );
- const Index steps = solve_node( ed , nd , cost , count );
+ const Index steps = solve_node( ed , nd , cost , count , keep );
  ed.set_bound( nullptr , 0 );
  return( steps );
 
  }  // end( ThermalUnitDPSolver::sweep_node )
+
+/*--------------------------------------------------------------------------*/
+
+ThermalUnitDPSolver::Index ThermalUnitDPSolver::dom_sweep(
+ EDSolver & ed , node & nd , double b , double lam , bool keep ,
+ std::vector< double > & cost )
+{
+ // the states of the run are those before the first instant fixed off
+ // after h, where the run stops; the first shut-down is h + tau^+, or the
+ // first off instant of the source of a unit on before the horizon [see
+ // intSweepDom]
+ const Index T = time_horizon;
+ const Index h = h_of_node( &nd );
+ const Index end = f_has_fixings ? std::min( nxt_off[ h ] , T ) : T;
+ const Index first = ( &nd == &f_start ) ? f_kmin
+                     : h + std::max( min_up_time , Index( 1 ) );
+ ed.set_bound( b < TUDPINF ? f_gb.data() : nullptr , b + f_cf[ h ] );
+ if( lam < TUDPINF )  // a node with a label only
+  ed.set_dom( &f_darch , lam - f_cf[ h ] , first , nd.topo );
+ ed.set_start( h , nd.elab , nd.lo , nd.hi );
+ if( end < T )
+  ed.set_last( std::max( end , h + 1 ) - 1 , false );
+ ed.compute_costs( cost );
+ set_arc_costs( nd , cost , keep );
+ ed.set_dom( nullptr );
+ ed.set_bound( nullptr , 0 );
+ // the arcs that a sweep with no budget finds infinite up to its stop are
+ // not feasible, those beyond it are not known [see make_archive()]
+ if( ! ( b < TUDPINF ) ) {
+  long & r = f_rdom[ nd.topo ];
+  r = std::max( r , long( ed.dom_stop() ) );
+  }
+ if( ed.dom_stop() < T )
+  ++f_sdom;
+ return( ed.steps() );
+
+ }  // end( ThermalUnitDPSolver::dom_sweep )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2196,6 +2271,7 @@ void ThermalUnitDPSolver::bound_search( void )
 
  f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
  f_st_built = f_st_kept = f_st_peak = f_ndom = f_selected = f_narcs = 0;
+ f_sdom = 0;
 
  // the bounds U' of the search, on the cost of the path [see the class
  // comment]: dblUpCutOff, the estimate, the schedule of the last run and
@@ -2313,8 +2389,28 @@ void ThermalUnitDPSolver::bound_run( double ub )
     sweep_node( *f_ed , nd , budget[ k ] , cost , false );
    return;
    }
+  const bool again = ( budget[ k ] > - TUDPINF );
   budget[ k ] = b;
-  f_ed_steps += sweep_node( *f_ed , nd , b , cost );
+  f_ed_steps += f_dom_on ? dom_sweep( *f_ed , nd , b , nd.lab , again , cost )
+                         : sweep_node( *f_ed , nd , b , cost );
+  };
+
+ // the domination of the sweeps, whose states are those of this search
+ // alone, with the tolerance of the comparisons of the search of M [see
+ // intSweepDom], where it expands one node at a time
+ f_dom_on = sweep_dominating();
+ auto start_dom = [ & ]( double m ) {
+  if( ! f_dom_on ) {
+   f_rdom.clear();
+   return;
+   }
+  f_darch.at.resize( T );
+  f_darch.n.assign( T , 0 );
+  f_darch.slack = dom_slack();
+  f_darch.tol = f_darch.slack -
+                2e-9 * ( 1 + f_bscale + m * double( T ) );
+  f_rdom.assign( NT , -1 );
+  f_ed->clear_slack();
   };
 
  // the scan of the arcs of a node, solved
@@ -2342,6 +2438,7 @@ void ThermalUnitDPSolver::bound_run( double ub )
  if( f_bound_prune == 1 ) {
   // topological order: that of min_path(), skipping the nodes that are not
   // reached and those that the bound proves useless
+  start_dom( 0 );
   auto visit = [ & ]( node & nd ) {
    if( ( ! nd.fs ) || ( nd.lab == TUDPINF ) )
     return;
@@ -2379,8 +2476,10 @@ void ThermalUnitDPSolver::bound_run( double ub )
   if( nw == 1 )
    scheme = pbefs::AStarScheme::astar;
   const bool par = ( scheme != pbefs::AStarScheme::astar );
-  if( par )
+  if( par ) {
    make_workers( nw );
+   f_dom_on = false;  // the same result whatever the threads
+   }
   ADS::ThreadPool * ex = par ? f_pool.get() : nullptr;
   S.dom.f_par = par;
   S.count.assign( std::size_t( nw ) , Search::Count() );
@@ -2399,6 +2498,13 @@ void ThermalUnitDPSolver::bound_run( double ub )
      m = std::max( m , - hv / double( T - node_of( k ).h ) );
     }
   S.dom.f_m = m;
+  start_dom( m );
+  S.dom.f_lab = f_dom_on ? & S.lab : nullptr;
+  if( f_dom_on ) {
+   S.lab.assign( NT , TUDPINF );
+   S.lab[ 0 ] = 0;
+   S.lamd.assign( NT , - TUDPINF );
+   }
 
   // the costs compared exactly, as min_path() does, so that a tie is
   // one of costs equal to the last bit, on the scale of the costs of the
@@ -2502,7 +2608,9 @@ void ThermalUnitDPSolver::make_archive( void )
  // the cost of the power of an arc of an on node expanded in the last
  // search is exact if finite; if not, it is not feasible if the node had
  // no budget, and not known if the budget has stopped it [see
- // EDSolver::set_bound()]; the arc of an empty run costs 0
+ // EDSolver::set_bound()], or the domination of intSweepDom, i.e., if
+ // its run ends after the last instant that a sweep with no budget of the
+ // node has computed [see f_rdom]; the arc of an empty run costs 0
  Archive A;
  drift_prices( A.th );
  A.c2.assign( f_aoff[ NT ] , std::numeric_limits< double >::quiet_NaN() );
@@ -2511,11 +2619,15 @@ void ThermalUnitDPSolver::make_archive( void )
   if( ( ! nd.on ) || ( ! nd.fs ) )
    continue;
   const double b = k < f_rbud.size() ? f_rbud[ k ] : - TUDPINF;
+  const long kd = k < f_rdom.size() ? f_rdom[ k ] : long( time_horizon );
   for( std::size_t i = 0 ; i < nd.v_arcs.size() ; ++i ) {
    const arc & a = nd.v_arcs[ i ];
    const bool empty = ( a.tail != &f_end ) && ( a.tail->h <= nd.h );
+   const long last = ( a.tail == &f_end ) ? long( time_horizon ) - 1
+                                          : long( a.tail->h ) - 1;
    if( ( ! empty ) && ( ( b == - TUDPINF ) ||
-                        ( ( ! ( a.cost2 < TUDPINF ) ) && ( b < TUDPINF ) ) ) )
+                        ( ( ! ( a.cost2 < TUDPINF ) ) &&
+                          ( ( b < TUDPINF ) || ( last > kd ) ) ) ) )
     continue;
    A.c2[ f_aoff[ k ] + i ] = empty ? 0 : a.cost2;
    ++f_arch_exact;
@@ -3071,6 +3183,66 @@ void ThermalUnitDPSolver::invalidate( change_kind what )
 
 /*--------------------------------------------------------------------------*/
 
+/*------------ METHODS OF ThermalUnitDPSolver::EDSolver --------------------*/
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitDPSolver::EDSolver::dom_step( const PQFun & z , double zmin ,
+                                              Index k )
+{
+ // a state g_{w,k} = z_w + off_w dominates g_{h,k} = z + f_dom_off if its
+ // domain contains that of z, if every shut-down after k of the run from
+ // h is one of the run of w and if z_w + off_w <= z + f_dom_off + tol on
+ // the domain of z [see intSweepDom]; the least value and the ends of the
+ // domains go first, as a necessary condition
+ if( z.empty() )
+  return( false );
+ auto & A = *f_dom;
+ auto & L = A.at[ k ];
+ const std::size_t n = A.n[ k ];
+ const double lo = z.front().left;
+ const double hi = z.back().right;
+ const double gmin = zmin + f_dom_off;
+ const Index reach = std::max( k + 1 , f_dom_first );
+ for( std::size_t j = 0 ; j < n ; ++j ) {
+  const DomState & w = L[ j ];
+  if( ( w.owner == f_dom_owner ) || ( w.first > reach ) ||
+      ( w.lo > lo + 1e-12 ) || ( w.hi < hi - 1e-12 ) ||
+      ( w.zmin + w.off > gmin + A.tol ) )
+   continue;
+  if( ! ThermalUnitDPSolverBase::is_dominated_by( z , w.z ,
+                                                  A.tol + f_dom_off - w.off ) )
+   continue;
+  // the error within the slack of dblDomEps, if any [see get_lb()]
+  if( A.slack > 0 ) {
+   const double ex = ThermalUnitDPSolverBase::max_excess( z , w.z ) +
+                     w.off - f_dom_off;
+   if( ex > 0 ) {
+    if( f_slack.size() < f_solver->time_horizon )
+     f_slack.resize( f_solver->time_horizon , 0.0 );
+    f_slack[ k ] = std::max( f_slack[ k ] , ex );
+    }
+   }
+  f_dom_stop = k;
+  return( true );
+  }
+
+ // not dominated: the state of the run at k
+ if( n == L.size() )
+  L.emplace_back();
+ DomState & d = L[ n ];
+ d.z.assign( z.begin() , z.end() );
+ d.off = f_dom_off;
+ d.lo = lo;
+ d.hi = hi;
+ d.zmin = zmin;
+ d.first = f_dom_first;
+ d.owner = f_dom_owner;
+ ++A.n[ k ];
+ return( false );
+
+ }  // end( ThermalUnitDPSolver::EDSolver::dom_step )
+
+/*--------------------------------------------------------------------------*/
 /*----------- METHODS OF ThermalUnitDPSolver::DPEDSolver -------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -3147,14 +3319,17 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
  // compute_costs_reserve()], with z_{h,k} given by its pieces in m[] and
  // coeffs[]
  PQFun zw;
- const auto wstop = [ & ]( Index bm , Index bt , Index np , Index kk ) {
-  if( f_solver->f_wctg.empty() && ( ! f_solver->f_lag_stop ) )
-   return( false );
+ const auto zfun = [ & ]( Index bm , Index bt , Index np ) -> const PQFun & {
   zw.clear();
   for( Index i = 0 ; i < np ; ++i )
    zw.push_back( { coeffs[ bt + i ].alfa , coeffs[ bt + i ].beta ,
                    coeffs[ bt + i ].gamma , m[ bm + i ] , m[ bm + i + 1 ] } );
-  return( f_solver->ctg_stop( zw , kk , f_bnd_budget ) );
+  return( zw );
+  };
+ const auto wstop = [ & ]( Index bm , Index bt , Index np , Index kk ) {
+  if( f_solver->f_wctg.empty() && ( ! f_solver->f_lag_stop ) )
+   return( false );
+  return( f_solver->ctg_stop( zfun( bm , bt , np ) , kk , f_bnd_budget ) );
   };
 
  coeffs[ 0 ].alfa = quad_term[ k ];
@@ -3247,6 +3422,16 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
       ( ( coeffs[ 0 ].alfa * unc_p[ k ] * unc_p[ k ] +
 	  coeffs[ 0 ].beta * unc_p[ k ] + f_bnd_g[ k ] >
 	  f_bnd_budget ) || wstop( 0 , 0 , 1 , k ) ) ) {
+   for( Index kk = k + 1 ; kk < time_horizon ; ++kk )
+    costs[ kk ] = TUDPINF;
+   return;
+   }
+
+  // the domination of set_dom(), with z_{h,h} given by its piece
+  if( f_dom && ( k < time_horizon - 1 ) && ( k < f_last ) &&
+      dom_step( zfun( 0 , 0 , 1 ) , coeffs[ 0 ].alfa * unc_p[ k ] *
+                unc_p[ k ] + coeffs[ 0 ].beta * unc_p[ k ] +
+                coeffs[ 0 ].gamma , k ) ) {
    for( Index kk = k + 1 ; kk < time_horizon ; ++kk )
     costs[ kk ] = TUDPINF;
    return;
@@ -3516,7 +3701,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
 
   // the piece of unc_p[ k ] >= con_p[ k ], for the bound of set_bound()
   Index qu = qm;
-  if( f_bnd_g )
+  if( f_bnd_g || f_dom )
    while( unc_p[ k ] > m[ qu + 1 ] )
     ++qu;
 
@@ -3547,6 +3732,17 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs(
    if( ( cu.alfa * unc_p[ k ] * unc_p[ k ] + cu.beta * unc_p[ k ] +
 	 cu.gamma + f_bnd_g[ k ] > f_bnd_budget ) ||
        wstop( zbm , zbt , znp , k ) ) {
+    for( Index kk = k + 1 ; kk < time_horizon ; ++kk )
+     costs[ kk ] = TUDPINF;
+    return;
+    }
+   }
+
+  // the domination of set_dom(), with the minimum of z_{h,k} at unc_p[ k ]
+  if( f_dom && ( k < time_horizon - 1 ) && ( k < f_last ) ) {
+   const auto & cu = coeffs[ q + ( qu - qm ) ];
+   if( dom_step( zfun( zbm , zbt , znp ) , cu.alfa * unc_p[ k ] * unc_p[ k ] +
+                 cu.beta * unc_p[ k ] + cu.gamma , k ) ) {
     for( Index kk = k + 1 ; kk < time_horizon ; ++kk )
      costs[ kk ] = TUDPINF;
     return;
@@ -3669,6 +3865,14 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
     costs[ kk ] = TUDPINF;
    return;
    }
+
+  // the domination of set_dom()
+  if( f_dom && ( h < T - 1 ) && ( h < f_last ) &&
+      dom_step( z , uu.first , h ) ) {
+   for( Index kk = h + 1 ; kk < T ; ++kk )
+    costs[ kk ] = TUDPINF;
+   return;
+   }
   }
 
  // forward sweep k = h+1 .. T-1- - - - - - - - - - - - - - - - - - - - - - -
@@ -3749,6 +3953,14 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   if( f_bnd_g && ( k < T - 1 ) && ( k < f_last ) &&
       ( ( uu.first + f_bnd_g[ k ] > f_bnd_budget ) ||
         wstop( zk , k ) ) ) {
+   for( Index kk = k + 1 ; kk < T ; ++kk )
+    costs[ kk ] = TUDPINF;
+   return;
+   }
+
+  // the domination of set_dom()
+  if( f_dom && ( k < T - 1 ) && ( k < f_last ) &&
+      dom_step( zk , uu.first , k ) ) {
    for( Index kk = k + 1 ; kk < T ; ++kk )
     costs[ kk ] = TUDPINF;
    return;
