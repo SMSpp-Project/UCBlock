@@ -47,9 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the intervals of the band of the reserves in the cost-to-go W of the
   search by bounds, which was fixed at floor(T/8) from T = 128 on and none
   (the fixed tent) below, the rule that 0 keeps; K > 0 asks for K
-  intervals at every horizon and a negative value for the fixed tent at
-  every horizon. The value and the schedule are those of `intBoundPrune`
-  0 whatever it is, and it is not used with `intBoundPrune` 0
+  intervals at every horizon, -1 for the fixed tent at every horizon and a
+  value below -1 for no W at all, h being then the shortest path with the
+  bounds of the arcs alone and no economic dispatch being stopped by W (nor
+  by the W of bit 1 of `intBoundLag`, which is built only with W). The
+  value and the schedule are those of `intBoundPrune` 0 whatever it is,
+  and it is not used with `intBoundPrune` 0; the line of the log of a
+  search by bounds gives the seconds of the building of W apart
+  (`bounds W time`)
 
 - `ThermalUnitDPSolver::intBoundLag` (0 by default) and
   `intBoundLagSteps` (10 by default): with `intBoundPrune` 1 or 2, the
@@ -65,7 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by, the cost-to-go W of `build_ramp_ctg()` with the same multipliers;
   bit 2 stops the economic dispatches by the Lagrangian bound of the
   continuation of the run. The value and the schedule are those of
-  `intBoundPrune` 0 whatever they are; `least_on_cost()`,
+  `intBoundPrune` 0 whatever they are, and the line of the log gives the
+  seconds of the ascent (`bounds LAG time`); `least_on_cost()`,
   `build_reserve_discount()`, `reserve_alloc()` and `reserve_alloc_band()`
   take the shifts of the multipliers, with defaults that leave them as
   they were

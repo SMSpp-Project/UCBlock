@@ -439,7 +439,9 @@ namespace SMSpp_di_unipi_it
  * start-ups by the off layers and the minimum down time of a shut-down and
  * drops the minimum up time, with the intervals of intWCtgIntervals for
  * the ramp terms of the band of the reserves (by default \f$ \lfloor T / 8
- * \rfloor \f$, none if they would be fewer than 16). The arcs out of the
+ * \rfloor \f$, none if they would be fewer than 16), unless
+ * intWCtgIntervals asks for no \f$ W \f$, which leaves \f$ h \f$ and the
+ * stops above as they are. The arcs out of the
  * off node \f$ ( k , 0 ) \f$ reach the on nodes at \f$ j \geq k + \tau^-
  * \f$ only, hence every completion
  * of the node is off at \f$ k , \ldots , r = \min\{ k + \tau^- - 1 ,
@@ -718,17 +720,26 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * \lfloor T / 8 \rfloor \f$ intervals if \f$ K \geq 16 \f$, i.e., from
    * \f$ T = 128 \f$ on, and none below, where the band is bounded by the
    * fixed tent \f$ ( \Delta^+_s + \Delta^-_s ) / 2 \f$; K > 0, K
-   * intervals at every horizon; a negative value, the fixed tent at every
-   * horizon. With intBoundPrune 0 it is not used, \f$ W \f$ being built
-   * only by the search by bounds. Every choice gives a valid and consistent
-   * \f$ h \f$, hence the value and the schedule are those of intBoundPrune
-   * 0, and only the work changes: K intervals cost \f$ O( K ) \f$
-   * minimisations per rewarded instant in the building of \f$ W \f$,
-   * against one sliding minimum with the fixed tent, and the larger K the
-   * closer \f$ W \f$ is to the cost-to-go with the band (with few
-   * intervals it may be lower than with the fixed tent, neither of the two
-   * dominating the other). A change of the value does not ask for the run
-   * again. */
+   * intervals at every horizon; -1, the fixed tent at every horizon; a
+   * value below -1, no \f$ W \f$ at all, i.e., \f$ h \f$ is the
+   * shortest path of the class comment alone (with the bounds of intReuse
+   * and of bit 0 of intBoundLag, if any) and no economic dispatch is
+   * stopped by \f$ W^{on} \f$, nor by the \f$ W_\mu \f$ of bit 1 of
+   * intBoundLag, which is built only with \f$ W \f$ (the stop of bit 2
+   * of intBoundLag and that by \f$ R_k \f$ stay). With intBoundPrune 0
+   * it is not used, \f$ W \f$ being built only by the search by bounds.
+   * Every choice gives a valid and consistent \f$ h \f$ (the shortest
+   * path alone is one), hence the value and the schedule are those of
+   * intBoundPrune 0, and only the work changes: K intervals cost
+   * \f$ O( K ) \f$ minimisations per rewarded instant in the building of
+   * \f$ W \f$, against one sliding minimum with the fixed tent and none
+   * with no \f$ W \f$, and the larger K the closer \f$ W \f$ is to the
+   * cost-to-go with the band (with few intervals it may be lower than with
+   * the fixed tent, neither of the two dominating the other). The line of
+   * the log [see Solver::strLogFileName] of a search by bounds gives the
+   * seconds of the building of \f$ W \f$ (bounds W time) apart from those
+   * of all the bounds (bounds time). A change of the value does not ask
+   * for the run again. */
   intBoundLag ,    ///< the Lagrangian bounds of the search
   /**< A bit mask, 0 by default, of the uses, with intBoundPrune nonzero,
    * of the multipliers \f$ \mu \geq 0 \f$ of the rows \f$ r_t + p_t -
@@ -749,7 +760,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * (value 2): \f$ h \f$ also takes the cost-to-go \f$ W_\mu \f$ of
    * ThermalUnitDPSolverBase::build_ramp_ctg() with the same \f$ \mu \f$,
    * as it takes \f$ W \f$, and the economic dispatches are stopped by
-   * it as by \f$ W \f$ (not with labels). Bit 2 (value 4): the economic
+   * it as by \f$ W \f$ (not with labels, nor without \f$ W \f$ [see
+   * intWCtgIntervals]). Bit 2 (value 4): the economic
    * dispatch of an expanded on node \f$ v \f$ at \f$ i \f$ is also
    * stopped after the first \f$ k \f$ at which
    * \f[
@@ -779,8 +791,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * each step costs \f$ O( T ) \f$ minima by instant, only at the
    * instants that \f$ \mu \ne 0 \f$ touches, and a pass on the arcs,
    * \f$ W_\mu \f$ as much as \f$ W \f$, and the stop of bit 2 one
-   * minimum of a function of the sweep per instant. A change of the value
-   * does not ask for the run again. */
+   * minimum of a function of the sweep per instant; the line of the log
+   * of a search by bounds gives the seconds of the ascent (bounds LAG
+   * time), those of \f$ W_\mu \f$ being in those of \f$ W \f$ [see
+   * intWCtgIntervals]. A change of the value does not ask for the run
+   * again. */
   intBoundLagSteps , ///< the steps of the ascent of intBoundLag
   /**< The number \f$ m \geq 0 \f$ of the steps of the supergradient ascent
    * of the multipliers of intBoundLag in each run, from those of the run
@@ -2034,9 +2049,11 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_ndom{ 0 };
 
  /// the calls to compute() [see get_elapsed_calls()], and the seconds that
- /// the bounds of the last solve took, measured only with a log
+ /// the bounds of the last solve took, of which those of the building of W
+ /// (with W_mu and W per label) and of the ascent of intBoundLag, measured
+ /// only with a log
  long f_ncalls{ 0 };
- double f_bnd_time{ 0 };
+ double f_bnd_time{ 0 } , f_bnd_wtime{ 0 } , f_bnd_ltime{ 0 };
 
 /// the graph as the domain of the best-first searches of intBoundPrune = 2,
  /// and the searches with the structures that they keep from one solve to

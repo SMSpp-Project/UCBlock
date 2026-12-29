@@ -449,7 +449,11 @@ int ThermalUnitDPSolver::compute( bool changedvars )
    }
   if( bounded )
    *f_log << " , root bound " << f_hs << " , selected " << f_selected
-	  << " , bounds time " << f_bnd_time;
+	  << " , bounds time " << f_bnd_time << " , bounds W time "
+	  << f_bnd_wtime;
+  // the ascent of the multipliers [see intBoundLag], only if asked for
+  if( bounded && f_bound_lag )
+   *f_log << " , bounds LAG time " << f_bnd_ltime;
   // the bound of the search [see the class comment], only if asked for
   if( bounded && ( f_use_cut || f_use_est || f_incumbent ) ) {
    static const char * from[] = { "cutoff" , "estimate" , "previous" ,
@@ -1599,13 +1603,25 @@ void ThermalUnitDPSolver::build_bounds( void )
               ( lb[ t ] < TUDPINF ? std::abs( lb[ t ] ) : 0 );
   }
 
+ // the times of the ascent and of W are taken only for the log, apart
+ // from that of all the bounds [see bound_search()]
+ using steady = std::chrono::steady_clock;
+ const auto since = []( steady::time_point t ) {
+  return( std::chrono::duration< double >( steady::now() - t ).count() );
+  };
+ f_bnd_wtime = f_bnd_ltime = 0;
+
  // the multipliers of intBoundLag, by their ascent from those of the last
  // run, and the minima by instant at them
  const int lag = lagging();
  f_lag_stop = false;
  f_wmu.clear();
- if( lag )
+ if( lag ) {
+  const auto tl = logging() ? steady::now() : steady::time_point();
   lag_ascent();
+  if( logging() )
+   f_bnd_ltime = since( tl );
+  }
  const bool lag_h = lag & 1;
 
  // the bound of the arcs: their fixed part, plus the least terms of the
@@ -1679,12 +1695,25 @@ void ThermalUnitDPSolver::build_bounds( void )
  // the cost-to-go of the relaxation with the ramps and the off layers of
  // the tiers, with the intervals for the tent of the reserve band of
  // intWCtgIntervals; by default they grow with the horizon, as the cost of
- // the economic dispatches does faster (none below 16)
+ // the economic dispatches does faster (none below 16); below -1, none at
+ // all, h being the shortest path alone
+ const auto tw = logging() ? steady::now() : steady::time_point();
+ const bool nowctg = f_wctg_intervals < -1;
  const bool tent = ( f_wctg_intervals < 0 ) ||
                    ( ( f_wctg_intervals == 0 ) && ( T < 128 ) );
  const int K = tent ? 0 : ( f_wctg_intervals > 0 ? f_wctg_intervals
                                                   : int( T / 8 ) );
- build_ramp_ctg( K , false , 0 , true );
+ if( nowctg ) {  // what the last run may have left
+  f_wctg.clear();
+  f_wctg_off.clear();
+  f_wctg_eps = 0;
+  f_lwctg.clear();
+  f_lwidx.clear();
+  f_lwctg_off.clear();
+  f_lwctg_eps = 0;
+  }
+ else
+  build_ramp_ctg( K , false , 0 , true );
  const bool wb = ! f_wctg.empty();
  // and that with the multipliers of intBoundLag, if any is not 0, which
  // h takes as well [see intBoundLag]
@@ -1697,8 +1726,10 @@ void ThermalUnitDPSolver::build_bounds( void )
  bool wm = false;  // whether h takes it in this pass
  // with labels, also the cost-to-go per label, which keeps the rules of
  // the labels [see ThermalUnitDPSolverBase::build_ramp_ctg()]
- if( f_labelled )
+ if( f_labelled && ( ! nowctg ) )
   build_ramp_ctg( K , true , 0 , true );
+ if( logging() )
+  f_bnd_wtime = since( tw );
  const bool lw = f_labelled && ( ! f_lwctg_off.empty() );
  const Index dn = std::max( min_down_time , Index( 1 ) );
  auto pass = [ & ]( void ) {

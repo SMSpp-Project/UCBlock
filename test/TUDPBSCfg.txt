@@ -8,8 +8,8 @@
 # search of its graph by the bounds, with the batch A* whose cost-to-go W
 # has 64 intervals of the band of the reserves or the fixed tent at every
 # horizon, and with the batch A* with the multipliers of the rows of the
-# band and of the ramps in its bounds, also with the 64 intervals [see
-# TUDPCfg-*.txt]
+# band and of the ramps in its bounds, also with the 64 intervals, and
+# with no W, also with the multipliers [see TUDPCfg-*.txt]
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -18,7 +18,7 @@ BlockSolverConfig     # exact type of the Configuration object
 
 1  # the BlockSolverConfig is a "differential" one
 
-13  # number of (the names of) Solver in this BlockSolverConfig
+15  # number of (the names of) Solver in this BlockSolverConfig
 
 # now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
 ThermalUnitDPSolver    # name of 1st Solver
@@ -34,8 +34,10 @@ ThermalUnitDPSolver    # name of 10th Solver
 ThermalUnitDPSolver    # name of 11th Solver
 ThermalUnitDPSolver    # name of 12th Solver
 ThermalUnitDPSolver    # name of 13th Solver
+ThermalUnitDPSolver    # name of 14th Solver
+ThermalUnitDPSolver    # name of 15th Solver
 
-13  # number of ComputeConfig in this BlockSolverConfig
+15  # number of ComputeConfig in this BlockSolverConfig
 
 # now all the ComputeConfig
 # 1st ComputeConfig, none: the defaults, the full pass - - - - - - - - - - -
@@ -77,6 +79,12 @@ ThermalUnitDPSolver    # name of 13th Solver
 
 # 13th ComputeConfig, the same with 64 intervals of the band in W - - - - -
 *TUDPCfg-lag-wctg64.txt
+
+# 14th ComputeConfig, the batch A* with no W - - - - - - - - - - - - - - - -
+*TUDPCfg-nowctg.txt
+
+# 15th ComputeConfig, the same with the multipliers in its bounds - - - - -
+*TUDPCfg-lag-nowctg.txt
 
 # end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
 
