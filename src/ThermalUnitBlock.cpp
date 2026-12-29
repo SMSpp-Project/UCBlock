@@ -8091,8 +8091,10 @@ void ThermalUnitBlock::set_solution( void )
    }
 
  // the path formulations (pt, DP, SU, SD, SUSD): the arcs of the path of
- // the schedule, and the power of each run on its own Variable
- if( ! v_Y_plus.empty() )
+ // the schedule, and the power of each run on its own Variable; a unit
+ // kept off for the whole horizon has no on-arc, its path being the
+ // off-arc ( 0 , T + 1 ) alone
+ if( ! ( v_Y_plus.empty() && v_Y_minus.empty() ) )
   set_path_solution();
 
  // the matching variables or the indicators of the start-up tiers

@@ -1416,6 +1416,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   continuous relaxation with that of the arcs incompatible with the
   fixings fixed to 0
 
+- `ThermalUnitBlock::set_solution()` writes the path of a unit kept off
+  for the whole horizon in the pt, DP, SU, SD and SUSD formulations, whose
+  only arc is the off-arc ( 0 , T + 1 ): having no on-arc, it was left
+  out, and the Variable written by a DP Solver did not satisfy the rows
+
 - `BatteryUnitBlock::get_kappa_linearization()` with reserves, and with the
   binary variables of intake and outtake, which it reads only if fixed
 
