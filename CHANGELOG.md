@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `"UCBlock::get_replicate_feasibility_cut"` of the methods factory: the
+  coefficient of the copies of a unit in a feasibility cut
+
 - `ThermalUnitDPSolver` may start its search by bounds (`intBoundPrune`
   1 or 2) with an upper bound on the cost of the optimal path, the least
   of those that three new parameters, all 0 by default, ask for:

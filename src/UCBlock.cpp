@@ -3029,13 +3029,13 @@ double UCBlock::get_replicate_linearization( Index unit ) const
  // is taken there too, if a Solver for the copy is given
  const auto copies = block->get_constraints_weight();
  if( copies == 0 )
-  return( get_zero_copy_linearization( unit ) );
+  return( get_copy_linearization( unit , true ) );
  if( std::abs( copies ) < kMinReadCopies ) {
   const auto bsc = f_BlockConfig ? dynamic_cast< BlockSolverConfig * >(
 				    f_BlockConfig->f_extra_Configuration )
 				 : nullptr;
   if( bsc && ( ! bsc->get_SolverNames().empty() ) )
-   return( get_zero_copy_linearization( unit ) );
+   return( get_copy_linearization( unit , true ) );
   }
 
  // the rows above the unit, at the solution
@@ -3068,7 +3068,19 @@ double UCBlock::get_replicate_linearization( Index unit ) const
 
 /*--------------------------------------------------------------------------*/
 
-double UCBlock::get_zero_copy_linearization( Index unit ) const
+double UCBlock::get_replicate_feasibility_cut( Index unit ) const
+{
+ if( ! constraints_generated() )
+  throw( std::logic_error( "UCBlock::get_replicate_feasibility_cut: the "
+			   "abstract representation has not been generated, "
+			   "so there are no rows to read the duals of" ) );
+
+ return( get_copy_linearization( unit , false ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+double UCBlock::get_copy_linearization( Index unit , bool cost ) const
 {
  /* The copy is the mirror of the abstract representation of the unit [see
   * AbstractBlock::mirror()], whose Objective is that of one copy, f^1, the
@@ -3081,7 +3093,8 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
   * the one of the copy. Whatever the mirror cannot reproduce is left out of
   * the copy, which is then a relaxation of one copy of the unit: the minimum
   * is not larger than the true one, and since the number of copies cannot
-  * decrease below 0 the linearization stays below the value function. */
+  * decrease below 0 the linearization stays below the value function.
+  * Without \p cost the weight of the Objective of the copy is 0. */
 
  const auto block = get_unit_block( unit );
 
@@ -3092,20 +3105,25 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
                                         f_BlockConfig->f_extra_Configuration );
 
  if( ( ! bsc ) || bsc->get_SolverNames().empty() )
-  throw( std::logic_error( "UCBlock::get_zero_copy_linearization: unit " +
-                           std::to_string( unit ) + " has no copies, and "
-                           "the derivative is then the minimum over one "
-                           "copy of the unit, for which a Solver is needed: "
-                           "the extra Configuration of the BlockConfig of "
-                           "this UCBlock is not a BlockSolverConfig with a "
-                           "Solver" ) );
+  throw( std::logic_error( "UCBlock::get_copy_linearization: the minimum "
+			   "over one copy of unit " +
+			   std::to_string( unit ) +
+			   " needs a Solver: "
+			   "the extra Configuration of the BlockConfig of "
+			   "this UCBlock is not a BlockSolverConfig with a "
+			   "Solver" ) );
 
  auto copy = new AbstractBlock();
  try {
   copy->mirror( block );
   copy->set_constraints_weight( 1 , eNoMod );
-  copy->set_objective_weight( get_objective_weight( solved_root( this ) ) ,
-                              eNoMod );
+  // a copy without the Objective of the unit gives no bound
+  if( cost && block->get_objective() && ( ! copy->get_objective() ) )
+   throw( std::logic_error( "UCBlock::get_copy_linearization: the Objective "
+			    "of unit " +
+			    std::to_string( unit ) + " cannot be mirrored" ) );
+  copy->set_objective_weight(
+    cost ? get_objective_weight( solved_root( this ) ) : 0 , eNoMod );
   }
  catch( ... ) {
   delete copy;
@@ -3138,18 +3156,19 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
   // the node injection, an inertia zone and a pollutant budget, while a
   // LinearFunction takes each Variable once: the coefficients are summed
   std::map< ColVariable * , double > coefficients;
-  replicate_linking_terms( unit ,
-                           [ & ]( const ColVariable * var , double coeff ) {
-                            if( coeff == 0 )
-                             return;
-                            auto cvar = copy->mirror_of( var );
-                            if( ! cvar )
-                             throw( std::logic_error(
-                              "UCBlock::get_zero_copy_linearization: a "
-                              "Variable of the unit " + std::to_string( unit )
-                              + " has no copy" ) );
-                            coefficients[ cvar ] += coeff; } ,
-                           constant );
+  replicate_linking_terms(
+    unit ,
+    [ & ]( const ColVariable * var , double coeff ) {
+     if( coeff == 0 )
+      return;
+     auto cvar = copy->mirror_of( var );
+     if( ! cvar )
+      throw( std::logic_error( "UCBlock::get_copy_linearization: a "
+			       "Variable of the unit " +
+			       std::to_string( unit ) + " has no copy" ) );
+     coefficients[ cvar ] += coeff;
+     } ,
+    constant );
 
   objective = new FRealObjective( wrapper , new LinearFunction(
                LinearFunction::v_coeff_pair( coefficients.begin() ,
@@ -3160,7 +3179,7 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
   cbsc = bsc->clone();
   cbsc->apply( wrapper );
   if( wrapper->get_registered_solvers().empty() )
-   throw( std::logic_error( "UCBlock::get_zero_copy_linearization: the "
+   throw( std::logic_error( "UCBlock::get_copy_linearization: the "
                             "BlockSolverConfig of the copy of unit " +
                             std::to_string( unit ) +
                             " registers no Solver" ) );
@@ -3173,7 +3192,7 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
   solver->compute();
   value = solver->get_lb();
   if( ! ( std::abs( value ) < Inf< double >() ) )
-   throw( std::logic_error( "UCBlock::get_zero_copy_linearization: the "
+   throw( std::logic_error( "UCBlock::get_copy_linearization: the "
                             "copy of unit " + std::to_string( unit ) +
                             " has no finite lower bound" ) );
   }
@@ -3186,7 +3205,7 @@ double UCBlock::get_zero_copy_linearization( Index unit ) const
 
  return( value + constant );
 
-} // end( UCBlock::get_zero_copy_linearization )
+ }  // end( UCBlock::get_copy_linearization )
 
 /*--------------------------------------------------------------------------*/
 

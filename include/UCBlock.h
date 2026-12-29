@@ -2228,7 +2228,7 @@ class UCBlock : public Block
   * Constraint it has to read have not been generated. It reads the values of
   * the Variable of the unit and of its Objective as well, which a solve that
   * ended infeasible does not give: there it gives no condition on the
-  * copies, and is not to be asked.
+  * copies, and get_replicate_feasibility_cut() is to be asked.
   *
   * With 0 copies the unit has no power to weigh the duals with, and the sum
   * above would be 0 whatever the duals are, which is not a subgradient: the
@@ -2284,6 +2284,22 @@ class UCBlock : public Block
   * this sensitivity cannot become one more reason to recognise the class. */
 
  double get_replicate_linearization( Index unit ) const;
+
+/*--------------------------------------------------------------------------*/
+ /// the coefficient of the copies of a unit in a feasibility cut
+ /** After a solve that ended infeasible, with an unbounded dual direction
+  * where the duals go, returns the coefficient of the number of copies of
+  * the unit \p unit in the condition that feasible numbers of copies have
+  * to satisfy: the copies multiply the columns of the unit, hence it is not
+  * read off the direction but is the minimum, over one copy of the unit, of
+  * its terms in the rows above it [see get_replicate_linearization()],
+  * without its Objective. The Solver of the copy is the same, and it must
+  * solve the copy as the unit is solved in this UCBlock: the minimum over
+  * the integer copy against the direction of a continuous relaxation may
+  * cut off feasible numbers of copies. As get_replicate_linearization(), it
+  * is reached by its name, "UCBlock::get_replicate_feasibility_cut". */
+
+ double get_replicate_feasibility_cut( Index unit ) const;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// tells whether this UCBlock is in design mode
@@ -2822,7 +2838,7 @@ class UCBlock : public Block
   * get_replicate_linearization() that comes from those rows. The same terms
   * are evaluated at the current solution with one copy or more, and minimised
   * over a mirror of the unit with 0 copies [see
-  * get_zero_copy_linearization()]. The bounds of the node injections of the
+  * get_copy_linearization()]. The bounds of the node injections of the
   * NetworkBlock add their part to \p constant [see
   * injection_bounds_linearization()]. */
 
@@ -2843,11 +2859,13 @@ class UCBlock : public Block
  double injection_bounds_linearization( Index unit , bool copies ) const;
 
 /*--------------------------------------------------------------------------*/
- /// the derivative of the value of this UCBlock w.r.t. 0 copies of a unit
+ /// the minimum over one copy of a unit against the duals of the rows above
  /** The case of get_replicate_linearization() in which the unit has 0
-  * copies [see get_replicate_linearization()]. */
+  * copies [see get_replicate_linearization()], and without \p cost, that
+  * is, with the Objective of the copy weighing 0, what
+  * get_replicate_feasibility_cut() returns. */
 
- double get_zero_copy_linearization( Index unit ) const;
+ double get_copy_linearization( Index unit , bool cost ) const;
 
 /*--------------------------------------------------------------------------*/
  /// the copies below which the derivative is not read off the solution
@@ -3103,6 +3121,41 @@ class UCBlock : public Block
        "range it is asked to answer for" ) );
      for( Index u = rng.first ; u < rng.second ; ++u )
       msp[ u - rng.first ] = ucb->get_replicate_linearization( u );
+     } ) );
+
+  // the same for the coefficient of a feasibility cut [see
+  // get_replicate_feasibility_cut()]
+
+  register_method< qry_sbst >(
+    "UCBlock::get_replicate_feasibility_cut" ,
+    new qry_sbst( []( const Block * blck , MF_dbl_msp msp , c_Subset & units ,
+		      bool ) {
+     const auto ucb = static_cast< const UCBlock * >( blck );
+     if( units.size() > msp.size() )
+      throw( std::invalid_argument(
+	"UCBlock::get_replicate_feasibility_cut: the span is shorter than the "
+	"subset it is asked to answer for" ) );
+     for( Index i = 0 ; i < units.size() ; ++i ) {
+      if( units[ i ] >= ucb->get_number_units() )
+       throw( std::invalid_argument(
+	 "UCBlock::get_replicate_feasibility_cut: there is no unit of index " +
+	 std::to_string( units[ i ] ) ) );
+      msp[ i ] = ucb->get_replicate_feasibility_cut( units[ i ] );
+      }
+     } ) );
+
+  register_method< qry_rngd >(
+    "UCBlock::get_replicate_feasibility_cut" ,
+    new qry_rngd( []( const Block * blck , MF_dbl_msp msp , Range rng ) {
+     const auto ucb = static_cast< const UCBlock * >( blck );
+     rng.second = std::min( rng.second , ucb->get_number_units() );
+     if( ( rng.first < rng.second ) &&
+	 ( msp.size() < rng.second - rng.first ) )
+      throw( std::invalid_argument(
+	"UCBlock::get_replicate_feasibility_cut: the span is shorter than the "
+	"range it is asked to answer for" ) );
+     for( Index u = rng.first ; u < rng.second ; ++u )
+      msp[ u - rng.first ] = ucb->get_replicate_feasibility_cut( u );
      } ) );
 
   // whether the UCBlock is in design mode, 1 or 0 [see has_design()]
