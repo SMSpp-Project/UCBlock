@@ -339,8 +339,8 @@
  * ThermalUnitDPSolverBase::build_ramp_ctg(), which keeps the ramps, the
  * start-up and shut-down costs and the minimum down time of a shut-down
  * and drops the minimum up time
- * (with the band of the reserves capped by the half sum of the ramps, i.e.,
- * with no intervals, which would cost more than the states they remove):
+ * (by default with the band of the reserves capped by the half sum of the
+ * ramps, i.e., with no intervals, and with those of intWCtgIntervals):
  * \f$ W^{on}_t( p ) \f$ is not larger than the cost of any completion of
  * the power \f$ p \f$ at \f$ t \f$, of every label, hence a state is
  * removed if \f$ \min_p ( F( p ) + W^{on}_t( p ) ) > U \f$ and otherwise
@@ -356,6 +356,50 @@
  * the same is done with the cost-to-go \f$ W^{on}_t( \ell ) \f$ of the label
  * \f$ \ell \f$ of the state, which keeps the rules of the labels [see
  * ThermalUnitDPSolverBase::build_ramp_ctg()], on top of \f$ W^{on}_t \f$.
+ *
+ * Nor does \f$ L_t( \tau ) \f$ see the band of the reserves, which
+ * couples the outputs of two instants of a run. With intBoundLag the
+ * bounding also uses a Lagrangian bound: the rows \f$ U_s : r_s + p_s -
+ * p_{s-1} \leq \Delta^+_s \f$ and \f$ D_s : r_s - p_s + p_{s-1} \leq
+ * \Delta^-_s \f$ of the instants after \f$ t \f$ inside a run are moved
+ * into the cost with multipliers \f$ \mu \geq 0 \f$ [see
+ * ThermalUnitDPSolverBase::LagMu], and the cost of the instants after
+ * \f$ t \f$ separates by instant, but for the term \f$ ( \mu^d_{t+1} -
+ * \mu^u_{t+1} ) p_t \f$ of the row \f$ t + 1 \f$, which depends on the
+ * output of the state. Let \f$ C^\mu_t( \tau ) \f$ be the least cost
+ * of the instants after \f$ t \f$ of a schedule whose run, of length
+ * \f$ \tau \f$ at \f$ t \f$, goes on at \f$ t + 1 \f$, in the
+ * relaxation in which an instant \f$ s \f$ on costs the minimum
+ * \f$ q^\rho_s( \mu ) \f$ of its role \f$ \rho \f$ in the run
+ * (inside, first, last, alone) [see ThermalUnitDPSolverBase::LagMin] plus
+ * its constant and reactive terms, and an instant off 0, with the start-up
+ * and shut-down costs, the tiers, the minimum up and down times and the
+ * fixings [see ThermalUnitDPSolverBase::LagCtg], and \f$ S_t \f$ the
+ * shut-down at \f$ t + 1 \f$, its cost plus the least cost of the
+ * instants after the minimum down time. Then
+ * \f[
+ *   B^\mu_t( \tau , F ) = \min\Bigl\{ \, \min_p \bigl( F( p ) +
+ *     ( \mu^d_{t+1} - \mu^u_{t+1} ) p \bigr) + C^\mu_t( \tau ) \, ,
+ *     \; \min_p F( p ) + S_t \, \Bigr\} \, ,
+ * \f]
+ * the second term only if \f$ \tau \geq \tau^+ \f$, is not larger
+ * than the cost of any schedule through the state: a completion either goes
+ * on with the run, and then the rows from \f$ t + 1 \f$ on are those of
+ * the relaxation, which are not positive at a feasible schedule, or shuts it
+ * down at \f$ t + 1 \f$, and then the row \f$ t + 1 \f$ is not there;
+ * the minimum of two lower bounds of two disjoint cases is one. The state is
+ * removed if \f$ B^\mu_t( \tau , F ) > U + \epsilon + 3 \eta_\mu ( T
+ * + 1 ) + \epsilon_L \f$, \f$ \eta_\mu \f$ the rounding of a
+ * minimum [see ThermalUnitDPSolverBase::lag_minima()] and \f$
+ * \epsilon_L \f$ that of the sums of \f$ L_t( \tau ) \f$; its domain
+ * is not cut, the minimum of the two terms not being convex. Since the
+ * shut-down of a state at \f$ t + 1 \f$ is read after its bounding at
+ * \f$ t \f$ [see run_DP()], the second term cannot be left out. With
+ * \f$ \mu = 0 \f$ the first term is \f$ L_t( \tau ) \f$ with the
+ * minima by role in place of \f$ \underline{c}^{on}_s \f$, whose boxes
+ * are not larger, hence \f$ B^0_t \f$ is not smaller than \f$ L_t(
+ * \tau ) \f$ (intCBRoles uses it); intBoundLag moves \f$ \mu \f$
+ * by a supergradient ascent of \f$ C^\mu \f$ from the initial state.
  *
  * The minimum up and down times are taken to be at least 1, as in
  * ThermalUnitBlock, and therefore the value (6) is the optimal value of the
@@ -626,6 +670,65 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    * it [see get_num_estimate_retries()]. A right estimate does not change
    * the value; the schedule is one of the same value, the states that
    * survive being others. */
+  intWCtgIntervals ,  ///< the intervals of the band in the cost-to-go W
+  /**< The number \f$ K \f$ of the intervals into which the cost-to-go of
+   * intWCtg (and the one per label) splits the range of the power at each
+   * instant at which a reserve is rewarded, so as to keep the ramp terms of
+   * the band of the reserves [see build_ramp_ctg()], with the values of
+   * ThermalUnitDPSolver::intWCtgIntervals: K > 0, K intervals at every
+   * horizon; 0, \f$ K = \lfloor T / 8 \rfloor \f$ if \f$ K \geq 16
+   * \f$, i.e., from \f$ T = 128 \f$ on, and the tent below; -1 (the
+   * default, which is not that of ThermalUnitDPSolver), the band bounded by
+   * the fixed tent \f$ ( \Delta^+_s + \Delta^-_s ) / 2 \f$ at every
+   * horizon; a value below -1, no cost-to-go at all, as with intWCtg 0.
+   * Every choice gives a valid bound, hence only the work changes: K
+   * intervals cost \f$ O( K ) \f$ minimisations per rewarded instant in
+   * the building, and the larger K the closer the cost-to-go is to that
+   * with the band. The line of the log [see Solver::strLogFileName] gives
+   * the seconds of the bounds (bounds time) and of the building of the
+   * cost-to-go (bounds W time). */
+  intBoundLag ,       ///< the Lagrangian bound of the completion
+  /**< A bit mask, 0 by default. With bit 0 (value 1) or bit 2 (value 4),
+   * which are the same test, and intBoundPrune 1, on a unit whose states
+   * carry no labels, a state is also removed by the bound
+   * \f$ B^\mu_t \f$ of the file comment at the multipliers \f$ \mu
+   * \geq 0 \f$ of the rows of the band and of the ramps [see
+   * ThermalUnitDPSolverBase::LagMu]; bit 1, the cost-to-go \f$ W_\mu \f$
+   * of ThermalUnitDPSolver::intBoundLag, is not used here, and it is
+   * ignored. The multipliers are a state of the Solver, kept from one run
+   * to the next until the data are loaded again, the initial state or the
+   * fixings change, or the horizon or the quadratic term change (0 at
+   * first): each run makes intBoundLagSteps steps of the projected
+   * supergradient ascent of AdaGrad of ThermalUnitDPSolverBase::lag_adagrad()
+   * on the root of the relaxation, \f$ C^\mu \f$ from the initial state,
+   * whose supergradient is the vector of the rows at the minimisers by
+   * instant along the runs of a schedule that attains it [see
+   * ThermalUnitDPSolverBase::lag_ctg()], and keeps the best multipliers
+   * found. Every \f$ \mu \f$ gives a valid bound, hence the value does not
+   * change, and only the work does: each step costs \f$ O( T ) \f$ minima
+   * by instant and a backward pass of \f$ O( T L_r ) \f$, and the test
+   * one minimum of a function of the state; the bound is prepared with that
+   * of completion_bound() [see intCBMinStates], and the line of the log
+   * gives the seconds of the ascent (bounds LAG time). A change of the
+   * value does not ask for the run again. */
+  intBoundLagSteps ,  ///< the steps of the ascent of intBoundLag
+  /**< The number \f$ m \geq 0 \f$ of the steps of the ascent of the
+   * multipliers of intBoundLag in each run, from those of the run before;
+   * 10 by default, with \f$ m = 0 \f$ the multipliers stay those of the
+   * last run that has moved them (0 at first). A change of the value does
+   * not ask for the run again. */
+  intCBRoles ,        ///< whether the bound of the completion takes the
+                      ///< roles of the instants
+  /**< 0 (default): the bound of completion_bound() alone. 1: with
+   * intBoundPrune 1, on a unit whose states carry no labels, a state is
+   * also removed by the bound \f$ B^0_t \f$ of the file comment, i.e.,
+   * that of intBoundLag at \f$ \mu = 0 \f$, which is not smaller than
+   * \f$ L_t( \tau ) \f$, up to the rounding, since each instant costs
+   * the least cost of its role in the run (the start-up limit at the first
+   * instant, the shut-down limit at the last), and costs \f$ O( T ) \f$
+   * minima and a backward pass of \f$ O( T L_r ) \f$ per run, made with
+   * the bound of completion_bound() [see intCBMinStates]. The value does
+   * not change; a change of the value does not ask for the run again. */
   intLastAlgParTUEDPS  ///< 1st allowed new int parameter for derived
                        ///< classes
   };
@@ -643,6 +746,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intDomination ): f_dom_young = ( value != 0 ); return;
    case( intMaxSol ): f_max_sol = value; return;
    case( intUseEstimate ): f_use_est = ( value != 0 ); return;
+   case( intWCtgIntervals ): f_wctg_intervals = value; return;
+   case( intBoundLag ): f_bound_lag = value; return;
+   case( intBoundLagSteps ): f_lag_steps = std::max( value , 0 ); return;
+   case( intCBRoles ): f_cb_roles = ( value != 0 ); return;
    case( intDomPieces ):
    case( intUseCutOff ): {
     // another use of the error or of the cutoff asks for the run again
@@ -677,6 +784,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intDomPieces ): return( f_dom_pieces ? 1 : 0 );
    case( intUseCutOff ): return( f_use_cut ? 1 : 0 );
    case( intUseEstimate ): return( f_use_est ? 1 : 0 );
+   case( intWCtgIntervals ): return( f_wctg_intervals );
+   case( intBoundLag ): return( f_bound_lag );
+   case( intBoundLagSteps ): return( f_lag_steps );
+   case( intCBRoles ): return( f_cb_roles ? 1 : 0 );
    case( intMaxSol ): return( f_max_sol );
    }
   return( ThermalUnitDPSolverBase::get_int_par( par ) );
@@ -697,6 +808,10 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    case( intDomPieces ): return( 0 );
    case( intUseCutOff ): return( 0 );
    case( intUseEstimate ): return( 0 );
+   case( intWCtgIntervals ): return( -1 );
+   case( intBoundLag ): return( 0 );
+   case( intBoundLagSteps ): return( 10 );
+   case( intCBRoles ): return( 0 );
    }
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -721,6 +836,14 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
    return( intUseCutOff );
   if( name == "intUseEstimate" )
    return( intUseEstimate );
+  if( name == "intWCtgIntervals" )
+   return( intWCtgIntervals );
+  if( name == "intBoundLag" )
+   return( intBoundLag );
+  if( name == "intBoundLagSteps" )
+   return( intBoundLagSteps );
+  if( name == "intCBRoles" )
+   return( intCBRoles );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -730,7 +853,9 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
                                        "intCBMinStates" ,
                                        "intTrimDomination" , "intBoundPrune" ,
                                        "intDomination" , "intDomPieces" ,
-                                       "intUseCutOff" , "intUseEstimate" };
+                                       "intUseCutOff" , "intUseEstimate" ,
+                                       "intWCtgIntervals" , "intBoundLag" ,
+                                       "intBoundLagSteps" , "intCBRoles" };
   if( ( idx >= intWCtg ) && ( idx < intLastAlgParTUEDPS ) )
    return( names[ idx - intWCtg ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -954,6 +1079,36 @@ class ThermalUnitExtDPSolver : public ThermalUnitDPSolverBase
  bool f_dom_pieces{ false };  ///< intDomPieces
  bool f_use_cut{ false };     ///< intUseCutOff
  bool f_use_est{ false };     ///< intUseEstimate
+ int f_wctg_intervals{ -1 };  ///< intWCtgIntervals
+ int f_bound_lag{ 0 };        ///< intBoundLag
+ int f_lag_steps{ 10 };       ///< intBoundLagSteps
+ bool f_cb_roles{ false };    ///< intCBRoles
+
+ /// the multipliers of intBoundLag, kept from one run to the next, and
+ /// the quadratic term they were made with (empty if none)
+ LagMu f_mu;
+ std::vector< double > f_mu_quad;
+ /// the bounds \f$ B^\mu_t \f$ and \f$ B^0_t \f$ of this run [see
+ /// intBoundLag and intCBRoles], empty if not made, with their tolerance
+ LagCtg f_lag_ctg , f_lag_ctg0;
+ std::vector< double > f_lag_lin;
+ double f_lag_tol{ 0 } , f_lag_tol0{ 0 };
+
+ /// the multipliers of intBoundLag, by their ascent from f_mu, and the
+ /// bounds of intBoundLag and intCBRoles that this run uses, with the
+ /// sigma of the tolerance of the bounding [see run_DP()]
+ void prepare_lag_bound( double sigma );
+
+ /// whether the bounds of intBoundLag and intCBRoles remove the on-state
+ /// at \p t with run-length \p tau, value function \p F and minimum
+ /// \p m, at the level \p lev
+ bool lag_bound( Index t , Index tau , const PQFun & F , const OnSlot & m ,
+                 double lev ) const;
+
+ /// the seconds that the bounds of the last run took, of which those of the
+ /// building of the cost-to-go and of the ascent of intBoundLag, measured
+ /// only with a log
+ double f_bnd_time{ 0 } , f_bnd_wtime{ 0 } , f_bnd_ltime{ 0 };
  /// the bound of the estimate on the run [see intUseEstimate], +INF if none
  double f_est_lvl{ Inf< double >() };
  /// the run has left no schedule within the bound of the estimate

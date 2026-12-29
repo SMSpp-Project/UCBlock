@@ -170,6 +170,7 @@
 #include <typeinfo>
 
 #include <cmath>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -817,6 +818,90 @@ class ThermalUnitDPSolverBase : public Solver
 
  /// the minimum of \p F + \p lin p over the domain of \p F, +INF if empty
  static double min_lin( const PQFun & F , double lin );
+
+ /// an on-run of a schedule: the instants [ h , k ), of the run that
+ /// continues from before the horizon if init, shut down at k if stop
+ /// (else on to the end of the horizon), as lag_run() reads it
+ struct LagRun {
+  Index h;
+  Index k;
+  bool init;
+  bool stop;
+  };
+
+ /// the oracle of lag_adagrad(): the value of a bound made of the minima of
+ /// a LagMin, with, in its second argument, the on-runs of a schedule of
+ /// the relaxation that attains it, in the order of the instants
+ using LagOracle = std::function< double( const LagMin & ,
+                                          std::vector< LagRun > & ) >;
+
+ /// the projected supergradient ascent of AdaGrad of a Lagrangian bound
+ /** Makes \p steps steps from \p mu, each with the minima of lag_minima()
+  * at the current multipliers (with \p moves and \p sigma; those at
+  * \f$ \mu = 0 \f$ are computed once and copied where the rows are not
+  * touched) and the value that \p oracle gives of them: the supergradient
+  * is the vector of the rows \f$ U_t \f$ and \f$ D_t \f$ of LagMu at the
+  * minimisers by instant along the on-runs of the oracle, and the step of
+  * each multiplier is 1 over the square root of the sum of the squares of
+  * its components so far, projected on \f$ \mu \geq 0 \f$. It stops
+  * after \p steps steps, at a value of +INF or at a supergradient of norm
+  * 0, and leaves in \p mu the multipliers of the largest value found and
+  * in \p best their minima. */
+ void lag_adagrad( LagMu & mu , int steps , bool moves , double sigma ,
+                   const LagOracle & oracle , LagMin & best ) const;
+
+ /// the cost-to-go of the commitment with the minima by role of a LagMin
+ /** The values of the backward dynamic program on the commitment in which
+  * an instant \f$ s \f$ on costs \f$ q^\tau_s( \mu ) + c_s \f$ by its
+  * role \f$ \tau \f$ in its run [see LagMin], \f$ c_s \f$ the constant
+  * and reactive terms of being on, and an instant off 0, with the start-up
+  * costs and their tiers, the shut-down costs, the minimum up and down
+  * times and the fixings of the commitment; by weak duality, the value of a
+  * schedule is not larger than the cost of the instants it covers of every
+  * schedule with that commitment, the rows of the instants after the first
+  * of each run being in the cost [see lag_ctg()]:
+  *
+  * - A[ s ], \f$ 1 \leq s < T \f$: the least cost of the instants
+  *   \f$ s , \ldots , T - 1 \f$ of a schedule on at \f$ s \f$ that is not
+  *   the first instant of its run and whose run may end at \f$ s \f$;
+  *
+  * - S[ s ]: the shut-down at \f$ s + 1 \f$, \f$ c^{sd}_{s+1} \f$ plus the
+  *   least cost of the instants after \f$ s + \tau^- \f$ off, +INF where
+  *   it is not allowed (\f$ s = T - 1 \f$ included);
+  *
+  * - ps and pinf: the prefix sums of \f$ q^{in}_s( \mu ) + c_s \f$, and the
+  *   count of the instants that cannot be on inside a run;
+  *
+  * - root: the least cost of a schedule from the initial state, that of
+  *   the relaxation of the rows of the whole horizon;
+  *
+  * - eta: \f$ \eta_\mu \f$ of the LagMin. */
+ struct LagCtg {
+  std::vector< double > A;
+  std::vector< double > S;
+  std::vector< double > ps;
+  std::vector< Index > pinf;
+  double root = 0;
+  double eta = 0;
+  };
+
+ /// the LagCtg of \p m, and the on-runs of a schedule that attains its
+ /// root in \p runs if it is not nullptr
+ /** \f$ O( T L_r ) \f$, \f$ L_r \f$ the layers of the start-up tiers; the
+  * minimum up time of the state before the horizon is kept from the
+  * initial state, as the shut-down at 0 of a unit on before the horizon
+  * and the tier of a start-up after the initial off run. */
+ void lag_ctg( const LagMin & m , LagCtg & out ,
+               std::vector< LagRun > * runs = nullptr ) const;
+
+ /// the bound of the continuation of an on-state from a LagCtg
+ /** The least cost by \p c of the instants after \p t of a schedule that is
+  * on at \p t with run-length \p tau and on at \p t + 1, the run staying on
+  * until it reaches the minimum up time, the row of \p t + 1 being in the
+  * cost but for its term in \f$ p_t \f$; +INF if there is none or
+  * \p t is the last instant. The shut-down at \p t + 1 is S[ \p t ] of
+  * the LagCtg, if \p tau is not below the minimum up time. */
+ double lag_continue( const LagCtg & c , Index t , Index tau ) const;
 
  /// t_init from init_up_down_time, min_up_time and min_down_time: the
  /// first instant at which the commitment is not fixed by the state

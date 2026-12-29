@@ -52,6 +52,7 @@
 #include <mutex>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -132,6 +133,14 @@ int ThermalUnitExtDPSolver::compute( bool changedvars )
    if( f_stats.slack_inst )
     *f_log << " , at " << f_stats.slack_inst << " instants , lower bound "
            << get_lb();
+   // the seconds of the bounds, of the cost-to-go and of the ascent of the
+   // multipliers [see intWCtgIntervals and intBoundLag]
+   if( f_bound_prune ) {
+    *f_log << " , bounds time " << f_bnd_time << " , bounds W time "
+           << f_bnd_wtime;
+    if( f_bound_lag )
+     *f_log << " , bounds LAG time " << f_bnd_ltime;
+    }
    if( f_use_est ) {
     *f_log << " , estimate ";
     if( f_est_lvl < TUEDPINF )
@@ -198,6 +207,8 @@ void ThermalUnitExtDPSolver::load_parameters( void )
  f_solved = false;
  f_best_cost = TUEDPINF;
  f_prev_ok = false;    // the data have changed: the last schedule is stale
+ f_mu.u.clear();       // and the multipliers start again [see intBoundLag]
+ f_mu.d.clear();
 
  }  // end( ThermalUnitExtDPSolver::load_parameters )
 
@@ -218,8 +229,11 @@ void ThermalUnitExtDPSolver::invalidate( change_kind what )
  // else the DP is run again from scratch; the schedule of the previous run,
  // for its bounding, survives a change of the costs only [see run_DP()]
  stage = start;
- if( what == eHistory )
+ if( what == eHistory ) {
   f_prev_ok = false;
+  f_mu.u.clear();   // the multipliers start again [see intBoundLag]
+  f_mu.d.clear();
+  }
 
  }  // end( ThermalUnitExtDPSolver::invalidate )
 
@@ -353,6 +367,94 @@ bool ThermalUnitExtDPSolver::completion_bound( Index t , Index tau ,
  }
 
 /*--------------------------------------------------------------------------*/
+
+// The bounds B^mu_t of intBoundLag and B^0_t of intCBRoles [see the file
+// comment]: the multipliers by the ascent of the Base from those of the
+// last run, on the root of the relaxation, and the cost-to-go of the
+// commitment with the minima by role at them and at 0, the latter only if
+// the multipliers are not 0; neither on a unit whose states carry labels.
+// Their tolerance is that of the stop of ThermalUnitDPSolver by the
+// continuation, with the rounding of the sums of completion_bound().
+
+void ThermalUnitExtDPSolver::prepare_lag_bound( double sigma )
+{
+ f_lag_ctg.A.clear();
+ f_lag_ctg0.A.clear();
+ const Index T = time_horizon;
+ const bool lag = f_bound_prune && ( f_bound_lag & 5 ) && ( ! has_labels() );
+ bool roles = f_bound_prune && f_cb_roles && ( ! has_labels() );
+ if( ( ! ( lag || roles ) ) || ( T == 0 ) )
+  return;
+
+ if( lag ) {
+  using steady = std::chrono::steady_clock;
+  const auto tl = logging() ? steady::now() : steady::time_point();
+  // the multipliers of the last run, or 0 if the horizon or the quadratic
+  // term have changed since
+  if( ( f_mu.u.size() != T + 1 ) || ( f_mu_quad != quad_term ) ) {
+   f_mu.u.assign( T + 1 , 0 );
+   f_mu.d.assign( T + 1 , 0 );
+   }
+  f_mu_quad = quad_term;
+  LagCtg c;
+  const auto oracle = [ & ]( const LagMin & m ,
+                             std::vector< LagRun > & runs ) {
+   lag_ctg( m , c , &runs );
+   return( c.root );
+   };
+  LagMin best;
+  lag_adagrad( f_mu , f_lag_steps , false , sigma , oracle , best );
+  lag_ctg( best , f_lag_ctg );
+  f_lag_lin.assign( T , 0 );
+  bool zero = true;
+  for( Index t = 0 ; t + 1 < T ; ++t ) {
+   f_lag_lin[ t ] = f_mu.d[ t + 1 ] - f_mu.u[ t + 1 ];
+   zero = zero && ( f_mu.u[ t + 1 ] == 0 ) && ( f_mu.d[ t + 1 ] == 0 );
+   }
+  f_lag_tol = 3 * f_lag_ctg.eta * double( T + 1 ) + f_ctg_eps;
+  if( zero )     // the bound at 0 is this one
+   roles = false;
+  if( logging() )
+   f_bnd_ltime = std::chrono::duration< double >( steady::now() -
+                                                  tl ).count();
+  }
+
+ if( roles ) {
+  const LagMu z0{ std::vector< double >( T + 1 , 0 ) ,
+                  std::vector< double >( T + 1 , 0 ) };
+  LagMin m0;
+  lag_minima( z0 , false , sigma , m0 );
+  lag_ctg( m0 , f_lag_ctg0 );
+  f_lag_tol0 = 3 * f_lag_ctg0.eta * double( T + 1 ) + f_ctg_eps;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool ThermalUnitExtDPSolver::lag_bound( Index t , Index tau , const PQFun & F ,
+                                        const OnSlot & m , double lev ) const
+{
+ // the least of the run that goes on at t + 1, with the term of the row
+ // t + 1 in p_t, and of the shut-down at t + 1, past the minimum up time
+ const Index mut = std::max( min_up_time , Index( 1 ) );
+ const auto drop = [ & ]( const LagCtg & c , double lin , double tol ) {
+  double b = TUEDPINF;
+  const double go = lag_continue( c , t , tau );
+  if( go < TUEDPINF )
+   b = ( lin != 0 ? min_lin( F , lin ) : m.min_val ) + go;
+  if( ( tau >= mut ) && ( c.S[ t ] < TUEDPINF ) )
+   b = std::min( b , m.min_val + c.S[ t ] );
+  // with no completion in the relaxation the state is kept: the boxes of
+  // the roles are those of the relaxation, which a rounding may make empty
+  return( ( b < TUEDPINF ) && ( b - tol > lev ) );
+  };
+ if( ( ! f_lag_ctg.A.empty() ) && drop( f_lag_ctg , f_lag_lin[ t ] ,
+                                        f_lag_tol ) )
+  return( true );
+ return( ( ! f_lag_ctg0.A.empty() ) && drop( f_lag_ctg0 , 0 , f_lag_tol0 ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 /*------------------------- CORE DP ----------------------------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -407,6 +509,9 @@ void ThermalUnitExtDPSolver::run_DP( void )
  f_stats.sigma = dom_slack();
  f_majorized = f_cut_off = f_est_failed = false;
  f_maj_gain = 0;
+ f_bnd_time = f_bnd_wtime = f_bnd_ltime = 0;
+ f_lag_ctg.A.clear();
+ f_lag_ctg0.A.clear();
  if( time_horizon == 0 ) {
   f_best_cost = 0;
   stage = dp_OK;
@@ -574,8 +679,19 @@ void ThermalUnitExtDPSolver::run_DP( void )
   return( 1e-9 * ( 1 + std::abs( u ) + sigma ) );
   };
  // the cost-to-go of build_ramp_ctg(), computed at the first instant with
- // more than 4 on-states to bound (none of the intervals for the tent of the
- // reserve band, which would cost more than the states they remove)
+ // more than intWCtgMinStates on-states to bound, with the intervals for
+ // the tent of the reserve band of intWCtgIntervals: by default none, as
+ // with K < 0, and below -1 no cost-to-go at all
+ const bool wtent = ( f_wctg_intervals < 0 ) ||
+                    ( ( f_wctg_intervals == 0 ) && ( n < 128 ) );
+ const int wctg_K = wtent ? 0 : ( f_wctg_intervals > 0 ? f_wctg_intervals
+                                                       : int( n / 8 ) );
+ // the times of the bounds, of the cost-to-go and of the ascent are taken
+ // only for the log
+ using steady = std::chrono::steady_clock;
+ const auto since = []( steady::time_point t0 ) {
+  return( std::chrono::duration< double >( steady::now() - t0 ).count() );
+  };
  f_wctg.clear();
  f_lwctg.clear();
  f_lwidx.clear();
@@ -636,21 +752,24 @@ void ThermalUnitExtDPSolver::run_DP( void )
  // completion_bound() that depends on the run-length, exceeds f_ub, up to a
  // relative tolerance, and those for which F + W^on_t does; the domain of
  // the others is cut to the sublevel set of F + W^on_t, an interval
- const auto bound = [ & ]( Index t , std::vector< PQFun > & v_F ,
-                           std::vector< Index > & v_tau ,
-                           std::vector< OnSlot > & v_on ,
-                           std::vector< OnLink > & v_link ) {
+ const auto bound_states = [ & ]( Index t , std::vector< PQFun > & v_F ,
+                                  std::vector< Index > & v_tau ,
+                                  std::vector< OnSlot > & v_on ,
+                                  std::vector< OnLink > & v_link ) {
   if( ! f_bound_prune ) return;
   // the cost-to-go, from t on only, where it is read, each start-up paying
   // the tier of its off layer, and the one per label, which keeps the rules
   // [see intWCtg]; from 0, before an incumbent exists, for the schedule of
   // rollout(), which may give the first one
-  if( ( ! w_ready ) && ( f_wctg_mode > 0 ) &&
+  if( ( ! w_ready ) && ( f_wctg_mode > 0 ) && ( f_wctg_intervals >= -1 ) &&
       ( roll || ( f_ub < TUEDPINF ) ) &&
       ( v_F.size() > std::size_t( std::max( f_wctg_min , 0 ) ) ) ) {
-   build_ramp_ctg( 0 , false , roll ? 0 : t , true );
+   const auto tw = logging() ? steady::now() : steady::time_point();
+   build_ramp_ctg( wctg_K , false , roll ? 0 : t , true );
    if( has_labels() && ( f_wctg_mode > 1 ) )
-    build_ramp_ctg( 0 , true , roll ? 0 : t , true );
+    build_ramp_ctg( wctg_K , true , roll ? 0 : t , true );
+   if( logging() )
+    f_bnd_wtime += since( tw );
    w_ready = true;
    if( roll )
     rollout_ub();
@@ -659,6 +778,7 @@ void ThermalUnitExtDPSolver::run_DP( void )
   if( ub >= TUEDPINF ) return;
   if( ( ! cb_ready ) && ( v_F.size() > completion_bound_after() ) ) {
    prepare_completion_bound( eff_disc , reactive_delta );
+   prepare_lag_bound( sigma );
    cb_ready = true;
    }
   const double lev = ub + ub_tol( ub ) - f_lbsuf[ t ];
@@ -668,6 +788,8 @@ void ThermalUnitExtDPSolver::run_DP( void )
   const double wlev = ulev + f_wctg_eps;
   const bool lw = has_labels() && ( ! f_lwidx.empty() ) && ( t + 1 < n );
   const double lwlev = ulev + f_lwctg_eps;
+  const bool lb = cb_ready && ( t + 1 < n ) &&
+                  ( ( ! f_lag_ctg.A.empty() ) || ( ! f_lag_ctg0.A.empty() ) );
   for( std::size_t i = 0 ; i < v_F.size() ; ++i ) {
    bool drop = ( v_on[ i ].min_val > lev ) ||
                ( cb_ready &&
@@ -705,6 +827,10 @@ void ThermalUnitExtDPSolver::run_DP( void )
       ++f_stats.trimmed;
       }
     }
+   // the Lagrangian bounds [see intBoundLag and intCBRoles]
+   if( ( ! drop ) && lb &&
+       lag_bound( t , v_tau[ i ] , v_F[ i ] , v_on[ i ] , ulev ) )
+    drop = true;
    if( drop ) {
     ++f_stats.bounded;
     ++f_stats.bounded_at[ t ];
@@ -723,6 +849,18 @@ void ThermalUnitExtDPSolver::run_DP( void )
   v_tau .resize( out );
   v_on  .resize( out );
   v_link.resize( out );
+  };
+ const auto bound = [ & ]( Index t , std::vector< PQFun > & v_F ,
+                           std::vector< Index > & v_tau ,
+                           std::vector< OnSlot > & v_on ,
+                           std::vector< OnLink > & v_link ) {
+  if( ! logging() ) {
+   bound_states( t , v_F , v_tau , v_on , v_link );
+   return;
+   }
+  const auto tb = steady::now();
+  bound_states( t , v_F , v_tau , v_on , v_link );
+  f_bnd_time += since( tb );
   };
 
  // domination pruning (RRF+ of Wuijts et al. 2021, Prop. 6.1, extended to

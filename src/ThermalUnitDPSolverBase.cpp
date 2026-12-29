@@ -698,6 +698,425 @@ double ThermalUnitDPSolverBase::min_lin( const PQFun & F , double lin )
 
 /*--------------------------------------------------------------------------*/
 
+void ThermalUnitDPSolverBase::lag_adagrad( LagMu & mu , int steps ,
+                                           bool moves , double sigma ,
+                                           const LagOracle & oracle ,
+                                           LagMin & best_min ) const
+{
+ const Index T = time_horizon;
+ const auto nonzero = []( const LagMu & m ) {
+  for( std::size_t t = 0 ; t < m.u.size() ; ++t )
+   if( ( m.u[ t ] != 0 ) || ( m.d[ t ] != 0 ) )
+    return( true );
+  return( false );
+  };
+
+ // the minima at 0, which those at mu copy where the rows are not touched
+ LagMin zero;
+ {
+  const LagMu z0{ std::vector< double >( T + 1 , 0 ) ,
+                  std::vector< double >( T + 1 , 0 ) };
+  lag_minima( z0 , moves , sigma , zero );
+  }
+
+ // the supergradient is the vector of the rows at the minimisers by
+ // instant along the on-runs of the oracle; the best multipliers are kept
+ constexpr double step = 1;
+ LagMu cur_mu = mu , best_mu = mu;
+ double best = - TUEDPINF;
+ std::vector< double > G( 2 * ( T + 1 ) , 1e-12 ) , gu , gd;
+ std::vector< LagRun > runs;
+ LagMin cur;
+ for( int it = 0 ; ; ++it ) {
+  if( nonzero( cur_mu ) )
+   lag_minima( cur_mu , moves , sigma , cur , &zero );
+  else
+   cur = zero;
+  runs.clear();
+  const double val = oracle( cur , runs );
+  if( val > best ) {
+   best = val;
+   best_mu = cur_mu;
+   best_min = cur;
+   }
+  if( ( it >= steps ) || ( ! ( val < TUEDPINF ) ) )
+   break;
+
+  gu.assign( T + 1 , 0 );
+  gd.assign( T + 1 , 0 );
+  for( const auto & rn : runs ) {
+   const Index h = rn.h , k = rn.k;
+   if( k <= h )
+    continue;
+   const Index last = k - 1;
+   const bool alone = ( last == h ) && rn.stop;
+   double pp = 0;
+   for( Index t = h ; t <= last ; ++t ) {
+    double p , r;
+    if( t == h ) {
+     if( rn.init ) {
+      p = alone ? cur.pis : cur.pi;
+      r = alone ? cur.ris : cur.ri;
+      }
+     else {
+      p = cur.p[ alone ? 3 : 1 ][ t ];
+      r = cur.r[ alone ? 3 : 1 ][ t ];
+      }
+     }
+    else {
+     const int role = ( ( t == last ) && rn.stop ) ? 2 : 0;
+     p = cur.p[ role ][ t ];
+     r = cur.r[ role ][ t ];
+     gu[ t ] += r + p - pp - delta_ramp_up[ t ];
+     gd[ t ] += r - p + pp - delta_ramp_down[ t ];
+     }
+    pp = p;
+    }
+   }
+  double nrm = 0;
+  for( Index t = 1 ; t < T ; ++t )
+   nrm += gu[ t ] * gu[ t ] + gd[ t ] * gd[ t ];
+  if( nrm <= 1e-18 )
+   break;
+  for( Index t = 1 ; t < T ; ++t ) {
+   G[ t ] += gu[ t ] * gu[ t ];
+   G[ T + 1 + t ] += gd[ t ] * gd[ t ];
+   cur_mu.u[ t ] = std::max( 0.0 , cur_mu.u[ t ] + step * gu[ t ] /
+                                                    std::sqrt( G[ t ] ) );
+   cur_mu.d[ t ] = std::max( 0.0 , cur_mu.d[ t ] + step * gd[ t ] /
+                                     std::sqrt( G[ T + 1 + t ] ) );
+   }
+  }
+ mu = std::move( best_mu );
+
+ }  // end( ThermalUnitDPSolverBase::lag_adagrad )
+
+/*--------------------------------------------------------------------------*/
+
+void ThermalUnitDPSolverBase::lag_ctg( const LagMin & m , LagCtg & out ,
+                                       std::vector< LagRun > * runs ) const
+{
+ const Index T = time_horizon;
+ const Index mut = std::max( min_up_time , Index( 1 ) );
+ const Index mdt = std::max( min_down_time , Index( 1 ) );
+ const Index Lr = std::max( Index( su_layer_cost.size() ) , Index( 1 ) );
+ constexpr double INF = TUEDPINF;
+ out.eta = m.eta;
+ out.root = 0;
+ out.A.assign( T , INF );
+ out.S.assign( T , INF );
+ out.ps.assign( T + 1 , 0 );
+ out.pinf.assign( T + 1 , 0 );
+ if( runs )
+  runs->clear();
+ if( T == 0 )
+  return;
+
+ const auto fixed_on = [ & ]( Index s ) {
+  return( f_has_fixings && ( nxt_on[ s ] == s ) );
+  };
+ const auto fixed_off = [ & ]( Index s ) {
+  return( f_has_fixings && ( nxt_off[ s ] == s ) );
+  };
+ // no instant of [ a , b ] is fixed on
+ const auto free_off = [ & ]( Index a , Index b ) {
+  return( ( ! f_has_fixings ) || ( a > b ) || ( nxt_on[ a ] > b ) );
+  };
+ // the cost of being on at s in the role r (inside, start, stop, both)
+ const auto qr = [ & ]( int r , Index s ) {
+  if( fixed_off( s ) || ( ! ( m.q[ r ][ s ] < INF ) ) )
+   return( INF );
+  return( m.q[ r ][ s ] + const_term[ s ] + reactive_delta[ s ] );
+  };
+ const auto sum2 = []( double a , double b ) {
+  return( ( a < INF ) && ( b < INF ) ? a + b : INF );
+  };
+ for( Index s = 0 ; s < T ; ++s ) {
+  const double q = qr( 0 , s );
+  const bool fin = q < INF;
+  out.ps[ s + 1 ] = out.ps[ s ] + ( fin ? q : 0 );
+  out.pinf[ s + 1 ] = out.pinf[ s ] + ( fin ? 0 : 1 );
+  }
+ // the instants a , ... , b inside a run, 0 if a > b
+ const auto inside = [ & ]( Index a , Index b ) {
+  if( a > b )
+   return( 0.0 );
+  if( out.pinf[ b + 1 ] > out.pinf[ a ] )
+   return( INF );
+  return( out.ps[ b + 1 ] - out.ps[ a ] );
+  };
+
+ // O[ k Lr + l ]: off at k in the layer l, i.e., off since tau^- + l
+ // instants, ready to start up at k + 1, paying the tier of the layer;
+ // the choices for the schedule of the root: whether A[ s ] ends the run
+ // at s, O starts up at k + 1, and a run of one instant ends at once
+ std::vector< double > O( T * Lr , 0.0 );
+ std::vector< char > a_stop( T , 0 ) , o_start( T * Lr , 0 ) , s_one( T , 0 );
+ auto & A = out.A;
+ auto & S = out.S;
+ // a run that starts up at j: its instants and those after it, the
+ // start-up cost and the tier left out
+ const auto start = [ & ]( Index j , char * one ) {
+  if( one )
+   *one = 0;
+  if( j == T - 1 )
+   return( qr( 1 , j ) );
+  if( mut == 1 ) {
+   const double st = sum2( qr( 3 , j ) , S[ j ] );
+   const double go = sum2( qr( 1 , j ) , A[ j + 1 ] );
+   if( st < go ) {
+    if( one )
+     *one = 1;
+    return( st );
+    }
+   return( go );
+   }
+  const Index e = std::min( j + mut - 1 , T - 1 );
+  return( sum2( sum2( qr( 1 , j ) , inside( j + 1 , e - 1 ) ) , A[ e ] ) );
+  };
+ for( Index k = T ; k-- > 0 ; ) {
+  // shut down at k + 1, off at k + 1 , ... , k + mdt
+  if( ( k + 1 < T ) && free_off( k + 1 , std::min( k + mdt , T - 1 ) ) )
+   S[ k ] = ( shutdown_costs.empty() ? 0.0 : shutdown_costs[ k + 1 ] ) +
+            ( k + mdt <= T - 1 ? O[ ( k + mdt ) * Lr ] : 0.0 );
+  // on at k, not the first instant of the run: stay on, or end at k
+  if( k == T - 1 )
+   A[ k ] = qr( 0 , k );
+  else {
+   const double go = sum2( qr( 0 , k ) , A[ k + 1 ] );
+   const double st = sum2( qr( 2 , k ) , S[ k ] );
+   A[ k ] = std::min( go , st );
+   a_stop[ k ] = st < go;
+   }
+  // off at k: stay off at k + 1, or start up at k + 1
+  if( k + 1 < T ) {
+   const double su = sum2( start( k + 1 , &s_one[ k + 1 ] ) ,
+                           startup_costs.empty() ? 0.0
+                                                 : startup_costs[ k + 1 ] );
+   for( Index l = 0 ; l < Lr ; ++l ) {
+    const double stay = fixed_on( k + 1 ) ? INF
+                        : O[ ( k + 1 ) * Lr + std::min( l + 1 , Lr - 1 ) ];
+    const double go = sum2( su , su_layer_cost.empty() ? 0.0
+                                                       : su_layer_cost[ l ] );
+    O[ k * Lr + l ] = std::min( stay , go );
+    o_start[ k * Lr + l ] = go < stay;
+    }
+   }
+  }
+ // the start-up at 0 is not read by the loop above
+ char one0 = 0;
+ const double start0 = start( 0 , &one0 );
+
+ // off at k0 with an off run of len instants by then
+ const auto off_from = [ & ]( Index k0 , Index len , Index & k1 ,
+                              Index & l1 ) {
+  if( len >= mdt ) {
+   k1 = k0;
+   l1 = std::min( len - mdt , Lr - 1 );
+   return( O[ k1 * Lr + l1 ] );
+   }
+  k1 = k0 + mdt - len;
+  l1 = 0;
+  if( ! free_off( k0 + 1 , std::min( k1 , T - 1 ) ) )
+   return( INF );
+  return( k1 <= T - 1 ? O[ k1 * Lr ] : 0.0 );
+  };
+
+ // the root, from the initial state [see ThermalUnitExtDPSolver::run_DP()]:
+ // a unit on before the horizon stays on at 0 until its run reaches the
+ // minimum up time, or shuts down at 0; one off may start up at 0 if it has
+ // been off for at least the minimum down time, or stay off
+ enum { eNone , eOnInit , eOffAt0 , eStart0 , eOff0 } kind = eNone;
+ double root = INF;
+ Index mi = 0;        // the instant from which the initial run may end
+ bool init_stop = false;
+ Index ok1 = 0 , ol1 = 0;
+ if( init_up_down_time > 0 ) {
+  const Index tau0 = Index( init_up_down_time + 1 );
+  if( ! fixed_off( 0 ) ) {
+   double v = INF;
+   const double fc0 = const_term[ 0 ] + reactive_delta[ 0 ];
+   const double qi = m.qi < INF ? m.qi + fc0 : INF;
+   const double qis = m.qis < INF ? m.qis + fc0 : INF;
+   mi = tau0 >= mut ? 0 : std::min( mut - tau0 , T - 1 );
+   if( T == 1 )
+    v = qi;
+   else
+    if( mi == 0 ) {
+     const double go = sum2( qi , A[ 1 ] );
+     const double st = sum2( qis , S[ 0 ] );
+     v = std::min( go , st );
+     init_stop = st < go;
+     }
+    else
+     v = sum2( sum2( qi , inside( 1 , mi - 1 ) ) , A[ mi ] );
+   if( v < root ) {
+    root = v;
+    kind = eOnInit;
+    }
+   }
+  const bool su_prog = has_ramp_up &&
+                       ( initial_power < min_power[ 0 ] - 1e-9 );
+  const bool sd_prog = ( ! bound_down.empty() ) &&
+                       ( initial_power > bound_down[ 0 ] + 1e-9 );
+  if( ( Index( init_up_down_time ) >= min_up_time ) && ( ! su_prog ) &&
+      ( ! sd_prog ) && ( ! fixed_on( 0 ) ) ) {
+   Index k1 , l1;
+   const double v = sum2( shutdown_costs.empty() ? 0.0 : shutdown_costs[ 0 ] ,
+                          off_from( 0 , 1 , k1 , l1 ) );
+   if( v < root ) {
+    root = v;
+    kind = eOffAt0;
+    ok1 = k1;
+    ol1 = l1;
+    }
+   }
+  }
+ else {
+  const Index d = Index( - init_up_down_time );
+  if( ( d >= mdt ) && ( ! fixed_off( 0 ) ) ) {
+   const double v = sum2( sum2( start0 , startup_costs.empty()
+                                         ? 0.0 : startup_costs[ 0 ] ) ,
+                          su_tier( d ) );
+   if( v < root ) {
+    root = v;
+    kind = eStart0;
+    }
+   }
+  if( ! fixed_on( 0 ) ) {
+   Index k1 , l1;
+   const double v = off_from( 0 , d + 1 , k1 , l1 );
+   if( v < root ) {
+    root = v;
+    kind = eOff0;
+    ok1 = k1;
+    ol1 = l1;
+    }
+   }
+  }
+ out.root = root;
+ if( ( ! runs ) || ( ! ( root < INF ) ) )
+  return;
+
+ // the schedule of the root, forward by the choices: a run on from s, not
+ // its first instant, ends where A ends it; then off, ready at s + mdt;
+ // off and ready at k, it starts up where O does
+ auto & rv = *runs;
+ Index k = 0 , l = 0;
+ bool off = false;    // off and ready at k in the layer l
+ bool done = false;
+ const auto run_on = [ & ]( Index h , Index s , bool init ) {
+  while( ( s < T - 1 ) && ( ! a_stop[ s ] ) )
+   ++s;
+  if( s == T - 1 ) {
+   rv.push_back( { h , T , init , false } );
+   done = true;
+   return;
+   }
+  rv.push_back( { h , s + 1 , init , true } );
+  if( s + mdt > T - 1 ) {
+   done = true;
+   return;
+   }
+  k = s + mdt;
+  l = 0;
+  off = true;
+  };
+ const auto run_start = [ & ]( Index j , char one ) {
+  if( j == T - 1 ) {
+   rv.push_back( { j , T , false , false } );
+   done = true;
+   return;
+   }
+  if( mut == 1 ) {
+   if( one ) {
+    rv.push_back( { j , j + 1 , false , true } );
+    if( j + mdt > T - 1 ) {
+     done = true;
+     return;
+     }
+    k = j + mdt;
+    l = 0;
+    off = true;
+    return;
+    }
+   run_on( j , j + 1 , false );
+   return;
+   }
+  run_on( j , std::min( j + mut - 1 , T - 1 ) , false );
+  };
+ switch( kind ) {
+  case( eOnInit ):
+   if( T == 1 ) {
+    rv.push_back( { 0 , 1 , true , false } );
+    done = true;
+    }
+   else
+    if( ( mi == 0 ) && init_stop ) {
+     rv.push_back( { 0 , 1 , true , true } );
+     if( mdt > T - 1 )
+      done = true;
+     else {
+      k = mdt;
+      l = 0;
+      off = true;
+      }
+     }
+    else
+     run_on( 0 , mi == 0 ? 1 : mi , true );
+   break;
+  case( eStart0 ):
+   run_start( 0 , one0 );
+   break;
+  case( eOffAt0 ):
+  case( eOff0 ):
+   if( ok1 > T - 1 )
+    done = true;
+   else {
+    k = ok1;
+    l = ol1;
+    off = true;
+    }
+   break;
+  default:
+   done = true;
+  }
+ while( ( ! done ) && off ) {
+  off = false;
+  while( ( k < T - 1 ) && ( ! o_start[ k * Lr + l ] ) ) {
+   ++k;
+   l = std::min( l + 1 , Lr - 1 );
+   }
+  if( k >= T - 1 )
+   break;
+  run_start( k + 1 , s_one[ k + 1 ] );
+  }
+
+ }  // end( ThermalUnitDPSolverBase::lag_ctg )
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::lag_continue( const LagCtg & c , Index t ,
+                                              Index tau ) const
+{
+ const Index T = time_horizon;
+ if( t + 1 >= T )
+  return( TUEDPINF );
+ const Index mut = std::max( min_up_time , Index( 1 ) );
+ // the run stays on at t + 1 , ... , e - 1, where it reaches the minimum up
+ // time, and may end from e on
+ const Index e = tau >= mut ? t + 1 : std::min( t + mut - tau , T - 1 );
+ if( c.pinf[ e ] > c.pinf[ t + 1 ] )
+  return( TUEDPINF );
+ const double a = c.A[ e ];
+ if( ! ( a < TUEDPINF ) )
+  return( TUEDPINF );
+ return( c.ps[ e ] - c.ps[ t + 1 ] + a );
+
+ }  // end( ThermalUnitDPSolverBase::lag_continue )
+
+/*--------------------------------------------------------------------------*/
+
 void ThermalUnitDPSolverBase::force_on_fixed_to_maximum( void )
 {
  if( ! fixed_to_max )

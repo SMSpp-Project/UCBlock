@@ -1974,97 +1974,26 @@ void ThermalUnitDPSolver::lag_ascent( void )
   f_mu.d.assign( T + 1 , 0 );
   }
  f_mu_quad = quad_term;
- const auto nonzero = []( const LagMu & mu ) {
-  for( std::size_t t = 0 ; t < mu.u.size() ; ++t )
-   if( ( mu.u[ t ] != 0 ) || ( mu.d[ t ] != 0 ) )
-    return( true );
-  return( false );
-  };
 
- // the minima at 0, which those at mu copy where the rows are not touched
- LagMin zero;
- {
-  const LagMu z0{ std::vector< double >( T + 1 , 0 ) ,
-                  std::vector< double >( T + 1 , 0 ) };
-  lag_minima( z0 , f_labelled , f_bscale , zero );
-  }
-
- // the projected supergradient ascent of AdaGrad on the bound of s with
- // the arcs of the bound of the run alone, whose supergradient is the
- // vector of the rows at the minimisers by instant of the runs of its
- // shortest path; the best multipliers are kept
- constexpr double step = 1;
- LagMu mu = f_mu , best_mu = f_mu;
- double best = - TUDPINF;
- std::vector< double > G( 2 * ( T + 1 ) , 1e-12 ) , gu , gd , dv;
+ // the ascent of the Base on the bound of s with the arcs of the bound of
+ // the run alone, whose on-runs are those of its shortest path
+ std::vector< double > dv;
  std::vector< const node * > nx;
- LagMin cur;
- for( int it = 0 ; ; ++it ) {
-  if( nonzero( mu ) )
-   lag_minima( mu , f_labelled , f_bscale , cur , &zero );
-  else
-   cur = zero;
+ const auto oracle = [ & ]( const LagMin & cur ,
+                            std::vector< LagRun > & runs ) {
   lag_dist( cur , dv , nx );
-  const double val = dv[ 0 ];
-  if( val > best ) {
-   best = val;
-   best_mu = mu;
-   f_lag = cur;
-   }
-  if( ( it >= f_lag_steps ) || ( ! ( val < TUDPINF ) ) )
-   break;
-
-  gu.assign( T + 1 , 0 );
-  gd.assign( T + 1 , 0 );
   for( const node * v = v_topo[ 0 ] ; v && ( v != &f_end ) ; ) {
    const node * w = nx[ v->topo ];
    if( ! w )
     break;
    const Index h = h_of_node( v ) , k = h_of_node( w );
-   if( v->on && ( k > h ) ) {
-    const bool init = ( v == &f_start ) , stop = ( w != &f_end );
-    const Index last = k - 1;
-    const bool alone = ( last == h ) && stop;
-    double pp = 0;
-    for( Index t = h ; t <= last ; ++t ) {
-     double p , r;
-     if( t == h ) {
-      if( init ) {
-       p = alone ? cur.pis : cur.pi;
-       r = alone ? cur.ris : cur.ri;
-       }
-      else {
-       p = cur.p[ alone ? 3 : 1 ][ t ];
-       r = cur.r[ alone ? 3 : 1 ][ t ];
-       }
-      }
-     else {
-      const int role = ( ( t == last ) && stop ) ? 2 : 0;
-      p = cur.p[ role ][ t ];
-      r = cur.r[ role ][ t ];
-      gu[ t ] += r + p - pp - delta_ramp_up[ t ];
-      gd[ t ] += r - p + pp - delta_ramp_down[ t ];
-      }
-     pp = p;
-     }
-    }
+   if( v->on && ( k > h ) )
+    runs.push_back( { h , k , v == &f_start , w != &f_end } );
    v = w;
    }
-  double nrm = 0;
-  for( Index t = 1 ; t < T ; ++t )
-   nrm += gu[ t ] * gu[ t ] + gd[ t ] * gd[ t ];
-  if( nrm <= 1e-18 )
-   break;
-  for( Index t = 1 ; t < T ; ++t ) {
-   G[ t ] += gu[ t ] * gu[ t ];
-   G[ T + 1 + t ] += gd[ t ] * gd[ t ];
-   mu.u[ t ] = std::max( 0.0 , mu.u[ t ] + step * gu[ t ] /
-                                            std::sqrt( G[ t ] ) );
-   mu.d[ t ] = std::max( 0.0 , mu.d[ t ] + step * gd[ t ] /
-                                            std::sqrt( G[ T + 1 + t ] ) );
-   }
-  }
- f_mu = std::move( best_mu );
+  return( dv[ 0 ] );
+  };
+ lag_adagrad( f_mu , f_lag_steps , f_labelled , f_bscale , oracle , f_lag );
 
  }  // end( ThermalUnitDPSolver::lag_ascent )
 

@@ -9,7 +9,11 @@
 # has 64 intervals of the band of the reserves or the fixed tent at every
 # horizon, and with the batch A* with the multipliers of the rows of the
 # band and of the ramps in its bounds, also with the 64 intervals, and
-# with no W, also with the multipliers [see TUDPCfg-*.txt]
+# with no W, also with the multipliers [see TUDPCfg-*.txt]; then the
+# run-length one with 64 intervals of the band in its W, with the
+# intervals by the rule of the base one, with the multipliers in the bound
+# of its states, also with no W, and with the bound of the completion by
+# the roles of the instants [see TUEDPCfg-*.txt]
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -18,7 +22,7 @@ BlockSolverConfig     # exact type of the Configuration object
 
 1  # the BlockSolverConfig is a "differential" one
 
-15  # number of (the names of) Solver in this BlockSolverConfig
+20  # number of (the names of) Solver in this BlockSolverConfig
 
 # now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
 ThermalUnitDPSolver    # name of 1st Solver
@@ -36,8 +40,13 @@ ThermalUnitDPSolver    # name of 12th Solver
 ThermalUnitDPSolver    # name of 13th Solver
 ThermalUnitDPSolver    # name of 14th Solver
 ThermalUnitDPSolver    # name of 15th Solver
+ThermalUnitExtDPSolver # name of 16th Solver
+ThermalUnitExtDPSolver # name of 17th Solver
+ThermalUnitExtDPSolver # name of 18th Solver
+ThermalUnitExtDPSolver # name of 19th Solver
+ThermalUnitExtDPSolver # name of 20th Solver
 
-15  # number of ComputeConfig in this BlockSolverConfig
+20  # number of ComputeConfig in this BlockSolverConfig
 
 # now all the ComputeConfig
 # 1st ComputeConfig, none: the defaults, the full pass - - - - - - - - - - -
@@ -85,6 +94,24 @@ ThermalUnitDPSolver    # name of 15th Solver
 
 # 15th ComputeConfig, the same with the multipliers in its bounds - - - - -
 *TUDPCfg-lag-nowctg.txt
+
+# 16th ComputeConfig, the run-length one with 64 intervals of the band in
+# W - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+*TUEDPCfg-wctg64.txt
+
+# 17th ComputeConfig, the same with the intervals by the rule of the base
+# one - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+*TUEDPCfg-wctg0rule.txt
+
+# 18th ComputeConfig, the run-length one with the multipliers in its
+# bound - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+*TUEDPCfg-lag.txt
+
+# 19th ComputeConfig, the same with no W - - - - - - - - - - - - - - - - - -
+*TUEDPCfg-lag-nowctg.txt
+
+# 20th ComputeConfig, the run-length one with the bound by the roles - - - -
+*TUEDPCfg-roles.txt
 
 # end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
 

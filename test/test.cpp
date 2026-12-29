@@ -20908,7 +20908,9 @@ static void test_nuclear_base_DP( void )
     { "intWCtg" , 1 } , { "intWCtgMinStates" , 4 } ,
     { "intCBMinStates" , 0 } , { "intTrimDomination" , 0 } ,
     { "intBoundPrune" , 1 } , { "intDomination" , 1 } ,
-    { "intUseCutOff" , 0 } , { "intUseEstimate" , 0 } };
+    { "intUseCutOff" , 0 } , { "intUseEstimate" , 0 } ,
+    { "intWCtgIntervals" , -1 } , { "intBoundLag" , 0 } ,
+    { "intCBRoles" , 0 } };
    for( const auto & [ name , dflt ] : xp ) {
     const auto k = ext->int_par_str2idx( name );
     check( ( k != Inf< Solver::idx_type >() ) &&
@@ -20924,6 +20926,21 @@ static void test_nuclear_base_DP( void )
     check( ext->get_int_par( k ) == 1 - dflt ,
            "ext DP: " + name + " is not read back" );
     ext->set_par( k , dflt );
+    }
+   // the steps of the ascent, which are not negative
+   {
+    const auto k = ext->int_par_str2idx( "intBoundLagSteps" );
+    check( ( k != Inf< Solver::idx_type >() ) &&
+           ( ext->int_par_idx2str( k ) == "intBoundLagSteps" ) &&
+           ( ext->get_dflt_int_par( k ) == 10 ) &&
+           ( ext->get_int_par( k ) == 10 ) ,
+           "ext DP: intBoundLagSteps is not 10 by default" );
+    if( k != Inf< Solver::idx_type >() ) {
+     ext->set_par( k , -3 );
+     check( ext->get_int_par( k ) == 0 ,
+            "ext DP: intBoundLagSteps is not 0 when set below 0" );
+     ext->set_par( k , 10 );
+     }
     }
    check( slv->get_int_par( Solver::intMaxThread ) == 1 ,
           "base DP: intMaxThread is not 1 (serial) by default" );

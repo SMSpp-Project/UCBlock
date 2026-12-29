@@ -9,6 +9,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ThermalUnitExtDPSolver::intWCtgIntervals` (-1 by default, the fixed
+  tent of the cost-to-go W of today): the intervals of the band of the
+  reserves in W and in the W per label, with the values of
+  `ThermalUnitDPSolver::intWCtgIntervals` (K > 0 K intervals, 0 floor(T/8)
+  of them from T = 128 on and the tent below, a value below -1 no W, as
+  `intWCtg` 0); the value does not change
+
+- `ThermalUnitExtDPSolver::intBoundLag` (0 by default) and
+  `intBoundLagSteps` (10 by default): with `intBoundPrune` 1, on a unit
+  whose states carry no labels, bit 0 or bit 2 also removes a state by the
+  Lagrangian bound of its completion, the multipliers of the rows of the
+  band and of the ramps after the state in the cost: the least of the run
+  that goes on, the minima by role of `LagMin` with the term of the next
+  row in the output of the state, and of its shut-down, with the tolerance
+  3 eta_mu (T + 1) plus the rounding of the bound of the run-length. Bit 1,
+  the W with the multipliers of `ThermalUnitDPSolver`, is ignored. The
+  multipliers are kept from one run to the next until the data are loaded
+  again, the initial state or the fixings change, or the horizon or the
+  quadratic term change, and moved by `intBoundLagSteps` steps of AdaGrad
+  on the root of the relaxation per run; the value does not change
+
+- `ThermalUnitExtDPSolver::intCBRoles` (0 by default): with
+  `intBoundPrune` 1, on a unit whose states carry no labels, a state is
+  also removed by the bound of `intBoundLag` at multipliers 0, which is
+  not smaller than that of `completion_bound()`, each instant costing the
+  least cost of its role in the run; the value does not change
+
+- the line of the log of `ThermalUnitExtDPSolver` gives, with
+  `intBoundPrune` 1, the seconds of the bounding of the states (`bounds
+  time`), of the building of the cost-to-go (`bounds W time`) and, with
+  `intBoundLag`, of the ascent of the multipliers (`bounds LAG time`), as
+  that of `ThermalUnitDPSolver` does
+
+- `ThermalUnitDPSolverBase::lag_adagrad()`, the projected supergradient
+  ascent of AdaGrad of a bound made of the minima of `LagMin`, with the
+  value and the on-runs of a schedule that attains it given by an oracle
+  of the Solver (`LagOracle`, `LagRun`), and `lag_ctg()` with
+  `lag_continue()`, the cost-to-go of the commitment in which an instant
+  on costs the minimum of its role (`LagCtg`)
+
 - `"UCBlock::get_replicate_feasibility_cut"` of the methods factory: the
   coefficient of the copies of a unit in a feasibility cut
 
@@ -609,6 +649,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`DATA_VERSION_<fmt>`] and is downloaded only by the tests that read it
 
 ### Changed
+
+- `ThermalUnitExtDPSolver::intLastAlgParTUEDPS` comes after the four new
+  parameters, `intWCtgIntervals`, `intBoundLag`, `intBoundLagSteps` and
+  `intCBRoles`
+
+- `ThermalUnitDPSolver::lag_ascent()` makes its ascent by
+  `ThermalUnitDPSolverBase::lag_adagrad()`, with the shortest path of its
+  graph as the oracle: the arithmetic, the multipliers and the counters
+  are those of before
 
 - the greedy reserves of `reserve_alloc_band()` are those of the static
   `ThermalUnitDPSolverBase::greedy_reserves()`, with the costs given, which
