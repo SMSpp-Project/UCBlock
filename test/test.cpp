@@ -1270,11 +1270,6 @@ static void test_DP_penalties( void )
 {
  const std::vector< std::string > cfgs = { "" , "TUDPCfg-b1.txt" ,
                                            "TUDPCfg-b2.txt" };
- std::unique_ptr< BlockConfig > zo( dynamic_cast< BlockConfig * >(
-                                     read_test_cfg( "TUBCfg-ZO.txt" ) ) );
- check( zo != nullptr , "penalties: TUBCfg-ZO.txt is not a BlockConfig" );
- if( ! zo )
-  return;
  int compared = 0;
  for( int i = 0 ; i < 160 ; ++i ) {
   const bool design = ( i % 4 ) == 3;
@@ -1286,6 +1281,13 @@ static void test_DP_penalties( void )
    d.tierL = { 1 , 3 };
    d.tierK = { 2 , 5 };
    }
+  // apply() moves the Configuration out of the BlockConfig, which is
+  // hence read for each unit
+  std::unique_ptr< BlockConfig > zo( dynamic_cast< BlockConfig * >(
+                                      read_test_cfg( "TUBCfg-ZO.txt" ) ) );
+  check( zo != nullptr , "penalties: TUBCfg-ZO.txt is not a BlockConfig" );
+  if( ! zo )
+   return;
   auto tub = new_TU( d );
   zo->apply( tub );
   generate_all( tub );
