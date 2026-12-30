@@ -734,14 +734,16 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   *   values;
   * - ThermalUnitDPSolver after a search by bounds (intBoundPrune 1 or 2,
   *   also with intIncumbent, intUseEstimate, intReuse, intBoundLag and any
-  *   intWCtgIntervals): lower bounds, as the economic dispatches of some on
-  *   nodes have not been solved, or have been stopped [see
-  *   EDSolver::set_bound()]; the cost of such an arc is replaced by the
-  *   largest of its bound of the class comment (its fixed part plus
-  *   \f$ \sum_t \underline{c}_t \f$ over its on-run), of the bound
-  *   \f$ \ell_\mu \f$ of the run if bit 0 of intBoundLag has acted, and of
-  *   \f$ h( v ) - h( w ) \f$ of the search, \f$ h \f$ being consistent,
-  *   which carries the bounds of the runs kept by intReuse;
+  *   intWCtgIntervals and intSweepDom): lower bounds, as the economic
+  *   dispatches of some on nodes have not been solved, or have been
+  *   stopped by the budget [see EDSolver::set_bound()] or by the domination
+  *   of intSweepDom before the last instant of the run, an infinite cost
+  *   being then not known rather than infeasible; the cost of such an arc
+  *   is replaced by the largest of its bound of the class comment (its
+  *   fixed part plus \f$ \sum_t \underline{c}_t \f$ over its on-run), of
+  *   the bound \f$ \ell_\mu \f$ of the run if bit 0 of intBoundLag has
+  *   acted, and of \f$ h( v ) - h( w ) \f$ of the search, \f$ h \f$ being
+  *   consistent, which carries the bounds of the runs kept by intReuse;
   *   \f$ \beta( v ) \f$ is raised to \f$ h( v ) \f$ and \f$ z^* \f$ is the
   *   optimal value of the search, hence each \f$ p^s_t \f$ is not above
   *   the true one;

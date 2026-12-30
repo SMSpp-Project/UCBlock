@@ -3037,7 +3037,8 @@ bool ThermalUnitDPSolver::commitment_reduced_costs(
 
  // the cost of an arc: exact after a full pass; after a search by bounds,
  // exact if the economic dispatch of its on node has given it [see
- // make_archive()], otherwise the bound of its run [see run_lb()], or
+ // make_archive()] and not stopped by the domination of intSweepDom,
+ // otherwise the bound of its run [see run_lb()], or
  // h( v ) - h( w ) of the search, h being consistent, if larger
  constexpr double eps = std::numeric_limits< double >::epsilon();
  auto cost = [ & ]( const node & nd , const arc & a ) -> double {
@@ -3046,7 +3047,14 @@ bool ThermalUnitDPSolver::commitment_reduced_costs(
   if( h_of_node( a.tail ) <= nd.h )  // the empty run of the arc ( s , 0 )
    return( a.cost1 );
   const double bk = f_rbud[ nd.topo ];
-  if( ( bk > - TUDPINF ) && ( ( a.cost2 < TUDPINF ) || ( bk == TUDPINF ) ) )
+  // an infinite arc of a node with no budget is infeasible, unless the
+  // domination of intSweepDom has stopped its sweep before the last
+  // instant of its run [see f_rdom]
+  const long kd = nd.topo < f_rdom.size() ? f_rdom[ nd.topo ] : long( T );
+  const long last = ( a.tail == &f_end ) ? long( T ) - 1
+                                         : long( a.tail->h ) - 1;
+  if( ( bk > - TUDPINF ) &&
+      ( ( a.cost2 < TUDPINF ) || ( ( bk == TUDPINF ) && ( last <= kd ) ) ) )
    return( a.cost1 + a.cost2 );
   double l = run_lb( nd , nd.h , *a.tail , a.cost1 , f_run_lag );
   if( ! ( l < TUDPINF ) )

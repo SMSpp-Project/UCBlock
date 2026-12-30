@@ -74,7 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a lower bound on the penalty of the single fixing, exact after a full
   pass (`intBoundPrune` 0), and 0 where nothing is known (a cutoff, labels,
   a lazy path) and for a u_t fixed in the Block; a value that the rules
-  exclude gets +INF. After a search by bounds an arc not priced takes the
+  exclude gets +INF. After a search by bounds an arc not priced, or whose
+  sweep the domination of `intSweepDom` has stopped before its end, takes the
   largest of the bound of its run, its bound of `intBoundLag` and
   h( v ) - h( w ) of the search. The design variable enters as the choice
   between the unit built and not built
