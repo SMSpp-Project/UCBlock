@@ -911,6 +911,45 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    * of the log of a search by bounds then ends with the sweeps stopped by
    * the domination. A change of the value does not ask for the run
    * again. */
+  intEDSublevel ,  ///< the domains of the sweeps cut at the sublevel set
+  /**< 0 (default) none; 1, with intBoundPrune nonzero on a unit with no
+   * labels that has some reserve rewarded, the sweep of an expanded on node
+   * \f$ i \f$ stopped by a budget restricts, after it has read
+   * \f$ \mathrm{ED}( i , k ) \f$ and before the step to \f$ k + 1 \f$,
+   * the domain of \f$ z_{i,k} \f$ to the sublevel set
+   * \f[
+   *   \{ \, p \, : \, z_{i,k}( p ) + W^{on}_k( p ) \leq U + \epsilon -
+   *   \Lambda( i ) - \sum_{ t = i }^{ k } c_t + \epsilon_W \, \}
+   * \f]
+   * of the stop of the sweep by \f$ W^{on}_k \f$ [see intWCtgIntervals],
+   * an interval since the sum is convex, and the same with \f$ W_\mu \f$
+   * of bit 1 of intBoundLag; with no \f$ W \f$ it takes in its place the
+   * bound of the rest of the run that stops the sweep without it, a
+   * constant, as ThermalUnitExtDPSolver cuts the domains of its states.
+   * Only the two ends are cut, where no completion of the power \f$ p \f$
+   * at \f$ k \f$ is within the budget, the costs of the later steps
+   * depending only on \f$ k \f$, on \f$ p \f$ and on the shut-downs that
+   * the minimum up time allows, hence a path whose cost is not above
+   * \f$ U + \epsilon \f$ never goes through a point cut: every arc of
+   * such a path has the cost of the sweep with no cut, and the others, if
+   * finite, at least that, i.e., they cost more than \f$ U + \epsilon
+   * \f$ as those beyond the stop by the budget. The value and the schedule
+   * are then those of intBoundPrune 0, and only the work changes: fewer
+   * pieces for each step, against one minimum of a sum per instant, which
+   * the stop by \f$ W \f$ computes already. A dispatch through a power
+   * \f$ p \f$ cut at \f$ k' \f$ costs at least \f$ z_{i,k'}( p ) \f$
+   * plus the least energy and reserve terms of the instants after
+   * \f$ k' \f$ [see the bounds of the class comment], hence
+   * \f$ \mathrm{ED}( i , k ) \f$ is exact if it is not above the least of
+   * these over the powers and the instants cut before \f$ k \f$: the
+   * arcs of the runs that end at the first \f$ k \f$ where it may not be,
+   * or after it, are not kept as exact by intReuse. The states of
+   * intSweepDom are those cut, which dominate less. The sweep of
+   * a unit with no reserve rewarded, which has no PQFun, is not cut. The
+   * line of the log of a search by bounds gives the pieces per instant of
+   * the sweeps with a PQFun (ED pieces per instant) and, with it, the
+   * instants cut (ED instants cut). A change of the value does not ask for
+   * the run again. */
   intLastAlgParTUDPS ///< 1st allowed new int parameter for derived classes
   };
 
@@ -956,7 +995,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// honored parameters: intMaxThread (workers), intParMinN (threshold),
  /// intBoundPrune (the search by bounds), intUseCutOff, intUseEstimate,
  /// intIncumbent, intReuse, intWCtgIntervals, intBoundLag,
- /// intBoundLagSteps, intSweepDom and intMaxSol [see new_var_solution()]
+ /// intBoundLagSteps, intSweepDom, intEDSublevel and intMaxSol [see
+ /// new_var_solution()]
  void set_par( idx_type par , int value ) override {
   switch( par ) {
    case( intUseCutOff ):
@@ -978,6 +1018,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    case( intBoundLag ): f_bound_lag = value; return;
    case( intBoundLagSteps ): f_lag_steps = std::max( value , 0 ); return;
    case( intSweepDom ): f_sweep_dom = value; return;
+   case( intEDSublevel ): f_ed_sublevel = value; return;
    }
   if( par == intMaxThread ) {
    f_max_thread = value;
@@ -1008,6 +1049,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    case( intBoundLag ): return( f_bound_lag );
    case( intBoundLagSteps ): return( f_lag_steps );
    case( intSweepDom ): return( f_sweep_dom );
+   case( intEDSublevel ): return( f_ed_sublevel );
    }
   if( par == intMaxThread )
    return( f_max_thread );
@@ -1028,7 +1070,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   if( ( par == intBoundPrune ) || ( par == intUseCutOff ) ||
       ( par == intUseEstimate ) || ( par == intIncumbent ) ||
       ( par == intReuse ) || ( par == intWCtgIntervals ) ||
-      ( par == intBoundLag ) || ( par == intSweepDom ) )
+      ( par == intBoundLag ) || ( par == intSweepDom ) ||
+      ( par == intEDSublevel ) )
    return( 0 );
   if( par == intBoundLagSteps )
    return( 10 );
@@ -1056,6 +1099,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    return( intBoundLagSteps );
   if( name == "intSweepDom" )
    return( intSweepDom );
+  if( name == "intEDSublevel" )
+   return( intEDSublevel );
   return( name == "intParMinN" ? intParMinN
                                : Solver::int_par_str2idx( name ) );
   }
@@ -1067,7 +1112,8 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   static const std::string names[] = { "intUseCutOff" , "intUseEstimate" ,
                                        "intIncumbent" , "intReuse" ,
                                        "intWCtgIntervals" , "intBoundLag" ,
-                                       "intBoundLagSteps" , "intSweepDom" };
+                                       "intBoundLagSteps" , "intSweepDom" ,
+                                       "intEDSublevel" };
   if( idx == intBoundPrune )
    return( bname );
   if( ( idx >= intUseCutOff ) && ( idx < intLastAlgParTUDPS ) )
@@ -1296,6 +1342,7 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
    f_last = f_solver->time_horizon ? f_solver->time_horizon - 1 : 0;
    f_keep = false;
    f_dom_stop = f_solver->time_horizon;
+   f_trim_first = f_solver->time_horizon;
    }
 
   /// the next compute_costs() stops after the instant \p k
@@ -1378,6 +1425,12 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
 
   [[nodiscard]] Index dom_stop( void ) const { return( f_dom_stop ); }
 
+  /// the first instant \f$ k \f$ at which the last compute_costs() may
+  /// have found \f$ \mathrm{ED}( h , k ) \f$ above its value, because of
+  /// the domains cut before [see intEDSublevel], \f$ T \f$ if none
+
+  [[nodiscard]] Index trim_first( void ) const { return( f_trim_first ); }
+
   /// the number of instants that the last compute_costs() went through
 
   [[nodiscard]] Index steps( void ) const { return( f_steps ); }
@@ -1416,6 +1469,20 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   /// forgets the errors of add_slack()
   void clear_slack( void ) { f_slack.clear(); }
 
+  /// the steps of the sweeps with a PQFun since clear_pieces(), the pieces
+  /// of \f$ z_{h,k-1} \f$ summed over them and the instants whose domain
+  /// has been cut [see intEDSublevel], for the log
+
+  void pieces( unsigned long & steps , unsigned long & pcs ,
+               unsigned long & cut ) const {
+   steps = f_psteps;
+   pcs = f_pieces;
+   cut = f_ncut;
+   }
+
+  /// forgets the counts of pieces()
+  void clear_pieces( void ) { f_psteps = f_pieces = f_ncut = 0; }
+
 /*--------------------------------------------------------------------------*/
 /*-------------------- PRIVATE FIELDS OF THE CLASS -------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -1450,6 +1517,10 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
   Index f_dom_first{ 0 };             ///< the first shut-down of set_dom()
   Index f_dom_owner{ 0 };             ///< the on node of set_dom()
   Index f_dom_stop{ 0 };              ///< [see dom_stop()]
+  Index f_trim_first{ 0 };            ///< [see trim_first()]
+  unsigned long f_psteps{ 0 };        ///< [see pieces()]
+  unsigned long f_pieces{ 0 };
+  unsigned long f_ncut{ 0 };
   PQFun f_dom_z;                      ///< scratch of dom_step()
 
   /// the test of set_dom() at the instant \p k on \f$ z_{h,k} = \f$ \p z,
@@ -2199,6 +2270,14 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  /// continuation of intBoundLag, those that this run has
  bool ctg_stop( const PQFun & z , Index k , double budget ) const;
 
+ /// ctg_stop(), cutting \p z to the sublevel set of each bound [see
+ /// intEDSublevel], \p g being the bound of the rest of the run of
+ /// EDSolver::set_bound() at \p k and \p gs a scratch; true if the sweep
+ /// stops, otherwise \p cutmin is the least value of \p z on the parts
+ /// cut, \f$ + \infty \f$ if none
+ bool ctg_trim( PQFun & z , Index k , double budget , double g ,
+                PQFun & gs , double & cutmin ) const;
+
  /// the distance to d of the node \p nd with the arcs \f$ \ell_\mu \f$
  /// of \p m alone [see intBoundLag], by topological index, backwards, in
  /// \p dv, and the head of the arc that gives it in \p nx
@@ -2240,6 +2319,17 @@ class ThermalUnitDPSolver : public ThermalUnitDPSolverBase
  void make_archive( void );
 
  int f_sweep_dom{ 0 };  ///< intSweepDom
+ int f_ed_sublevel{ 0 };  ///< intEDSublevel
+ /// for each on node by topological index, the least trim_first() of
+ /// its sweeps in the last search [see make_archive()]
+ std::vector< Index > f_rtrim;
+
+ /// the trim_first() of the last sweep of \p ed, that of the on node
+ /// \p nd, into f_rtrim, if it is kept
+ void note_trim( const EDSolver & ed , const node & nd ) {
+  if( nd.topo < f_rtrim.size() )
+   f_rtrim[ nd.topo ] = std::min( f_rtrim[ nd.topo ] , ed.trim_first() );
+  }
  /// the states of the sweeps of the current search [see intSweepDom]
  DomArchive f_darch;
  /// whether the sweeps of this search are dominated [see intSweepDom]

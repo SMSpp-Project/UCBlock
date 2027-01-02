@@ -506,6 +506,25 @@ int ThermalUnitDPSolver::compute( bool changedvars )
   // for
   if( bounded && f_sweep_dom )
    *f_log << " , sweeps dominated " << f_sdom;
+  // the pieces of the sweeps with a PQFun, and their instants cut [see
+  // intEDSublevel], on a unit with no labels
+  if( bounded && ( ! f_labelled ) && f_ed ) {
+   unsigned long st = 0 , pc = 0 , ct = 0;
+   auto add = [ & ]( const EDSolver & e ) {
+    unsigned long a , b , c;
+    e.pieces( a , b , c );
+    st += a;
+    pc += b;
+    ct += c;
+    };
+   add( *f_ed );
+   for( const auto & e : f_wed )
+    add( *e );
+   if( st )
+    *f_log << " , ED pieces per instant " << double( pc ) / double( st );
+   if( f_ed_sublevel )
+    *f_log << " , ED instants cut " << ct;
+   }
   *f_log << std::endl;
   f_log->precision( prec );
   }
@@ -1527,6 +1546,7 @@ ThermalUnitDPSolver::Index ThermalUnitDPSolver::sweep_node(
                b + f_cf[ h_of_node( &nd ) ] );
  const Index steps = solve_node( ed , nd , cost , count , keep );
  ed.set_bound( nullptr , 0 );
+ note_trim( ed , nd );
  return( steps );
 
  }  // end( ThermalUnitDPSolver::sweep_node )
@@ -1556,6 +1576,7 @@ ThermalUnitDPSolver::Index ThermalUnitDPSolver::dom_sweep(
  set_arc_costs( nd , cost , keep );
  ed.set_dom( nullptr );
  ed.set_bound( nullptr , 0 );
+ note_trim( ed , nd );
  // the arcs that a sweep with no budget finds infinite up to its stop are
  // not feasible, those beyond it are not known [see make_archive()]
  if( ! ( b < TUDPINF ) ) {
@@ -2108,6 +2129,42 @@ bool ThermalUnitDPSolver::ctg_stop( const PQFun & z , Index k ,
 
 /*--------------------------------------------------------------------------*/
 
+bool ThermalUnitDPSolver::ctg_trim( PQFun & z , Index k , double budget ,
+                                    double g , PQFun & gs ,
+                                    double & cutmin ) const
+{
+ // the levels of ctg_stop(), each bound cutting z to its sublevel set; with
+ // no W, the bound g of the rest of the run, a constant
+ cutmin = TUDPINF;
+ const double base = budget - f_cf[ k + 1 ];
+ bool c;
+ double cm;
+ if( ! f_wctg.empty() ) {
+  const double lev = base + f_wctg_eps;
+  if( trim_sublevel( z , f_wctg[ k ] , lev , c , &cm ) > lev )
+   return( true );
+  cutmin = cm;
+  }
+ else {
+  gs.assign( 1 , PieceQuad{ 0 , 0 , g , - TUDPINF , TUDPINF } );
+  if( trim_sublevel( z , gs , budget , c , &cm ) > budget )
+   return( true );
+  cutmin = cm;
+  }
+ if( ! f_wmu.empty() ) {
+  const double lev = base + f_wmu_eps;
+  if( trim_sublevel( z , f_wmu[ k ] , lev , c , &cm ) > lev )
+   return( true );
+  cutmin = std::min( cutmin , cm );
+  }
+ return( f_lag_stop && ( f_lag_gb[ k ] < TUDPINF ) &&
+         ( min_lin( z , f_lag_lin[ k ] ) + f_lag_gb[ k ] >
+           budget + f_lag_tol ) );
+
+ }  // end( ThermalUnitDPSolver::ctg_trim )
+
+/*--------------------------------------------------------------------------*/
+
 void ThermalUnitDPSolver::lag_dist( const LagMin & m ,
                                     std::vector< double > & dv ,
                                     std::vector< const node * > & nx )
@@ -2272,6 +2329,10 @@ void ThermalUnitDPSolver::bound_search( void )
  f_on_exp = f_off_exp = f_bounded = f_reopen = f_ed_steps = 0;
  f_st_built = f_st_kept = f_st_peak = f_ndom = f_selected = f_narcs = 0;
  f_sdom = 0;
+ if( f_ed )
+  f_ed->clear_pieces();
+ for( auto & e : f_wed )
+  e->clear_pieces();
 
  // the bounds U' of the search, on the cost of the path [see the class
  // comment]: dblUpCutOff, the estimate, the schedule of the last run and
@@ -2382,6 +2443,12 @@ void ThermalUnitDPSolver::bound_run( double ub )
  // (with labels, they are made again by the same sweep)
  std::vector< double > budget( NT , -TUDPINF );
  size_eds();
+ // the first instant that the sweeps of each node may have found above
+ // its cost [see make_archive()]
+ if( reusing() && f_ed_sublevel )
+  f_rtrim.assign( NT , T );
+ else
+  f_rtrim.clear();
  auto solve_ed = [ & ]( node & nd , double b ) {
   const Index k = topo( &nd );
   if( budget[ k ] >= b ) {
@@ -2606,11 +2673,14 @@ void ThermalUnitDPSolver::make_archive( void )
   }
 
  // the cost of the power of an arc of an on node expanded in the last
- // search is exact if finite; if not, it is not feasible if the node had
- // no budget, and not known if the budget has stopped it [see
- // EDSolver::set_bound()], or the domination of intSweepDom, i.e., if
- // its run ends after the last instant that a sweep with no budget of the
- // node has computed [see f_rdom]; the arc of an empty run costs 0
+ // search is exact if finite, save if its run ends at or after the first
+ // instant at which a sweep of the node may have found it above its value
+ // [see intEDSublevel], where it is not known; if not finite, it is not
+ // feasible if the node had no budget, and not known if the budget has
+ // stopped it [see EDSolver::set_bound()], or the domination of
+ // intSweepDom, i.e., if its run ends after the last instant that a sweep
+ // with no budget of the node has computed [see f_rdom]; the arc of an
+ // empty run costs 0
  Archive A;
  drift_prices( A.th );
  A.c2.assign( f_aoff[ NT ] , std::numeric_limits< double >::quiet_NaN() );
@@ -2620,12 +2690,14 @@ void ThermalUnitDPSolver::make_archive( void )
    continue;
   const double b = k < f_rbud.size() ? f_rbud[ k ] : - TUDPINF;
   const long kd = k < f_rdom.size() ? f_rdom[ k ] : long( time_horizon );
+  const long kt = k < f_rtrim.size() ? long( f_rtrim[ k ] )
+                                     : long( time_horizon );
   for( std::size_t i = 0 ; i < nd.v_arcs.size() ; ++i ) {
    const arc & a = nd.v_arcs[ i ];
    const bool empty = ( a.tail != &f_end ) && ( a.tail->h <= nd.h );
    const long last = ( a.tail == &f_end ) ? long( time_horizon ) - 1
                                           : long( a.tail->h ) - 1;
-   if( ( ! empty ) && ( ( b == - TUDPINF ) ||
+   if( ( ! empty ) && ( ( b == - TUDPINF ) || ( last >= kt ) ||
                         ( ( ! ( a.cost2 < TUDPINF ) ) &&
                           ( ( b < TUDPINF ) || ( last > kd ) ) ) ) )
     continue;
@@ -3812,9 +3884,38 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   }
 
  // the stop by the cost-to-go of build_ramp_ctg(): no completion of the
- // power p at k costs less than W^on_k( p )
- const auto wstop = [ & ]( const PQFun & zz , Index k ) {
-  return( S->ctg_stop( zz , k , f_bnd_budget ) );
+ // power p at k costs less than W^on_k( p ); with intEDSublevel the domain
+ // of z_{h,k} is also cut to the powers that have one within the budget,
+ // and zmin is then its minimum there. A dispatch through a power cut at k
+ // costs at least its value there plus the least terms of the instants
+ // after k, whence cmin, the least of that value less f_lbp[ k + 1 ] over
+ // the instants cut: ED( h , j ) is exact if not above f_lbp[ j + 1 ] +
+ // cmin, and trim_first() is the first j at which it is not so known
+ const bool sub = S->f_ed_sublevel != 0;
+ const auto & lbp = S->f_lbp;
+ double cmin = TUDPINF;
+ PQFun gs;
+ const auto wstop = [ & ]( PQFun & zz , Index k , double & zmin ) {
+  if( ! sub )
+   return( S->ctg_stop( zz , k , f_bnd_budget ) );
+  double cm;
+  if( S->ctg_trim( zz , k , f_bnd_budget , f_bnd_g[ k ] , gs , cm ) )
+   return( true );
+  if( cm < TUDPINF ) {
+   zmin = S->min_over( zz , zz.front().left , zz.back().right ).first;
+   cmin = std::min( cmin , cm - lbp[ k + 1 ] );
+   ++f_ncut;
+   }
+  return( false );
+  };
+ const auto certify = [ & ]( Index j ) {
+  if( ( cmin < TUDPINF ) && ( f_trim_first > j ) &&
+      ( costs[ j ] < TUDPINF ) ) {
+   const double c = lbp[ j + 1 ] + cmin;
+   const double tol = 1e-9 * ( 1 + std::abs( c ) + std::abs( costs[ j ] ) );
+   if( costs[ j ] > c - tol )
+    f_trim_first = j;
+   }
   };
 
  PQFun z;
@@ -3860,7 +3961,7 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   f_steps = 1;
   if( f_bnd_g && ( h < T - 1 ) && ( h < f_last ) &&
       ( ( uu.first + f_bnd_g[ h ] > f_bnd_budget ) ||
-        wstop( z , h ) ) ) {
+        wstop( z , h , uu.first ) ) ) {
    for( Index kk = h + 1 ; kk < T ; ++kk )
     costs[ kk ] = TUDPINF;
    return;
@@ -3884,6 +3985,8 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
   // interior transition into k (capacity cap = max_power): fold the full
   // residual-ramp reward via sliding_min_corr, then add the energy f^k
   PQFun zk;
+  ++f_psteps;
+  f_pieces += z.size();
   S->sliding_min_corr( f_scr , z , dru[ k ] , drd[ k ] , lo_k , hi_k , k ,
                        zk , -1.0 );
   S->add_quadratic( zk , quad[ k ] , lin[ k ] , 0.0 );
@@ -3947,12 +4050,13 @@ void ThermalUnitDPSolver::DPEDSolver::compute_costs_reserve(
    con_p[ k ] = uu.second;
    costs[ k ] = uu.first;
    }
+  certify( k );
 
   // the bound of set_bound(), with the minimum of z_{h,k}
   f_steps = k - h + 1;
   if( f_bnd_g && ( k < T - 1 ) && ( k < f_last ) &&
       ( ( uu.first + f_bnd_g[ k ] > f_bnd_budget ) ||
-        wstop( zk , k ) ) ) {
+        wstop( zk , k , uu.first ) ) ) {
    for( Index kk = k + 1 ; kk < T ; ++kk )
     costs[ kk ] = TUDPINF;
    return;

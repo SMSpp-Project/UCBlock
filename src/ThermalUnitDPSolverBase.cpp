@@ -1590,15 +1590,14 @@ void ThermalUnitDPSolverBase::add_quadratic( PQFun & F ,
 void ThermalUnitDPSolverBase::clamp_domain( PQFun & F ,
                                             double lo , double hi )
 {
- PQFun out;
- out.reserve( F.size() );
+ std::size_t k = 0;
  for( const auto & pc : F ) {
-  double l = std::max( pc.left  , lo );
-  double r = std::min( pc.right , hi );
+  const double l = std::max( pc.left  , lo );
+  const double r = std::min( pc.right , hi );
   if( l < r - 1e-15 )
-   out.push_back( { pc.alfa , pc.beta , pc.gamma , l , r } );
+   F[ k++ ] = { pc.alfa , pc.beta , pc.gamma , l , r };
   }
- F = std::move( out );
+ F.resize( k );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1972,6 +1971,32 @@ double ThermalUnitDPSolverBase::min_sum( const PQFun & F , const PQFun & G ,
    ++j;
   }
  return( best );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+double ThermalUnitDPSolverBase::trim_sublevel( PQFun & F , const PQFun & G ,
+                                               double lev , bool & trimmed ,
+                                               double * cutmin )
+{
+ trimmed = false;
+ if( cutmin )
+  *cutmin = TUEDPINF;
+ double a , b;
+ const double m = min_sum( F , G , lev , a , b );
+ const bool left = a > F.front().left + 1e-9;
+ const bool right = b < F.back().right - 1e-9;
+ if( ( m <= lev ) && ( b - a > 1e-9 ) && ( left || right ) ) {
+  if( cutmin ) {
+   if( left )
+    *cutmin = min_over( F , F.front().left , a ).first;
+   if( right )
+    *cutmin = std::min( *cutmin , min_over( F , b , F.back().right ).first );
+   }
+  clamp_domain( F , a , b );
+  trimmed = true;
+  }
+ return( m );
  }
 
 /*--------------------------------------------------------------------------*/

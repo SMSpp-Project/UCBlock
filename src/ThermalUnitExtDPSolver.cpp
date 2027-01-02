@@ -795,38 +795,23 @@ void ThermalUnitExtDPSolver::run_DP( void )
                ( cb_ready &&
                  ( ! completion_bound( t , v_tau[ i ] , v_link[ i ].lab ,
                                        v_F[ i ] , v_on[ i ] , ulev ) ) );
-   if( ( ! drop ) && wb ) {
-    double a , b;
-    const double m = min_sum( v_F[ i ] , f_wctg[ t ] , wlev , a , b );
-    if( m > wlev )
-     drop = true;
-    else
-     if( ( b - a > 1e-9 ) &&
-         ( ( a > v_F[ i ].front().left + 1e-9 ) ||
-           ( b < v_F[ i ].back().right - 1e-9 ) ) ) {
-      clamp_domain( v_F[ i ] , a , b );
-      const auto vp = min_over( v_F[ i ] , a , b );
-      v_on[ i ] = { vp.first , vp.second };
-      ++f_stats.trimmed;
-      }
-    }
-   if( ( ! drop ) && lw ) {   // the same with W^on_t of the label
-    const PQFun & Wl = label_ctg( t , v_link[ i ].lab );
-    double a , b;
-    const double m = Wl.empty() ? TUEDPINF
-                                : min_sum( v_F[ i ] , Wl , lwlev , a , b );
-    if( m > lwlev )
-     drop = true;
-    else
-     if( ( b - a > 1e-9 ) &&
-         ( ( a > v_F[ i ].front().left + 1e-9 ) ||
-           ( b < v_F[ i ].back().right - 1e-9 ) ) ) {
-      clamp_domain( v_F[ i ] , a , b );
-      const auto vp = min_over( v_F[ i ] , a , b );
-      v_on[ i ] = { vp.first , vp.second };
-      ++f_stats.trimmed;
-      }
-    }
+   // the state restricted to the sublevel set of F + W^on_t
+   const auto trim = [ & ]( const PQFun & W , double wl ) {
+    bool cut;
+    if( W.empty() || ( trim_sublevel( v_F[ i ] , W , wl , cut ) > wl ) )
+     return( true );
+    if( cut ) {
+     const auto vp = min_over( v_F[ i ] , v_F[ i ].front().left ,
+                               v_F[ i ].back().right );
+     v_on[ i ] = { vp.first , vp.second };
+     ++f_stats.trimmed;
+     }
+    return( false );
+    };
+   if( ( ! drop ) && wb )
+    drop = trim( f_wctg[ t ] , wlev );
+   if( ( ! drop ) && lw )   // the same with W^on_t of the label
+    drop = trim( label_ctg( t , v_link[ i ].lab ) , lwlev );
    // the Lagrangian bounds [see intBoundLag and intCBRoles]
    if( ( ! drop ) && lb &&
        lag_bound( t , v_tau[ i ] , v_F[ i ] , v_on[ i ] , ulev ) )

@@ -152,13 +152,15 @@ static std::mt19937 rg( 20260926 );  // fixed seed
 
 // the DP Solvers of a ThermalUnitBlock, named as those of NUCLEAR_DP below:
 // TUDPCfg-sdom.txt has the domination of the sweeps of different on nodes
-// by A*, TUDPCfg-sdom-b1.txt by the search in topological order
+// by A*, TUDPCfg-sdom-b1.txt by the search in topological order,
+// TUDPCfg-sub.txt also the incumbent and the domains of the sweeps cut
 static const std::vector< std::string > THERMAL_DP = {
  "ThermalUnitDPSolver" , "ThermalUnitExtDPSolver" ,
  "ThermalUnitExtDPSolver TUEDPCfg-w0.txt" ,
  "ThermalUnitExtDPSolver TUEDPCfg-trim.txt" ,
  "ThermalUnitDPSolver TUDPCfg-sdom.txt" ,
- "ThermalUnitDPSolver TUDPCfg-sdom-b1.txt" };
+ "ThermalUnitDPSolver TUDPCfg-sdom-b1.txt" ,
+ "ThermalUnitDPSolver TUDPCfg-sub.txt" };
 
 // the DP Solvers of a NuclearUnitBlock, each as the name of the Solver
 // followed, after a space, by the file of its ComputeConfig, if any [see

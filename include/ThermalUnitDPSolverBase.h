@@ -1457,6 +1457,17 @@ class ThermalUnitDPSolverBase : public Solver
  static double min_sum( const PQFun & F , const PQFun & G , double lev ,
                         double & a , double & b );
 
+ /// min_sum(), restricting F to the sublevel set of F + G at \p lev
+ /** Returns min_sum( \p F , \p G , \p lev , a , b ); if it is not above
+  * \p lev and the sublevel set \f$ [ a , b ] \f$ is narrower than the
+  * domain of \p F, and not a single point, \p F is restricted to it by
+  * clamp_domain() and \p trimmed is set true, otherwise \p F is left as
+  * it is and \p trimmed is false. If \p cutmin is not nullptr, it gets
+  * the least value of F on the closure of the parts cut, \f$ + \infty
+  * \f$ if none. The cost is \f$ O( | F | + | G | ) \f$. */
+ static double trim_sublevel( PQFun & F , const PQFun & G , double lev ,
+                              bool & trimmed , double * cutmin = nullptr );
+
  /// the lower convex envelope of a convex PQFun and of a point, in place
  /** Replaces \p H with the largest convex function that is not larger than
   * \p H on its domain and than \p y0 at \p x0, on the hull of the domain

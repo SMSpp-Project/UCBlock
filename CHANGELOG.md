@@ -20,6 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again when its label decreases. With `dblDomEps` 0 the value and the
   schedule are those of the search without it, otherwise `get_lb()`
   subtracts the error; the line of the log ends with the sweeps stopped
+  by the domination
+
+- `ThermalUnitDPSolver::intEDSublevel` (0 by default): with
+  `intBoundPrune` 1 or 2, on a unit with no labels and some reserve
+  rewarded, the sweep of an on node stopped by a budget cuts, after it
+  has read the run that shuts down at k, the domain of z_{i,k} to its
+  sublevel set under W^on_k (and W_mu), or under the bound of the rest of
+  the run with no W, as `ThermalUnitExtDPSolver` cuts its states; a path
+  within the bound of the search never goes through a point cut, hence the
+  value and the schedule do not change. A run that ends after an instant
+  cut is kept as exact by `intReuse` only if its cost is not above the
+  least value of the powers cut plus the least terms of the instants
+  after them; the line of the log of a search by bounds gives the pieces
+  per instant of the sweeps and, with it, the instants cut. The cut of a PQFun at the sublevel set of a
+  sum is `ThermalUnitDPSolverBase::trim_sublevel()`, which
+  `ThermalUnitExtDPSolver` also uses, and `clamp_domain()` cuts in place
 
 - `ThermalUnitExtDPSolver::intWCtgIntervals` (-1 by default, the fixed
   tent of the cost-to-go W of today): the intervals of the band of the

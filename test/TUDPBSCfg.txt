@@ -12,7 +12,10 @@
 # no W, also with the multipliers, and with the domination of the sweeps
 # of different on nodes by A*, also with the schedule of the last run as
 # incumbent, in topological order and by the batch A* on 4 threads, where
-# it does not act [see TUDPCfg-*.txt]; then the run-length one with 64
+# it does not act, and with the domains of the sweeps cut at the sublevel
+# set of their bound by A* with the domination and the incumbent, by the
+# batch A* with the fixed tent and with no W [see TUDPCfg-*.txt]; then the
+# run-length one with 64
 # intervals of the band in its W, with the intervals by the rule of the
 # base one, with the multipliers in the bound of its states, also with no
 # W, and with the bound of the completion by the roles of the instants
@@ -25,7 +28,7 @@ BlockSolverConfig     # exact type of the Configuration object
 
 1  # the BlockSolverConfig is a "differential" one
 
-24  # number of (the names of) Solver in this BlockSolverConfig
+27  # number of (the names of) Solver in this BlockSolverConfig
 
 # now all the names of the Solver - - - - - - - - - - - - - - - - - - - - - -
 ThermalUnitDPSolver    # name of 1st Solver
@@ -52,8 +55,11 @@ ThermalUnitExtDPSolver # name of 21st Solver
 ThermalUnitExtDPSolver # name of 22nd Solver
 ThermalUnitExtDPSolver # name of 23rd Solver
 ThermalUnitExtDPSolver # name of 24th Solver
+ThermalUnitDPSolver    # name of 25th Solver
+ThermalUnitDPSolver    # name of 26th Solver
+ThermalUnitDPSolver    # name of 27th Solver
 
-24  # number of ComputeConfig in this BlockSolverConfig
+27  # number of ComputeConfig in this BlockSolverConfig
 
 # now all the ComputeConfig
 # 1st ComputeConfig, none: the defaults, the full pass - - - - - - - - - - -
@@ -132,6 +138,16 @@ ThermalUnitExtDPSolver # name of 24th Solver
 
 # 24th ComputeConfig, the run-length one with the bound by the roles - - - -
 *TUEDPCfg-roles.txt
+
+# 25th ComputeConfig, A* with the domination, the incumbent and the domains
+# of the sweeps cut - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+*TUDPCfg-sub.txt
+
+# 26th ComputeConfig, the batch A* with the fixed tent and the domains cut -
+*TUDPCfg-sub-tent.txt
+
+# 27th ComputeConfig, the batch A* with no W and the domains cut - - - - - -
+*TUDPCfg-sub-nowctg.txt
 
 # end of BlockSolverConfig - - - - - - - - - - - - - - - - - - - - - - - - -
 
